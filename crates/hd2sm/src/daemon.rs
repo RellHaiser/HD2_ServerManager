@@ -289,6 +289,18 @@ impl<H: DsHost, P: StatusProbe> Backend for Daemon<H, P> {
     fn bans_changed(&self) -> BoxFuture<'_, anyhow::Result<()>> {
         Box::pin(self.reload_bans())
     }
+
+    fn query_now(&self, id: ServerId) -> BoxFuture<'_, Option<hd2sm_web::backend::FreshStatus>> {
+        Box::pin(async move {
+            let port = self.store.server(id).await.ok()?.settings.port;
+            let mut probe = (self.probes)();
+            let reply = probe.query(port).await.ok()?;
+            Some(hd2sm_web::backend::FreshStatus {
+                players: u32::from(reply.status.num_players),
+                map: reply.status.map,
+            })
+        })
+    }
 }
 
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {

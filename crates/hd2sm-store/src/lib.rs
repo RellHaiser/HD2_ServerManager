@@ -55,6 +55,7 @@ pub use instances::{InstancePlan, InstanceRecord, NewInstance, UsedMod};
 pub use metrics::MetricRow;
 pub use mods::{ModRecord, ModVersionRecord, NewModVersion};
 pub use players::{Alias, PlayerQuery, PlayerSession, VisitEnd};
+pub use public::{Outcome, PublicActionRecord};
 pub use servers::{NewServer, ProfileRecord, ServerRecord};
 pub use users::{NewSession, SessionRecord, SessionStage, TokenPurpose, TokenRecord, UserRecord};
 

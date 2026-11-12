@@ -347,6 +347,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
                 title: public.title,
                 mods_dir: Some(settings.mods_dir.clone()),
                 downloads_per_hour: public.downloads_per_hour,
+                ..hd2sm_web::site::PublicConfig::default()
             },
         );
         let stop = until_stopped(stopped.clone());

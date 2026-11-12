@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 11);
+        assert_eq!(store.schema_version().await.unwrap(), 12);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 11);
+    assert_eq!(store.schema_version().await.unwrap(), 12);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 11
+            known: 12
         })
     ));
 }
@@ -1571,4 +1571,74 @@ async fn public_settings_default_to_hidden() {
     ));
     store.delete_server(alpha.id).await.unwrap();
     assert_eq!(store.all_public_settings().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn public_actions_feed_cooldowns_and_limits() {
+    use hd2sm_core::public::PublicAction;
+    use hd2sm_store::Outcome;
+
+    let store = memory().await;
+    let alpha = store.create_server(server("alpha", 11001)).await.unwrap();
+    let bravo = store.create_server(server("bravo", 11011)).await.unwrap();
+    assert_eq!(
+        store
+            .last_public_action(alpha.id, PublicAction::NextMap)
+            .await
+            .unwrap(),
+        None
+    );
+    for (server, action, ip, outcome, at) in [
+        (alpha.id, PublicAction::NextMap, "aa", Outcome::Done, t(10)),
+        (
+            alpha.id,
+            PublicAction::NextMap,
+            "aa",
+            Outcome::Refused("players"),
+            t(20),
+        ),
+        (bravo.id, PublicAction::Restart, "aa", Outcome::Done, t(30)),
+        (alpha.id, PublicAction::NextMap, "bb", Outcome::Done, t(40)),
+    ] {
+        store
+            .record_public_action(server, action, ip.into(), outcome, String::new(), at)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        store
+            .last_public_action(alpha.id, PublicAction::NextMap)
+            .await
+            .unwrap(),
+        Some(t(40))
+    );
+    assert_eq!(
+        store
+            .last_public_action(alpha.id, PublicAction::Restart)
+            .await
+            .unwrap(),
+        None,
+        "per server and action"
+    );
+    assert_eq!(
+        store.public_actions_by("aa".into(), t(0)).await.unwrap(),
+        vec![t(10), t(30)],
+        "only what was done counts, across servers"
+    );
+    let review = store.public_actions(alpha.id, 10).await.unwrap();
+    assert_eq!(review.len(), 3);
+    assert_eq!(review[1].outcome, "refused:players");
+    // Old rows go when new ones come.
+    store
+        .record_public_action(
+            alpha.id,
+            PublicAction::NextMap,
+            "cc".into(),
+            Outcome::Done,
+            String::new(),
+            t(31 * 24 * 3600),
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.public_actions(alpha.id, 10).await.unwrap().len(), 1);
 }

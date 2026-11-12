@@ -22,6 +22,7 @@ futures-util.workspace = true
 ipnet = { workspace = true, features = ["serde"] }
 jiff = { workspace = true, features = ["serde"] }
 qrcodegen.workspace = true
+hmac.workspace = true
 rand.workspace = true
 rcgen.workspace = true
 rustls = { workspace = true, default-features = false, features = ["ring", "std", "tls12", "logging"] }

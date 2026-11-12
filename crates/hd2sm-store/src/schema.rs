@@ -276,6 +276,21 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL
     ) STRICT;
     "#,
+    // 12: public self-service actions (Phase 5d): what visitors did or were refused, for cooldowns,
+    // per-address limits and abuse review. Addresses are only kept hashed with a salt that changes daily.
+    r#"
+    CREATE TABLE public_actions (
+        id        INTEGER PRIMARY KEY,
+        server_id INTEGER NOT NULL REFERENCES servers (id) ON DELETE CASCADE,
+        action    TEXT NOT NULL,
+        ip_hash   TEXT NOT NULL,
+        outcome   TEXT NOT NULL,
+        detail    TEXT NOT NULL,
+        at        INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX public_actions_by_server ON public_actions (server_id, action, at);
+    CREATE INDEX public_actions_by_ip ON public_actions (ip_hash, at);
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

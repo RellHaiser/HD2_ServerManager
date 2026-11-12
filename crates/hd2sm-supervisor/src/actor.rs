@@ -40,6 +40,9 @@ pub enum Command {
     /// Graceful: `quit`, then terminate after the grace period.
     Stop,
     Restart,
+    /// A restart a visitor of the public site asked for (logged with that reason); the public site has
+    /// checked that the server is meant to run.
+    PublicRestart,
     /// The stored configuration changed: apply what differs (profile, policy, announcements,
     /// schedules, desired state; port, exe and folder on the next start).
     UpdateSpec(Box<ServerSpec>),
@@ -369,6 +372,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.view.process_started_at = Some(now);
         self.view.hosting_since = None;
         self.view.status = None;
+        self.view.map_since = None;
         self.view.status_at = None;
         self.view.rtt = None;
         self.view.slots = None;
@@ -527,6 +531,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.view.pid = None;
         self.view.hosting_since = None;
         self.view.status = None;
+        self.view.map_since = None;
         self.view.slots = None;
         self.view.cpu_percent = None;
         self.pending = None;
@@ -668,6 +673,14 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 from: previous.map.clone(),
                 to: result.status.map.clone(),
             });
+        }
+        let same_map = self
+            .view
+            .status
+            .as_ref()
+            .is_some_and(|previous| previous.map == result.status.map);
+        if !same_map || self.view.map_since.is_none() {
+            self.view.map_since = Some(now);
         }
         self.view.status = Some(result.status);
         self.view.status_at = Some(now);
@@ -1066,11 +1079,16 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             Command::Start => self.want_running().await,
             Command::Stop => self.want_stopped().await,
             Command::UpdateSpec(spec) => self.update_spec(*spec, now).await,
-            Command::Restart => {
+            command @ (Command::Restart | Command::PublicRestart) => {
+                let reason = if matches!(command, Command::PublicRestart) {
+                    RestartReason::Public
+                } else {
+                    RestartReason::Requested
+                };
                 self.spec.desired = DesiredState::Running;
                 if self.process.is_some() {
                     self.emit(EventKind::Restarting {
-                        reason: RestartReason::Requested,
+                        reason,
                         delay: Duration::ZERO,
                     });
                     self.begin_stop(true).await;

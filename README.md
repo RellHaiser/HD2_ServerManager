@@ -75,7 +75,14 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   packages stored in the library download from `/mods/<mod>/<version>/download` (resumable, with the
   SHA-256 shown), packages hosted elsewhere are links. Only mods a listed or unlisted server uses are
   offered, and each visitor may start 30 downloads an hour (`[public] downloads_per_hour`).
-- **Next:** 5d, the self-service actions (restart a hung server, next map on an empty one).
+- **Step 5d, self-service:** where a server's admins switch them on, its page has a *What you can do*
+  box: **Restart server** for a server meant to run that has stopped answering for a minute or crashed,
+  and **Load next map** when nobody is playing and the map has run a while. Every condition is checked
+  again when the button is pressed (next map takes a fresh status query), with cooldowns per server and
+  a few actions per visitor an hour; a disabled button says why. Each action is in the audit log; visitor
+  addresses are only kept as a hash whose key changes daily.
+- **Next:** 5e, acceptance: the done-when list on the real server (needs a player for the busy-server
+  check).
 
 **Phase 4, instances and mods, is done** (steps in `docs/02-plan.md`, Phase 4):
 

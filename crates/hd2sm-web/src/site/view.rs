@@ -7,7 +7,9 @@ use hd2sm_core::access::Side;
 use hd2sm_core::metrics::Resolution;
 use hd2sm_core::model::{Profile, ServerId};
 use hd2sm_core::mods::ClientPackage;
-use hd2sm_core::public::{Listing, Paragraph, PublicSettings, paragraphs};
+use hd2sm_core::public::{
+    Listing, Paragraph, PublicAction, PublicSettings, next_map_gate, paragraphs, restart_gate,
+};
 use hd2sm_store::{ModRecord, ModVersionRecord, ServerRecord, StoreError};
 use hd2sm_supervisor::{ServerSnapshot, ServerState};
 use jiff::{SignedDuration, Timestamp};
@@ -156,9 +158,21 @@ fn public_mod(record: &ModRecord, version: &ModVersionRecord) -> PublicMod {
     }
 }
 
+/// A self-service action the server offers, and whether it can be taken now (as far as the last
+/// snapshot shows: the request checks again).
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicActionState {
+    pub action: PublicAction,
+    pub available: bool,
+    /// Why not, when not.
+    pub reason: Option<String>,
+}
+
 /// A server's own page.
 #[derive(Debug, Clone, Serialize)]
 pub struct PublicServerPage {
+    #[serde(skip)]
+    pub id: ServerId,
     #[serde(flatten)]
     pub server: PublicServer,
     pub description: Vec<Paragraph>,
@@ -169,6 +183,8 @@ pub struct PublicServerPage {
     pub history: Vec<HistoryPoint>,
     /// The mods its game folder was built with, in order.
     pub mods: Vec<PublicMod>,
+    /// The self-service actions it offers (none unless its admins switched them on).
+    pub actions: Vec<PublicActionState>,
 }
 
 fn yes_no(value: bool) -> String {
@@ -452,8 +468,41 @@ impl Context<'_> {
             .iter()
             .map(|(record, version)| public_mod(record, version))
             .collect();
+        let service = &settings.self_service;
+        let mut actions = Vec::new();
+        for (action, on) in [
+            (PublicAction::Restart, service.restart),
+            (PublicAction::NextMap, service.next_map),
+        ] {
+            if !on {
+                continue;
+            }
+            let last = store.last_public_action(server.id, action).await?;
+            let gate = match action {
+                PublicAction::Restart => restart_gate(
+                    service,
+                    &super::actions::restart_facts(&server, snapshot.as_ref(), last, now),
+                ),
+                PublicAction::NextMap => next_map_gate(
+                    service,
+                    &super::actions::next_map_facts(
+                        snapshot.as_ref(),
+                        status.map(|s| u32::from(s.num_players)),
+                        last,
+                        now,
+                    ),
+                ),
+            };
+            actions.push(PublicActionState {
+                action,
+                available: gate.is_ok(),
+                reason: gate.err().map(|refusal| refusal.message()),
+            });
+        }
         Ok(Some(PublicServerPage {
+            id: server.id,
             mods,
+            actions,
             description: paragraphs(&settings.description),
             rotation: profile
                 .as_ref()

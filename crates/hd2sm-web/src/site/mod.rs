@@ -1,5 +1,5 @@
-//! The public site (`docs/02-plan.md` §11, Phase 5b): its own listener and router, no sessions, nothing
-//! that changes anything (self-service comes in 5d).
+//! The public site (`docs/02-plan.md` §11, Phases 5b to 5d): its own listener and router, no sessions.
+//! The only thing visitors can change is what self-service allows ([`actions`]).
 //!
 //! | Route | |
 //! |---|---|
@@ -8,12 +8,14 @@
 //! | `GET /api/public/servers` · `GET /api/public/servers/{slug}` | the same as JSON, open to other sites (CORS) |
 //! | `GET /mods/{mod}/{version}/download` | a mod a listed or unlisted server runs with: its players' package (`server.zip` or `client.zip`), with `ETag` and `Range`; a package hosted elsewhere redirects there |
 //! | `GET /assets/site.css` | the stylesheet |
+//! | `POST /s/{slug}/actions/restart` · `POST /s/{slug}/actions/next-map` | self-service, where switched on (see [`actions`]) |
 //!
 //! Pages are built from snapshots and the store only, never by asking a game server, and kept for
 //! [`CACHE_FOR`], so a flood of visitors costs little. Each address gets [`PublicConfig::requests_per_minute`]
 //! requests a minute, and [`PublicConfig::downloads_per_hour`] downloads an hour. No page or JSON carries an
 //! IP address: players come from the status query, never from the player table.
 
+pub mod actions;
 mod view;
 
 use std::collections::HashMap;
@@ -24,15 +26,17 @@ use std::time::{Duration, Instant};
 
 use askama::Template;
 use axum::Router;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use ipnet::IpNet;
 use jiff::Timestamp;
 
-pub use view::{PublicMod, PublicServer, PublicServerPage, PublicStatus, download_path};
+pub use view::{
+    PublicActionState, PublicMod, PublicServer, PublicServerPage, PublicStatus, download_path,
+};
 
 use crate::backend::Backend;
 use view::Context;
@@ -55,6 +59,8 @@ pub struct PublicConfig {
     pub mods_dir: Option<PathBuf>,
     /// Mod downloads one address may start per hour.
     pub downloads_per_hour: u32,
+    /// How long a "next map" request waits to see the new map before answering.
+    pub action_wait: Duration,
 }
 
 impl Default for PublicConfig {
@@ -66,6 +72,7 @@ impl Default for PublicConfig {
             title: "Hidden & Dangerous 2 servers".into(),
             mods_dir: None,
             downloads_per_hour: 30,
+            action_wait: Duration::from_secs(8),
         }
     }
 }
@@ -128,7 +135,12 @@ pub struct Public {
     config: PublicConfig,
     limiter: Limiter,
     downloads: Limiter,
+    /// Self-service tries.
+    tries: Limiter,
     cache: Mutex<Cache>,
+    keys: tokio::sync::Mutex<actions::Keys>,
+    /// Held while one action is checked and taken.
+    acting: tokio::sync::Mutex<()>,
 }
 
 impl Public {
@@ -138,7 +150,10 @@ impl Public {
             config,
             limiter: Limiter::default(),
             downloads: Limiter::default(),
+            tries: Limiter::default(),
             cache: Mutex::new(Cache::default()),
+            keys: tokio::sync::Mutex::new(actions::Keys::default()),
+            acting: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -213,6 +228,7 @@ pub fn router(public: Arc<Public>) -> Router {
     Router::new()
         .route("/", get(overview_page))
         .route("/s/{slug}", get(server_page))
+        .route("/s/{slug}/actions/{action}", post(actions::act))
         .route("/api/public/servers", get(overview_json))
         .route("/api/public/servers/{slug}", get(server_json))
         .route("/mods/{slug}/{version}/download", get(download))
@@ -461,7 +477,8 @@ async fn headers(request: Request, next: Next) -> Response {
     );
     headers.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
+        // Not `no-referrer`: browsers then send `Origin: null` with the action forms.
+        HeaderValue::from_static("same-origin"),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     if api {
@@ -534,6 +551,15 @@ fn chart(page: &PublicServerPage, now: Timestamp) -> Option<Chart> {
     Some(Chart { points, peak })
 }
 
+/// A self-service button.
+struct ActionButton {
+    path: &'static str,
+    label: &'static str,
+    help: &'static str,
+    token: String,
+    state: PublicActionState,
+}
+
 #[derive(Template)]
 #[template(path = "site/server.html")]
 struct ServerPage {
@@ -541,6 +567,14 @@ struct ServerPage {
     p: Arc<PublicServerPage>,
     uptime: String,
     chart: Option<Chart>,
+    buttons: Vec<ActionButton>,
+    note: Option<actions::ResultNote>,
+}
+
+#[derive(serde::Deserialize)]
+struct ResultQuery {
+    result: Option<String>,
+    n: Option<u64>,
 }
 
 #[derive(Template)]
@@ -577,16 +611,60 @@ async fn overview_page(State(public): State<Arc<Public>>) -> Response {
     })
 }
 
-async fn server_page(State(public): State<Arc<Public>>, Path(slug): Path<String>) -> Response {
+async fn server_page(
+    State(public): State<Arc<Public>>,
+    Path(slug): Path<String>,
+    Query(query): Query<ResultQuery>,
+) -> Response {
     match public.page(&slug).await {
         Ok(Some(page)) => {
             let now = public.backend.now();
-            html(&ServerPage {
+            let mut buttons = Vec::new();
+            for state in &page.actions {
+                let (label, help) = match state.action {
+                    hd2sm_core::public::PublicAction::Restart => (
+                        "Restart server",
+                        "For when the server hangs or has crashed.",
+                    ),
+                    hd2sm_core::public::PublicAction::NextMap => {
+                        ("Load next map", "When nobody is playing.")
+                    }
+                };
+                let token = match public.token(page.id, state.action, now).await {
+                    Ok(token) => token,
+                    Err(error) => {
+                        tracing::error!("public page {slug}: {error}");
+                        return unavailable();
+                    }
+                };
+                buttons.push(ActionButton {
+                    path: actions::action_path(state.action),
+                    label,
+                    help,
+                    token,
+                    state: state.clone(),
+                });
+            }
+            let note = query
+                .result
+                .as_deref()
+                .and_then(|result| actions::result_note(result, query.n));
+            let mut response = html(&ServerPage {
                 title: public.config.title.clone(),
                 uptime: uptime(page.server.up_since, now),
                 chart: chart(&page, now),
                 p: page,
-            })
+                buttons,
+                note,
+            });
+            if !response.headers().contains_key(header::CACHE_CONTROL) {
+                // The forms carry tokens: not for shared caches.
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, max-age=3"),
+                );
+            }
+            response
         }
         Ok(None) => missing_page(&public),
         Err(error) => error.into_response(),

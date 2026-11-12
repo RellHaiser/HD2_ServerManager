@@ -849,6 +849,7 @@ dependencies = [
  "hd2sm-store",
  "hd2sm-supervisor",
  "hd2sm-win",
+ "hmac",
  "ipnet",
  "jiff",
  "qrcodegen",

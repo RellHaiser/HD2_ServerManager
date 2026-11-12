@@ -66,6 +66,25 @@
 </section>
 {% endif %}
 
+{% if !buttons.is_empty() || note.is_some() %}
+<section id="actions">
+  <h2>What you can do</h2>
+  {% if let Some(n) = note %}<p class="notice {{ n.kind }}" role="status">{{ n.text }}</p>{% endif %}
+  {% if !buttons.is_empty() %}
+  <div class="actions">
+    {% for b in buttons %}
+    <form method="post" action="/s/{{ p.server.slug }}/actions/{{ b.path }}">
+      <input type="hidden" name="token" value="{{ b.token }}">
+      <button type="submit"{% if !b.state.available %} disabled{% endif %}>{{ b.label }}</button>
+      <p class="hint">{% if let Some(reason) = b.state.reason %}{{ reason }}{% else %}{{ b.help }}{% endif %}</p>
+    </form>
+    {% endfor %}
+  </div>
+  <p class="hint">Each address may do this a few times an hour; what is done is logged.</p>
+  {% endif %}
+</section>
+{% endif %}
+
 {% if let Some(c) = chart %}
 <section>
   <h2>Players, last 24 hours</h2>

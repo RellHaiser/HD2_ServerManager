@@ -61,6 +61,8 @@ pub enum RestartReason {
     WindowHung,
     Scheduled,
     Requested,
+    /// A visitor of the public site (self-service, Phase 5d).
+    Public,
 }
 
 fn millis<S: Serializer>(duration: &Option<Duration>, serializer: S) -> Result<S::Ok, S::Error> {
@@ -87,6 +89,9 @@ pub struct ServerSnapshot {
     pub hosting_since: Option<Timestamp>,
     pub status: Option<ServerStatus>,
     pub status_at: Option<Timestamp>,
+    /// Since when the current map has been running, as far as hd2sm saw (the first status reply, or the
+    /// reply that showed a new map).
+    pub map_since: Option<Timestamp>,
     #[serde(rename = "rtt_ms", serialize_with = "millis")]
     pub rtt: Option<Duration>,
     /// The player table with slots and IPs, when readable.
@@ -117,6 +122,7 @@ impl ServerSnapshot {
             hosting_since: None,
             status: None,
             status_at: None,
+            map_since: None,
             rtt: None,
             slots: None,
             slots_unavailable: None,
