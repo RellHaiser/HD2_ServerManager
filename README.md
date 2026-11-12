@@ -3,8 +3,11 @@
 A planned replacement for the Pascal **ServerManager** and the Rust **spectre** server utility
 (both in `..\references`), written in Rust, managed through a secure web UI, with a public site for players.
 
-**Status: Phases 0 to 5 are done; Phase 6, hardening and release, is next.** Phase 2 built the admin
-site in steps 2a–2f:
+**Status: Phases 0 to 5 are done; Phase 6, hardening and release, is planned** (steps 6a–6l in
+`docs/02-plan.md`, Phase 6: backups and restore, restart when empty and restart all, maintenance windows,
+announcement placeholders and a welcome message, servers on the admin site, retention settings, a
+Prometheus endpoint, host setup, start at logon, a security review, the release zip and an operator
+guide). Phase 2 built the admin site in steps 2a–2f:
 
 - **Step 2a, accounts:** the store has accounts, role assignments, sessions, one-time tokens and an audit
   log. `hd2sm user …` manages accounts from the host.
