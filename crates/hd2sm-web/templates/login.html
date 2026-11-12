@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block main %}
+<main class="narrow">
+  <h1>hd2sm</h1>
+  {% if let Some(notice) = notice %}<div class="notice ok">{{ notice }}</div>{% endif %}
+  <div class="panel">
+    <form class="stack" hx-post="/admin/api/login" hx-swap="none" data-then="login">
+      <label>Username <input name="username" autocomplete="username" required autofocus></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary">Sign in</button>
+    </form>
+  </div>
+  <p class="hint">No account yet? An installation admin creates one and gives you a link to set your password.</p>
+</main>
+{% endblock %}

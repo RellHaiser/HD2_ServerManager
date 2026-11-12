@@ -1,0 +1,4 @@
+# Vendored web assets stay byte for byte as downloaded (their SHA-256s are in assets/vendor/README.md).
+crates/hd2sm-web/assets/vendor/** -text
+# Captured server replies are binary.
+*.bin -text

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Audit log</h1>
+<section class="panel">
+  <form class="inline" method="get" action="/admin/audit">
+    <label>Action starting with <input name="action" value="{{ action }}" placeholder="login, server., user., ban."></label>
+    <button>Show</button>
+  </form>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>When</th><th>Who</th><th>From</th><th>What</th><th>On</th><th>Details</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr><td class="mono">{{ r.at }}</td><td>{{ r.actor }}</td><td class="mono">{{ r.source }}</td><td>{{ r.action }}</td><td>{{ r.target }}</td><td class="detail">{{ r.detail }}</td></tr>
+    {% else %}
+    <tr><td colspan="6" class="empty">Nothing recorded.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if let Some(before) = older %}<p class="pager"><a href="/admin/audit?before={{ before }}&amp;action={{ action|urlencode }}">Older entries</a></p>{% endif %}
+</section>
+{% endblock %}

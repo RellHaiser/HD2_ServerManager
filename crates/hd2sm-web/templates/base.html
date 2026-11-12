@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"historyCacheSize":0}'>
+<meta name="referrer" content="same-origin">
+<title>{{ page.title }} · hd2sm</title>
+<link rel="stylesheet" href="/admin/assets/admin.css">
+<script src="/admin/assets/htmx-2.0.11.min.js" defer></script>
+{% block head %}{% endblock %}
+<script src="/admin/assets/admin.js" defer></script>
+</head>
+<body hx-ext="json"{% if let Some(csrf) = page.csrf %} hx-headers='{"X-CSRF-Token":"{{ csrf }}"}'{% endif %}>
+{% if let Some(user) = page.user %}
+<header class="site">
+  <a class="brand" href="/admin/">hd2sm</a>
+  <nav>
+    {% for link in page.nav %}<a href="{{ link.href }}"{% if link.current %} class="current" aria-current="page"{% endif %}>{{ link.label }}</a>{% endfor %}
+  </nav>
+  <div class="who">
+    <span>{{ user }}</span>
+    <button class="small" hx-post="/admin/api/logout" hx-swap="none" data-then="go:/admin/login">Sign out</button>
+  </div>
+</header>
+{% endif %}
+<div id="flash" class="flash" role="status" aria-live="polite" hidden></div>
+{% block main %}<main>{% block content %}{% endblock %}</main>{% endblock %}
+</body>
+</html>

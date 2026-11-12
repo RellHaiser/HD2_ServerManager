@@ -1,0 +1,89 @@
+{% macro controls(c) %}
+<div class="actions" data-then="refresh:#servers refresh:#live">
+  {% if c.desired_running %}
+  <button hx-post="/admin/api/servers/{{ c.slug }}/stop" hx-swap="none" hx-confirm="Stop {{ c.name }}? Everyone playing is disconnected." data-done="Stopping {{ c.name }}.">Stop</button>
+  {% else %}
+  <button class="primary" hx-post="/admin/api/servers/{{ c.slug }}/start" hx-swap="none" data-done="Starting {{ c.name }}.">Start</button>
+  {% endif %}
+  <button hx-post="/admin/api/servers/{{ c.slug }}/restart" hx-swap="none" hx-confirm="Restart {{ c.name }}? Everyone playing is disconnected." data-done="Restarting {{ c.name }}.">Restart</button>
+  {% if c.up %}
+  <button hx-post="/admin/api/servers/{{ c.slug }}/next-map" hx-swap="none" data-done="Next map on {{ c.name }}.">Next map</button>
+  <button hx-post="/admin/api/servers/{{ c.slug }}/restart-round" hx-swap="none" hx-confirm="Restart the round on {{ c.name }}?" data-done="Round restarted on {{ c.name }}.">Restart round</button>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro events_table(events, with_server) %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>When</th>{% if with_server %}<th>Server</th>{% endif %}<th>What</th><th>Details</th></tr></thead>
+  <tbody>
+  {% for e in events %}
+  <tr><td class="mono">{{ e.at }}</td>{% if with_server %}<td>{{ e.server }}</td>{% endif %}<td>{{ e.kind }}</td><td class="detail">{{ e.detail }}</td></tr>
+  {% else %}
+  <tr><td colspan="4" class="empty">No events yet.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}
+
+{% macro role_grid(columns, grid, admin_cell, values) %}
+<label class="check"><input type="checkbox" name="roles" value="installation_admin" data-array{% if admin_cell.checked(values) %} checked{% endif %}> Installation admin (everything, everywhere)</label>
+<div class="table-wrap">
+<table class="roles">
+  <thead><tr><th></th>{% for column in columns %}<th>{{ column }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for row in grid %}
+  <tr><td>{{ row.label }}</td>
+    {% for cell in row.cells %}<td>{% if let Some(cell) = cell %}<input type="checkbox" name="roles" value="{{ cell.value }}" data-array aria-label="{{ cell.value }}"{% if cell.checked(values) %} checked{% endif %}>{% endif %}</td>{% endfor %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="hint">Server admin: everything on the server. Operator: start, stop, chat, kick, server bans. Viewer: status and logs. Moderator: bans everywhere and kicks.</p>
+{% endmacro %}
+
+{% macro server_tabs(slug, current, can_config) %}
+<nav class="tabs" aria-label="Server">
+  <a href="/admin/servers/{{ slug }}"{% if current == "overview" %} class="current" aria-current="page"{% endif %}>Overview</a>
+  {% if can_config %}
+  <a href="/admin/servers/{{ slug }}/profiles"{% if current == "profiles" %} class="current" aria-current="page"{% endif %}>Profiles</a>
+  <a href="/admin/servers/{{ slug }}/settings"{% if current == "settings" %} class="current" aria-current="page"{% endif %}>Settings</a>
+  {% endif %}
+</nav>
+{% endmacro %}
+
+{% macro number_fields(fields) %}
+<div class="fields">
+  {% for f in fields %}
+  <label>{{ f.label }} <input name="{{ f.key }}" type="number" min="0" max="65535" value="{{ f.value }}" required>{% if !f.hint.is_empty() %}<span class="hint">{{ f.hint }}</span>{% endif %}</label>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro choice_options(options) %}{% for c in options %}<option value="{{ c.value }}"{% if c.selected %} selected{% endif %}>{{ c.label }}</option>{% endfor %}{% endmacro %}
+
+{% macro rotation_item(map) %}<li><input type="hidden" name="rotation" value="{{ map }}" data-array><span class="map">{{ map }}</span><span class="actions"><button type="button" class="small" data-rot="up" aria-label="Move up">&#8593;</button><button type="button" class="small" data-rot="down" aria-label="Move down">&#8595;</button><button type="button" class="small danger" data-rot="remove" aria-label="Remove">&#215;</button></span></li>{% endmacro %}
+
+{% macro chart_assets() %}
+<link rel="stylesheet" href="/admin/assets/uPlot-1.6.32.min.css">
+<script src="/admin/assets/uPlot-1.6.32.iife.min.js" defer></script>
+{% endmacro %}
+
+{% macro charts(url, series, kind, title) %}
+<section class="panel" data-charts="{{ kind }}" data-chart-url="{{ url }}" data-chart-series="{{ series }}">
+  <div class="chart-head">
+    <h2>{{ title }}</h2>
+    <div class="actions" role="group" aria-label="Range">
+      <button type="button" class="small" data-chart-range="1h" aria-pressed="true">1 hour</button>
+      <button type="button" class="small" data-chart-range="24h" aria-pressed="false">24 hours</button>
+      <button type="button" class="small" data-chart-range="7d" aria-pressed="false">7 days</button>
+      <button type="button" class="small" data-chart-range="90d" aria-pressed="false">90 days</button>
+    </div>
+  </div>
+  <div class="chart-grid"></div>
+  <p class="hint chart-empty" hidden>Nothing recorded for this range yet.</p>
+</section>
+{% endmacro %}

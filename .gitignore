@@ -1,0 +1,13 @@
+/target
+
+# local run data and config (never commit real servers, secrets or player data)
+/data/
+/hd2sm.toml
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.log
+
+# Python byte code from the spike scripts
+__pycache__/
+*.pyc

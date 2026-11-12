@@ -1,0 +1,1107 @@
+//! One server's actor (`docs/02-plan.md` §3.2, §6): it owns the server process and is the only thing that
+//! talks to it. Blocking host calls run on tokio's blocking pool; console lines go through one writer task
+//! per server, so they never interleave. Everything else reads the published [`ServerSnapshot`].
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use hd2sm_core::bans::{Ban, BanMatcher};
+use hd2sm_core::console::{ConsoleCmd, ConsoleLine, KickName, split_asay};
+use hd2sm_core::diff::diff_profiles;
+use hd2sm_core::host::{
+    ConsoleSink, DsHost, DsProcess, ExitInfo, LaunchRequest, PlayerTable, ProcessRecord,
+    is_plausible,
+};
+use hd2sm_core::model::{DesiredState, Profile, ServerId};
+use hd2sm_core::schedule::{COUNTDOWN, PendingRestart, RestartSchedule};
+use hd2sm_core::script::{START_SCRIPT_FILE, build_start_script};
+use hd2sm_query::QueryResult;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::{JoinHandle, spawn_blocking};
+use tokio::time::MissedTickBehavior;
+
+use crate::announcer::Announcer;
+use crate::clock::{Clock, after, before, since};
+use crate::config::{Announcements, ServerSpec, WatchPolicy};
+use crate::enforcement::{Action, Observed, PlayerTracker};
+use crate::probe::StatusProbe;
+use crate::state::{Event, EventKind, RestartReason, ServerSnapshot, ServerState};
+use crate::watchdog::{Backoff, CpuWatch, CrashLoop};
+
+const TICK: Duration = Duration::from_secs(1);
+
+/// What can be asked of a server actor.
+#[derive(Debug, Clone)]
+pub enum Command {
+    Start,
+    /// Graceful: `quit`, then terminate after the grace period.
+    Stop,
+    Restart,
+    /// The stored configuration changed: apply what differs (profile, policy, announcements,
+    /// schedules, desired state; port, exe and folder on the next start).
+    UpdateSpec(Box<ServerSpec>),
+    ApplyProfile(Box<Profile>),
+    SetPolicy(Box<WatchPolicy>),
+    SetAnnouncements(Announcements),
+    SetSchedules(Vec<RestartSchedule>),
+    SetBans(Arc<[Ban]>),
+    /// A vetted admin console line.
+    Console(ConsoleLine),
+    Chat(String),
+    /// Kick the player in a slot; refused unless the last player read showed that slot in use.
+    Kick(u8),
+    NextMap,
+    RestartRound,
+    /// End the actor and leave the server process running (hd2sm is shutting down).
+    Detach,
+}
+
+/// What every actor shares.
+pub struct Environment<H> {
+    pub host: Arc<H>,
+    pub clock: Arc<dyn Clock>,
+    /// For wall-clock schedules ("daily at 04:00").
+    pub time_zone: TimeZone,
+    pub events: broadcast::Sender<Event>,
+}
+
+impl<H> Clone for Environment<H> {
+    fn clone(&self) -> Self {
+        Self {
+            host: self.host.clone(),
+            clock: self.clock.clone(),
+            time_zone: self.time_zone.clone(),
+            events: self.events.clone(),
+        }
+    }
+}
+
+/// The supervisor's way to one actor.
+#[derive(Debug)]
+pub struct ServerHandle {
+    id: ServerId,
+    commands: mpsc::UnboundedSender<Command>,
+    snapshot: watch::Receiver<ServerSnapshot>,
+    task: JoinHandle<()>,
+}
+
+impl ServerHandle {
+    pub fn id(&self) -> ServerId {
+        self.id
+    }
+
+    /// `false` if the actor has ended.
+    pub fn send(&self, command: Command) -> bool {
+        self.commands.send(command).is_ok()
+    }
+
+    pub fn snapshot(&self) -> ServerSnapshot {
+        self.snapshot.borrow().clone()
+    }
+
+    pub fn watch(&self) -> watch::Receiver<ServerSnapshot> {
+        self.snapshot.clone()
+    }
+
+    /// Ends the actor, leaving the server process running.
+    pub async fn detach(self) {
+        let _ = self.commands.send(Command::Detach);
+        let _ = self.task.await;
+    }
+}
+
+/// Starts an actor for `spec`. With `adopt`, it first tries to take over a process started before hd2sm
+/// restarted.
+pub fn spawn_server<H: DsHost, Q: StatusProbe>(
+    spec: ServerSpec,
+    env: Environment<H>,
+    probe: Q,
+    bans: Arc<[Ban]>,
+    adopt: Option<ProcessRecord>,
+) -> ServerHandle {
+    let id = spec.id;
+    let (commands, receiver) = mpsc::unbounded_channel();
+    let view = ServerSnapshot::new(id, spec.name.clone(), spec.desired);
+    let (snapshot, snapshot_receiver) = watch::channel(view.clone());
+    let now = env.clock.now();
+    let policy = spec.policy.clone();
+    let actor = Actor {
+        bans: BanMatcher::new(bans.iter().cloned(), now),
+        announcer: Announcer::new(spec.announcements.clone()),
+        backoff: Backoff::new(policy.backoff_initial, policy.backoff_max),
+        crash_loop: CrashLoop::new(policy.crash_loop),
+        cpu: CpuWatch::new(policy.cpu_runaway),
+        spec,
+        env,
+        probe,
+        snapshot,
+        view,
+        process: None,
+        console: None,
+        attempt_started: None,
+        last_query_ok: None,
+        next_query: now,
+        next_players: now,
+        next_sample: now,
+        next_window_check: now,
+        window_hung_since: None,
+        stop_deadline: None,
+        start_after_stop: false,
+        killed_for: None,
+        next_start: None,
+        tracker: PlayerTracker::default(),
+        scheduled: None,
+        pending: None,
+        implausible_reported: false,
+        foreign_reply_reported: false,
+    };
+    let task = tokio::spawn(actor.run(receiver, adopt));
+    ServerHandle {
+        id,
+        commands,
+        snapshot: snapshot_receiver,
+        task,
+    }
+}
+
+/// Types lines one after another on the blocking pool. Ends (dropping queued lines) when typing fails;
+/// the actor then finds the window again.
+fn spawn_writer<C: ConsoleSink>(console: C) -> mpsc::UnboundedSender<ConsoleLine> {
+    let (sender, mut lines) = mpsc::unbounded_channel::<ConsoleLine>();
+    let console = Arc::new(Mutex::new(console));
+    tokio::spawn(async move {
+        while let Some(line) = lines.recv().await {
+            let console = console.clone();
+            let typed = spawn_blocking(move || {
+                console
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .type_line(&line)
+            })
+            .await;
+            if !matches!(typed, Ok(Ok(()))) {
+                break;
+            }
+        }
+    });
+    sender
+}
+
+struct Actor<H: DsHost, Q> {
+    spec: ServerSpec,
+    env: Environment<H>,
+    probe: Q,
+    snapshot: watch::Sender<ServerSnapshot>,
+    /// The snapshot being worked on; published after every tick and command.
+    view: ServerSnapshot,
+    process: Option<Arc<Mutex<H::Process>>>,
+    console: Option<mpsc::UnboundedSender<ConsoleLine>>,
+    attempt_started: Option<Timestamp>,
+    last_query_ok: Option<Timestamp>,
+    next_query: Timestamp,
+    next_players: Timestamp,
+    next_sample: Timestamp,
+    next_window_check: Timestamp,
+    window_hung_since: Option<Timestamp>,
+    stop_deadline: Option<Timestamp>,
+    start_after_stop: bool,
+    /// Set when the watchdog kills the process, so its exit is not counted as a plain crash.
+    killed_for: Option<RestartReason>,
+    /// When to start, and which attempt it is.
+    next_start: Option<(Timestamp, u32)>,
+    backoff: Backoff,
+    crash_loop: CrashLoop,
+    cpu: CpuWatch,
+    tracker: PlayerTracker,
+    bans: BanMatcher,
+    announcer: Announcer,
+    /// The next scheduled restart and the schedule it comes from.
+    scheduled: Option<(Timestamp, usize)>,
+    pending: Option<PendingRestart>,
+    implausible_reported: bool,
+    /// A reply from another server's query port was reported (once per process).
+    foreign_reply_reported: bool,
+}
+
+/// Why a status query gave nothing usable.
+#[derive(Debug)]
+enum QueryProblem {
+    NoReply(hd2sm_query::QueryError),
+    /// The reply names this game port: it belongs to another server.
+    ForeignReply(u16),
+}
+
+impl std::fmt::Display for QueryProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoReply(error) => write!(f, "{error}"),
+            Self::ForeignReply(port) => {
+                write!(f, "the reply came from the server on game port {port}")
+            }
+        }
+    }
+}
+
+impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
+    async fn run(
+        mut self,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+        adopt: Option<ProcessRecord>,
+    ) {
+        if let Some(record) = adopt {
+            self.adopt(record).await;
+        }
+        if self.process.is_none() && self.spec.desired == DesiredState::Running {
+            self.next_start = Some((self.now(), 1));
+        }
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    None | Some(Command::Detach) => break,
+                    Some(command) => self.command(command).await,
+                },
+                _ = tick.tick() => self.tick().await,
+            }
+            self.publish();
+        }
+    }
+
+    fn now(&self) -> Timestamp {
+        self.env.clock.now()
+    }
+
+    fn emit(&self, kind: EventKind) {
+        let _ = self.env.events.send(Event {
+            server: self.spec.id,
+            at: self.now(),
+            kind,
+        });
+    }
+
+    fn warn(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        self.view.last_error = Some(message.clone());
+        self.emit(EventKind::Warning { message });
+    }
+
+    fn set_state(&mut self, to: ServerState) {
+        let from = self.view.state;
+        if from != to {
+            self.view.state = to;
+            self.emit(EventKind::StateChanged { from, to });
+        }
+    }
+
+    fn publish(&mut self) {
+        self.view.desired = self.spec.desired;
+        self.view.next_start = self.next_start.map(|(at, _)| at);
+        self.view.next_restart = self.scheduled.map(|(at, _)| at);
+        self.snapshot.send_replace(self.view.clone());
+    }
+
+    fn script_path(&self) -> PathBuf {
+        self.spec.game_dir.join(START_SCRIPT_FILE)
+    }
+
+    /// Runs `f` on the process on the blocking pool; `None` without a process. The future only holds the
+    /// process handle, not the actor.
+    fn call<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut H::Process) -> T + Send + 'static,
+    ) -> impl Future<Output = Option<T>> + Send + 'static {
+        let process = self.process.clone();
+        async move {
+            let process = process?;
+            spawn_blocking(move || f(&mut process.lock().unwrap_or_else(PoisonError::into_inner)))
+                .await
+                .ok()
+        }
+    }
+
+    /// Queues a line for the console writer, finding the window first if needed.
+    async fn type_line(&mut self, line: ConsoleLine) -> bool {
+        for _ in 0..2 {
+            if self.console.is_none() {
+                match self.call(|p| p.console()).await {
+                    Some(Ok(console)) => self.console = Some(spawn_writer(console)),
+                    _ => return false,
+                }
+            }
+            if let Some(console) = &self.console {
+                if console.send(line.clone()).is_ok() {
+                    return true;
+                }
+                self.console = None;
+            }
+        }
+        false
+    }
+
+    async fn send_command(&mut self, command: ConsoleCmd) -> bool {
+        self.type_line(command.to_line()).await
+    }
+
+    async fn say(&mut self, text: &str) {
+        for line in split_asay(text) {
+            self.send_command(ConsoleCmd::Asay(line)).await;
+        }
+    }
+
+    /// Deletes the start script (it holds the passwords). Awaited: a deletion left running in the
+    /// background could land after the next start had written a new script, and the server would then
+    /// start without one (seen on the real server: a restart came up with no settings and never hosted).
+    /// The future does not borrow the actor.
+    fn remove_script(&self) -> impl Future<Output = ()> + Send + 'static {
+        let path = self.script_path();
+        async move {
+            let _ = spawn_blocking(move || std::fs::remove_file(path)).await;
+        }
+    }
+
+    fn attach(&mut self, process: H::Process, now: Timestamp) {
+        self.view.pid = Some(process.record().pid);
+        self.view.process_started_at = Some(now);
+        self.view.hosting_since = None;
+        self.view.status = None;
+        self.view.status_at = None;
+        self.view.rtt = None;
+        self.view.slots = None;
+        self.view.slots_unavailable = None;
+        self.view.cpu_percent = None;
+        self.view.process = None;
+        self.view.restart_required.clear();
+        self.view.settings_need_restart = false;
+        self.process = Some(Arc::new(Mutex::new(process)));
+        self.console = None;
+        self.last_query_ok = None;
+        self.foreign_reply_reported = false;
+        self.window_hung_since = None;
+        self.killed_for = None;
+        self.stop_deadline = None;
+        self.next_query = now;
+        self.next_players = now;
+        self.next_sample = now;
+        self.next_window_check = now;
+        self.tracker.reset();
+        self.cpu.reset();
+        self.pending = None;
+        self.scheduled = None;
+    }
+
+    async fn adopt(&mut self, record: ProcessRecord) {
+        let host = self.env.host.clone();
+        match spawn_blocking(move || host.adopt(&record)).await {
+            Ok(Ok(Some(process))) => {
+                let now = self.now();
+                let pid = process.record().pid;
+                self.attach(process, now);
+                self.attempt_started = Some(now);
+                self.set_state(ServerState::Starting { attempt: 1 });
+                self.emit(EventKind::Warning {
+                    message: format!("took over the running server process {pid}"),
+                });
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(error)) => self.warn(format!("could not take over the old process: {error}")),
+            Err(_) => {}
+        }
+    }
+
+    async fn start(&mut self, attempt: u32) {
+        self.next_start = None;
+        if self.process.is_some() {
+            return;
+        }
+        let now = self.now();
+        let script = match build_start_script(self.spec.port, &self.spec.profile) {
+            Ok(script) => script,
+            Err(error) => return self.give_up(format!("cannot start: {error}")).await,
+        };
+        let path = self.script_path();
+        let contents = script.file_contents();
+        match spawn_blocking(move || std::fs::write(path, contents)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                return self
+                    .give_up(format!("cannot write the start script: {error}"))
+                    .await;
+            }
+            Err(_) => return,
+        }
+        let request = LaunchRequest::with_start_script(
+            self.spec.game_dir.clone(),
+            self.spec.exe,
+            &self.spec.name,
+        );
+        let host = self.env.host.clone();
+        match spawn_blocking(move || host.launch(&request)).await {
+            Ok(Ok(process)) => {
+                let record = process.record().clone();
+                self.attach(process, now);
+                self.attempt_started = Some(now);
+                self.set_state(ServerState::Starting { attempt });
+                self.emit(EventKind::ProcessStarted { record });
+            }
+            Ok(Err(error)) => {
+                self.attempt_failed(attempt, format!("launch failed: {error}"))
+                    .await;
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// Ends the process without waiting for it.
+    async fn kill(&mut self) {
+        if self.process.is_some() {
+            let _ = self.call(|p| p.terminate()).await;
+        }
+        self.process = None;
+        self.console = None;
+        self.view.pid = None;
+        self.view.hosting_since = None;
+        self.remove_script().await;
+    }
+
+    async fn attempt_failed(&mut self, attempt: u32, reason: String) {
+        self.kill().await;
+        self.warn(format!("start attempt {attempt} failed: {reason}"));
+        if attempt < self.spec.policy.start_attempts {
+            self.next_start = Some((self.now(), attempt + 1));
+        } else {
+            self.give_up(format!("{attempt} start attempts failed; last: {reason}"))
+                .await;
+        }
+    }
+
+    async fn give_up(&mut self, reason: String) {
+        self.kill().await;
+        self.next_start = None;
+        self.pending = None;
+        self.scheduled = None;
+        self.view.last_error = Some(reason.clone());
+        self.set_state(ServerState::Failed);
+        self.emit(EventKind::GaveUp { reason });
+    }
+
+    async fn begin_stop(&mut self, start_after: bool) {
+        let now = self.now();
+        self.pending = None;
+        self.scheduled = None;
+        if self.process.is_none() {
+            if self.view.state != ServerState::Failed || start_after {
+                self.set_state(ServerState::Stopped);
+            }
+            if start_after {
+                self.next_start = Some((now, 1));
+            }
+            return;
+        }
+        self.start_after_stop = start_after;
+        self.set_state(ServerState::Stopping);
+        self.stop_deadline = Some(after(now, self.spec.policy.stop_grace));
+        if !self.send_command(ConsoleCmd::Quit).await {
+            // No window to type into: do not wait for a quit that cannot arrive.
+            self.stop_deadline = Some(now);
+        }
+    }
+
+    /// The watchdog ends a hung or runaway server; the exit is handled on the next tick.
+    async fn kill_for(&mut self, reason: RestartReason) {
+        self.killed_for = Some(reason);
+        self.warn(format!("ending the server process: {reason:?}"));
+        let _ = self.call(|p| p.terminate()).await;
+    }
+
+    async fn on_exit(&mut self, exit: ExitInfo) {
+        let now = self.now();
+        let killed = self.killed_for.take();
+        let state = self.view.state;
+        self.process = None;
+        self.console = None;
+        self.view.pid = None;
+        self.view.hosting_since = None;
+        self.view.status = None;
+        self.view.slots = None;
+        self.view.cpu_percent = None;
+        self.pending = None;
+        self.scheduled = None;
+        self.stop_deadline = None;
+        self.remove_script().await;
+        self.emit(EventKind::ProcessExited {
+            code: exit.code,
+            expected: state == ServerState::Stopping || killed.is_some(),
+        });
+        match state {
+            ServerState::Stopping => {
+                self.set_state(ServerState::Stopped);
+                if std::mem::take(&mut self.start_after_stop) {
+                    self.next_start = Some((now, 1));
+                }
+            }
+            ServerState::Starting { attempt } if killed.is_none() => {
+                self.attempt_failed(
+                    attempt,
+                    format!("the server exited while starting (code {:?})", exit.code),
+                )
+                .await;
+            }
+            _ => {
+                let reason = killed.unwrap_or(RestartReason::Crashed);
+                if self.crash_loop.record(now) {
+                    let limit = self.spec.policy.crash_loop;
+                    return self
+                        .give_up(format!(
+                            "{} crashes or forced restarts within {} minutes",
+                            limit.crashes,
+                            limit.within.as_secs() / 60
+                        ))
+                        .await;
+                }
+                self.set_state(ServerState::Crashed);
+                if self.spec.policy.watchdog && self.spec.desired == DesiredState::Running {
+                    let delay = self.backoff.next_delay();
+                    self.next_start = Some((after(now, delay), 1));
+                    self.emit(EventKind::Restarting { reason, delay });
+                }
+            }
+        }
+    }
+
+    async fn tick(&mut self) {
+        if self.process.is_some()
+            && let Some(Some(exit)) = self.call(|p| p.poll_exit()).await
+        {
+            self.on_exit(exit).await;
+        }
+        let now = self.now();
+        if let Some((at, attempt)) = self.next_start
+            && now >= at
+            && self.process.is_none()
+        {
+            self.start(attempt).await;
+        }
+        let now = self.now();
+        match self.view.state {
+            ServerState::Starting { attempt } => self.tick_starting(now, attempt).await,
+            ServerState::Running | ServerState::Unresponsive => self.tick_up(now).await,
+            // The grace period for `quit` is over.
+            ServerState::Stopping if self.stop_deadline.is_some_and(|deadline| now >= deadline) => {
+                self.stop_deadline = None;
+                let _ = self.call(|p| p.terminate()).await;
+            }
+            _ => {}
+        }
+        self.view.crashes_recent = self.crash_loop.count(self.now());
+    }
+
+    /// Queries the server. A reply that names another game port (`hostport`) belongs to another server and
+    /// counts as no reply: a server whose ports were taken moves its query port, so port + 3 can be someone
+    /// else's (spike S5).
+    async fn query(&mut self) -> Result<QueryResult, QueryProblem> {
+        let expected = self.spec.port.get();
+        let result = self
+            .probe
+            .query(self.spec.port)
+            .await
+            .map_err(QueryProblem::NoReply)?;
+        match result.status.host_port() {
+            Some(port) if port != expected => {
+                if !self.foreign_reply_reported {
+                    self.foreign_reply_reported = true;
+                    self.warn(format!(
+                        "the reply on query port {} comes from the server on game port {port}, not \
+                         {expected}: another program holds this server's ports",
+                        self.spec.port.query_port()
+                    ));
+                }
+                Err(QueryProblem::ForeignReply(port))
+            }
+            _ => Ok(result),
+        }
+    }
+
+    async fn tick_starting(&mut self, now: Timestamp, attempt: u32) {
+        if self.process.is_none() {
+            return;
+        }
+        if now >= self.next_query {
+            self.next_query = after(now, self.spec.policy.query_every);
+            if let Ok(result) = self.query().await
+                && result.status.is_hosting()
+            {
+                return self.became_hosting(now, result).await;
+            }
+        }
+        let started = self.attempt_started.unwrap_or(now);
+        if since(now, started) >= self.spec.policy.start_timeout {
+            let timeout = self.spec.policy.start_timeout.as_secs();
+            self.attempt_failed(attempt, format!("not hosting after {timeout} s"))
+                .await;
+        }
+    }
+
+    async fn became_hosting(&mut self, now: Timestamp, result: QueryResult) {
+        self.set_state(ServerState::Running);
+        self.view.hosting_since = Some(now);
+        self.view.last_error = None;
+        self.last_query_ok = Some(now);
+        self.record_status(now, result);
+        // The start script holds the passwords.
+        self.remove_script().await;
+        self.announcer.restart(now);
+        self.plan_schedule(now);
+    }
+
+    fn record_status(&mut self, now: Timestamp, result: QueryResult) {
+        if let Some(previous) = &self.view.status
+            && !previous.map.is_empty()
+            && !result.status.map.is_empty()
+            && previous.map != result.status.map
+        {
+            self.emit(EventKind::MapChanged {
+                from: previous.map.clone(),
+                to: result.status.map.clone(),
+            });
+        }
+        self.view.status = Some(result.status);
+        self.view.status_at = Some(now);
+        self.view.rtt = Some(result.rtt);
+    }
+
+    async fn tick_up(&mut self, now: Timestamp) {
+        let policy = self.spec.policy.clone();
+
+        if now >= self.next_query {
+            self.next_query = after(now, policy.query_every);
+            match self.query().await {
+                Ok(result) => {
+                    self.last_query_ok = Some(now);
+                    self.record_status(now, result);
+                    if self.view.state == ServerState::Unresponsive {
+                        self.set_state(ServerState::Running);
+                    }
+                }
+                Err(error) => {
+                    let silent = since(now, self.last_query_ok.unwrap_or(now));
+                    if self.view.state == ServerState::Running
+                        && silent >= policy.unresponsive_after
+                    {
+                        self.set_state(ServerState::Unresponsive);
+                        self.warn(format!(
+                            "no status reply for {} s: {error}",
+                            silent.as_secs()
+                        ));
+                    }
+                    if policy.watchdog
+                        && policy
+                            .hang_restart_after
+                            .is_some_and(|limit| silent >= limit)
+                    {
+                        return self.kill_for(RestartReason::Unresponsive).await;
+                    }
+                }
+            }
+        }
+
+        if now >= self.next_players {
+            self.next_players = after(now, policy.players_every);
+            self.poll_players(now).await;
+        }
+
+        if now >= self.next_sample {
+            self.next_sample = after(now, policy.sample_every);
+            if let Some(Ok(sample)) = self.call(|p| p.sample()).await {
+                let (percent, runaway) = self.cpu.observe(now, sample.cpu_time);
+                self.view.cpu_percent = percent;
+                self.view.process = Some(sample);
+                if runaway && policy.watchdog {
+                    return self.kill_for(RestartReason::CpuRunaway).await;
+                }
+            }
+        }
+
+        if now >= self.next_window_check {
+            self.next_window_check = after(now, policy.window_check_every);
+            match self.call(|p| p.window_responding()).await {
+                Some(Some(false)) => {
+                    let hung_since = *self.window_hung_since.get_or_insert(now);
+                    if policy.watchdog
+                        && policy
+                            .window_hang_after
+                            .is_some_and(|limit| since(now, hung_since) >= limit)
+                    {
+                        return self.kill_for(RestartReason::WindowHung).await;
+                    }
+                }
+                _ => self.window_hung_since = None,
+            }
+        }
+
+        if self
+            .view
+            .hosting_since
+            .is_some_and(|since_| since(now, since_) >= policy.stable_after)
+        {
+            self.backoff.reset();
+        }
+
+        if self.view.state == ServerState::Running {
+            let players = self.view.player_count();
+            for text in self.announcer.due(now, players) {
+                self.say(&text).await;
+                self.emit(EventKind::Announced { text });
+            }
+            self.tick_schedule(now, players).await;
+        }
+    }
+
+    async fn poll_players(&mut self, now: Timestamp) {
+        let table = self.call(|p| p.players()).await;
+        let observed: Vec<Observed> = match table {
+            Some(Ok(PlayerTable::Slots(slots))) if is_plausible(&slots) => {
+                self.implausible_reported = false;
+                self.view.slots_unavailable = None;
+                let observed = slots
+                    .iter()
+                    .map(|s| Observed {
+                        slot: Some(s.slot),
+                        name: s.name.clone(),
+                        ip: s.ip,
+                        in_game: s.in_game,
+                    })
+                    .collect();
+                self.view.slots = Some(slots);
+                observed
+            }
+            other => {
+                let reason = match other {
+                    Some(Ok(PlayerTable::Unavailable(reason))) => reason,
+                    Some(Ok(PlayerTable::Slots(_))) => {
+                        if !self.implausible_reported {
+                            self.implausible_reported = true;
+                            self.warn("the player table does not look like player data; using names from the status query");
+                        }
+                        "the player table read looks wrong".to_owned()
+                    }
+                    Some(Err(error)) => error.to_string(),
+                    None => "the process is gone".to_owned(),
+                };
+                self.view.slots = None;
+                self.view.slots_unavailable = Some(reason);
+                self.view
+                    .status
+                    .iter()
+                    .flat_map(|s| &s.players)
+                    .map(|p| Observed {
+                        slot: None,
+                        name: p.name.clone(),
+                        ip: None,
+                        // The status query cannot tell a loading player apart.
+                        in_game: true,
+                    })
+                    .collect()
+            }
+        };
+        let actions = self.tracker.update(
+            now,
+            self.spec.id,
+            &observed,
+            &self.bans,
+            self.spec.appeal_hint.as_deref(),
+        );
+        for action in actions {
+            self.act(action).await;
+        }
+    }
+
+    async fn act(&mut self, action: Action) {
+        match action {
+            Action::Joined(player) => self.emit(EventKind::PlayerJoined {
+                slot: player.slot,
+                name: player.name,
+                ip: player.ip,
+            }),
+            Action::Left(player) => self.emit(EventKind::PlayerLeft {
+                name: player.name,
+                ip: player.ip,
+            }),
+            Action::KickDeferred { player, ban } => self.emit(EventKind::KickDeferred {
+                name: player.name,
+                ip: player.ip,
+                ban,
+            }),
+            Action::Kick {
+                player,
+                ban,
+                messages,
+                attempt,
+            } => {
+                for line in messages {
+                    self.send_command(ConsoleCmd::Asay(line)).await;
+                }
+                let kick = match player.slot {
+                    Some(slot) => Some(ConsoleCmd::KickSlot(slot)),
+                    None => KickName::new(player.name.clone())
+                        .ok()
+                        .map(ConsoleCmd::KickName),
+                };
+                match kick {
+                    Some(kick) => {
+                        if self.send_command(kick).await {
+                            self.emit(EventKind::PlayerKicked {
+                                name: player.name,
+                                ip: player.ip,
+                                ban: ban.id,
+                                attempt,
+                            });
+                        } else {
+                            self.warn(format!(
+                                "could not reach the console to kick {}",
+                                player.name
+                            ));
+                        }
+                    }
+                    None => self.warn(format!(
+                        "cannot kick {:?}: the name cannot be typed and the slot is unknown",
+                        player.name
+                    )),
+                }
+            }
+            Action::KickFailed { player, ban } => self.emit(EventKind::KickFailed {
+                name: player.name,
+                ban,
+            }),
+        }
+    }
+
+    fn plan_schedule(&mut self, now: Timestamp) {
+        let anchor = self.view.hosting_since.unwrap_or(now);
+        self.scheduled = self
+            .spec
+            .schedules
+            .iter()
+            .enumerate()
+            .filter_map(|(index, schedule)| {
+                schedule
+                    .next(anchor, now, &self.env.time_zone)
+                    .map(|at| (at, index))
+            })
+            .min();
+    }
+
+    async fn tick_schedule(&mut self, now: Timestamp, players: u32) {
+        let first_warning = Duration::from_secs(COUNTDOWN[0].0.unsigned_abs());
+        if self.pending.is_none()
+            && let Some((at, index)) = self.scheduled
+            && now >= before(at, first_warning)
+        {
+            self.pending = Some(self.spec.schedules[index].pending(at));
+        }
+        let Some(pending) = &mut self.pending else {
+            return;
+        };
+        let tick = pending.tick(now, players);
+        if let Some(message) = tick.announce {
+            self.say(message).await;
+        }
+        if tick.restart {
+            self.emit(EventKind::Restarting {
+                reason: RestartReason::Scheduled,
+                delay: Duration::ZERO,
+            });
+            self.begin_stop(true).await;
+        }
+    }
+
+    async fn apply_profile(&mut self, profile: Profile) {
+        let diff = diff_profiles(&self.spec.profile, &profile);
+        self.spec.profile = profile;
+        if self.view.state.is_up() {
+            for (_, command) in &diff.hot {
+                self.send_command(command.clone()).await;
+            }
+            for field in &diff.restart_required {
+                if !self.view.restart_required.contains(field) {
+                    self.view.restart_required.push(*field);
+                }
+            }
+        }
+        self.emit(EventKind::ProfileApplied {
+            hot: diff.hot.iter().map(|(field, _)| *field).collect(),
+            restart_required: diff.restart_required.clone(),
+        });
+        // ServerManager's rule: a configuration change lifts a permanent error.
+        if self.view.state == ServerState::Failed && self.spec.desired == DesiredState::Running {
+            self.crash_loop.clear();
+            self.backoff.reset();
+            self.next_start = Some((self.now(), 1));
+        }
+    }
+
+    async fn admin_line(&mut self, command: ConsoleCmd) {
+        let line = command.to_line();
+        let text = line.redacted().into_owned();
+        if self.view.state.is_up() && self.type_line(line).await {
+            self.emit(EventKind::ConsoleSent { line: text });
+        } else {
+            self.warn(format!("not sent ({text}): the server is not running"));
+        }
+    }
+
+    async fn want_running(&mut self) {
+        self.spec.desired = DesiredState::Running;
+        self.crash_loop.clear();
+        self.backoff.reset();
+        if self.view.state == ServerState::Stopping {
+            self.start_after_stop = true;
+        } else if self.process.is_none() {
+            self.start(1).await;
+        }
+    }
+
+    async fn want_stopped(&mut self) {
+        self.spec.desired = DesiredState::Stopped;
+        self.next_start = None;
+        self.start_after_stop = false;
+        if self.process.is_some() {
+            if self.view.state != ServerState::Stopping {
+                self.begin_stop(false).await;
+            }
+        } else {
+            self.set_state(ServerState::Stopped);
+        }
+    }
+
+    fn set_policy(&mut self, policy: WatchPolicy) {
+        self.backoff = Backoff::new(policy.backoff_initial, policy.backoff_max);
+        self.crash_loop = CrashLoop::new(policy.crash_loop);
+        self.cpu = CpuWatch::new(policy.cpu_runaway);
+        self.spec.policy = policy;
+    }
+
+    fn set_schedules(&mut self, schedules: Vec<RestartSchedule>, now: Timestamp) {
+        self.spec.schedules = schedules;
+        self.pending = None;
+        if self.view.state == ServerState::Running {
+            self.plan_schedule(now);
+        }
+    }
+
+    /// Brings the actor in line with a changed stored configuration: profile changes go through the
+    /// usual hot/restart split, port, exe and folder changes wait for the next start, and a changed
+    /// desired state starts or stops the server.
+    async fn update_spec(&mut self, spec: ServerSpec, now: Timestamp) {
+        if spec.profile != self.spec.profile {
+            self.apply_profile(spec.profile.clone()).await;
+        }
+        if spec.policy != self.spec.policy {
+            self.set_policy(spec.policy.clone());
+        }
+        if spec.announcements != self.spec.announcements {
+            self.announcer.set(spec.announcements.clone());
+            self.spec.announcements = spec.announcements.clone();
+        }
+        if spec.schedules != self.spec.schedules {
+            self.set_schedules(spec.schedules.clone(), now);
+        }
+        let needs_restart = spec.port != self.spec.port
+            || spec.exe != self.spec.exe
+            || spec.game_dir != self.spec.game_dir;
+        if needs_restart && self.process.is_some() {
+            self.view.settings_need_restart = true;
+        }
+        self.spec.port = spec.port;
+        self.spec.exe = spec.exe;
+        self.spec.game_dir = spec.game_dir;
+        self.spec.appeal_hint = spec.appeal_hint;
+        self.spec.name = spec.name.clone();
+        self.view.name = spec.name;
+        if spec.desired != self.spec.desired {
+            match spec.desired {
+                DesiredState::Running => self.want_running().await,
+                DesiredState::Stopped => self.want_stopped().await,
+            }
+        }
+    }
+
+    async fn command(&mut self, command: Command) {
+        let now = self.now();
+        match command {
+            Command::Start => self.want_running().await,
+            Command::Stop => self.want_stopped().await,
+            Command::UpdateSpec(spec) => self.update_spec(*spec, now).await,
+            Command::Restart => {
+                self.spec.desired = DesiredState::Running;
+                if self.process.is_some() {
+                    self.emit(EventKind::Restarting {
+                        reason: RestartReason::Requested,
+                        delay: Duration::ZERO,
+                    });
+                    self.begin_stop(true).await;
+                } else {
+                    self.start(1).await;
+                }
+            }
+            Command::ApplyProfile(profile) => self.apply_profile(*profile).await,
+            Command::SetPolicy(policy) => self.set_policy(*policy),
+            Command::SetAnnouncements(announcements) => {
+                self.announcer.set(announcements.clone());
+                self.spec.announcements = announcements;
+            }
+            Command::SetSchedules(schedules) => self.set_schedules(schedules, now),
+            Command::SetBans(bans) => self.bans = BanMatcher::new(bans.iter().cloned(), now),
+            Command::Console(line) => {
+                let text = line.redacted().into_owned();
+                if self.view.state.is_up() && self.type_line(line).await {
+                    self.emit(EventKind::ConsoleSent { line: text });
+                } else {
+                    self.warn(format!("not sent ({text}): the server is not running"));
+                }
+            }
+            Command::Chat(text) => {
+                if self.view.state.is_up() {
+                    self.say(&text).await;
+                    self.emit(EventKind::ConsoleSent {
+                        line: format!("asay {text}"),
+                    });
+                } else {
+                    self.warn("chat not sent: the server is not running");
+                }
+            }
+            Command::Kick(slot) => {
+                // The server does not check the number in `kickplayer <n>`: past the 32 records it reserves
+                // it reads unrelated memory and acts on it (spike S4, docs/04-live-check.md). Only kick a
+                // slot the last player read showed in use; records are never removed, so it stays valid.
+                // Nor while that player is still loading: the kick does nothing then and crashed the
+                // client in the live check.
+                let occupant = self
+                    .view
+                    .slots
+                    .as_ref()
+                    .map(|slots| slots.iter().find(|p| p.slot == slot).map(|p| p.in_game));
+                match occupant {
+                    Some(Some(true)) => self.admin_line(ConsoleCmd::KickSlot(slot)).await,
+                    Some(Some(false)) => self.warn(format!(
+                        "not sent (kickplayer {slot}): the player in slot {slot} is still loading; a \
+                         kick now does nothing and can crash their game, so try again once they are in"
+                    )),
+                    Some(None) => self.warn(format!(
+                        "not sent (kickplayer {slot}): no player in slot {slot} at the last read"
+                    )),
+                    None => self.warn(format!(
+                        "not sent (kickplayer {slot}): kicking by slot needs the player table, which \
+                         is not available for this server"
+                    )),
+                }
+            }
+            Command::NextMap => self.admin_line(ConsoleCmd::NextMap).await,
+            Command::RestartRound => self.admin_line(ConsoleCmd::RestartRound).await,
+            Command::Detach => {}
+        }
+    }
+}

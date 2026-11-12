@@ -1,0 +1,517 @@
+//! Core domain types (`docs/02-plan.md` §4.1).
+
+use std::ops::RangeInclusive;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::console::{MapName, Password, SessionName};
+use crate::rules::NumericSetting;
+
+macro_rules! id_type {
+    ($($(#[$doc:meta])* $name:ident;)*) => {$(
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub i64);
+    )*};
+}
+
+id_type! {
+    /// A managed game server.
+    ServerId;
+    /// A named configuration profile of one server.
+    ProfileId;
+    /// An hd2sm account.
+    UserId;
+    /// A ban list entry.
+    BanId;
+}
+
+/// Who did something, for bans, events and the audit log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "user")]
+pub enum Actor {
+    User(UserId),
+    /// An anonymous visitor of the public site (self-service actions).
+    Public,
+    /// hd2sm itself (watchdog, schedules, imports).
+    System,
+    /// Someone at the host's command line (`hd2sm` CLI commands).
+    Host,
+}
+
+/// Which dedicated server executable an instance runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExeKind {
+    SabreSquadron,
+    Hd2,
+}
+
+impl ExeKind {
+    /// The file name must stay unchanged in instance folders: the DirectPlay registry fix is keyed by it.
+    pub fn exe_file_name(self) -> &'static str {
+        match self {
+            Self::SabreSquadron => "HD2DS_SabreSquadron.exe",
+            Self::Hd2 => "HD2DS.exe",
+        }
+    }
+}
+
+/// Whether an admin wants the server up. Persisted; the supervisor works towards it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesiredState {
+    Running,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum PortError {
+    #[error("port 0 cannot be used")]
+    Zero,
+    #[error("the query port is the game port + 3, so the game port must be at most {max}")]
+    TooHigh { max: u16 },
+}
+
+/// A server's game port. The status query answers on `port + 3`, and hd2sm reserves the whole range
+/// `port ..= port + 3` for the server (spike S5 confirms the exact set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u16", into = "u16")]
+pub struct GamePort(u16);
+
+impl GamePort {
+    pub const QUERY_OFFSET: u16 = 3;
+    pub const MAX: u16 = u16::MAX - Self::QUERY_OFFSET;
+
+    pub fn new(port: u16) -> Result<Self, PortError> {
+        match port {
+            0 => Err(PortError::Zero),
+            p if p > Self::MAX => Err(PortError::TooHigh { max: Self::MAX }),
+            p => Ok(Self(p)),
+        }
+    }
+
+    pub fn get(self) -> u16 {
+        self.0
+    }
+
+    pub fn query_port(self) -> u16 {
+        self.0 + Self::QUERY_OFFSET
+    }
+
+    pub fn reserved(self) -> RangeInclusive<u16> {
+        self.0..=self.query_port()
+    }
+
+    /// Two servers conflict when their reserved ranges overlap.
+    pub fn overlaps(self, other: GamePort) -> bool {
+        self.0 <= other.query_port() && other.0 <= self.query_port()
+    }
+}
+
+impl TryFrom<u16> for GamePort {
+    type Error = PortError;
+    fn try_from(port: u16) -> Result<Self, PortError> {
+        Self::new(port)
+    }
+}
+
+impl From<GamePort> for u16 {
+    fn from(port: GamePort) -> u16 {
+        port.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Domain {
+    Local,
+    Internet,
+}
+
+impl Domain {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Internet => "internet",
+        }
+    }
+}
+
+/// Game style. The order matches the console's style keywords (`deathmatch` .. `cooperative`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    Deathmatch,
+    Occupation,
+    Objectives,
+    Cooperative,
+}
+
+impl Style {
+    pub const ALL: [Style; 4] = [
+        Self::Deathmatch,
+        Self::Occupation,
+        Self::Objectives,
+        Self::Cooperative,
+    ];
+
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::Deathmatch => "deathmatch",
+            Self::Occupation => "occupation",
+            Self::Objectives => "objectives",
+            Self::Cooperative => "cooperative",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Deathmatch => "Deathmatch",
+            Self::Occupation => "Occupation",
+            Self::Objectives => "Objectives",
+            Self::Cooperative => "Cooperative",
+        }
+    }
+
+    /// The `type` attribute of `<GAMESTYLE>` in `mpmaplist.txt` (analysis §2.7).
+    pub fn from_mpmaplist_tag(tag: &str) -> Option<Style> {
+        match tag.trim().to_ascii_lowercase().as_str() {
+            "deathmatch" => Some(Self::Deathmatch),
+            "teamplay" => Some(Self::Occupation),
+            "hd2multiplayer" => Some(Self::Objectives),
+            "cooperative" => Some(Self::Cooperative),
+            _ => None,
+        }
+    }
+
+    pub fn is_cooperative(self) -> bool {
+        self == Self::Cooperative
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Difficulty {
+    Easy,
+    Normal,
+    Hard,
+    VeryHard,
+}
+
+impl Difficulty {
+    /// The `coopdifficulty` value.
+    pub fn console_value(self) -> u16 {
+        match self {
+            Self::Easy => 1,
+            Self::Normal => 2,
+            Self::Hard => 3,
+            Self::VeryHard => 4,
+        }
+    }
+}
+
+/// Voice chat codec, in the order of the console's codec keywords (`vr12` .. `pcm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceCodec {
+    None,
+    Vr12,
+    Sc03,
+    Sc06,
+    TrueSpeech,
+    Gsm,
+    Adpcm,
+    Pcm,
+}
+
+impl VoiceCodec {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Vr12 => "vr12",
+            Self::Sc03 => "sc03",
+            Self::Sc06 => "sc06",
+            Self::TrueSpeech => "truespeech",
+            Self::Gsm => "gsm",
+            Self::Adpcm => "adpcm",
+            Self::Pcm => "pcm",
+        }
+    }
+
+    /// The 0–7 index ServerManager and spectre store (0 = none).
+    pub fn from_legacy_index(index: u8) -> Option<VoiceCodec> {
+        Some(match index {
+            0 => Self::None,
+            1 => Self::Vr12,
+            2 => Self::Sc03,
+            3 => Self::Sc06,
+            4 => Self::TrueSpeech,
+            5 => Self::Gsm,
+            6 => Self::Adpcm,
+            7 => Self::Pcm,
+            _ => return None,
+        })
+    }
+}
+
+/// Every editable field of a [`Profile`], for validation messages and change lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileField {
+    Name,
+    SessionName,
+    Domain,
+    Style,
+    MaxClients,
+    PointLimit,
+    RoundLimit,
+    RoundCount,
+    RespawnTime,
+    SpawnProtection,
+    Warmup,
+    InverseDamage,
+    FriendlyFire,
+    AutoTeamBalance,
+    ThirdPersonView,
+    AllowCrosshair,
+    FallingDamage,
+    AllowRespawn,
+    AllowVehicles,
+    CoopDifficulty,
+    CoopLives,
+    TeamLives,
+    Password,
+    AdminPass,
+    MaxPing,
+    MaxFreq,
+    MaxInactivity,
+    VoiceChat,
+    Rotation,
+}
+
+/// A named set of game settings for one server (ServerManager's `<config>`, spectre's `ServerConfig`).
+///
+/// Values are stored as configured; the game clamps some of them (see [`crate::rules`]). Passwords are
+/// kept recoverable because they are typed into the server; the store encrypts them at rest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    /// The profile's label in hd2sm; never sent to the server.
+    pub name: String,
+    pub session_name: SessionName,
+    pub domain: Domain,
+    pub style: Style,
+    pub max_clients: u16,
+    pub point_limit: u16,
+    pub round_limit: u16,
+    pub round_count: u16,
+    /// Seconds.
+    pub respawn_time: u16,
+    /// Seconds.
+    pub spawn_protection: u16,
+    /// Seconds.
+    pub warmup: u16,
+    /// Percent.
+    pub inverse_damage: u16,
+    pub friendly_fire: bool,
+    pub auto_team_balance: bool,
+    pub third_person_view: bool,
+    pub allow_crosshair: bool,
+    pub falling_damage: bool,
+    pub allow_respawn: bool,
+    pub allow_vehicles: bool,
+    pub coop_difficulty: Difficulty,
+    /// Sent as-is. Negative values cannot be typed into the console, so there is no `-1`; what `0`
+    /// means in game is to be checked in spike S6.
+    pub coop_lives: u16,
+    pub team_lives: bool,
+    pub password: Option<Password>,
+    pub admin_pass: Option<Password>,
+    pub max_ping: u16,
+    /// `0` is ignored by the game (its own value stays).
+    pub max_freq: u16,
+    /// Seconds.
+    pub max_inactivity: u16,
+    pub voice_chat: VoiceCodec,
+    /// Map rotation, in order. The server will not start with an empty rotation.
+    pub rotation: Vec<MapName>,
+}
+
+impl Profile {
+    /// A profile with hd2sm's defaults for everything not given.
+    pub fn new(
+        name: impl Into<String>,
+        session_name: SessionName,
+        style: Style,
+        rotation: Vec<MapName>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            session_name,
+            domain: Domain::Internet,
+            style,
+            max_clients: if style.is_cooperative() { 6 } else { 32 },
+            point_limit: 0,
+            round_limit: 5,
+            round_count: 3,
+            respawn_time: 10,
+            spawn_protection: 5,
+            warmup: 10,
+            inverse_damage: 0,
+            friendly_fire: true,
+            auto_team_balance: true,
+            third_person_view: false,
+            allow_crosshair: true,
+            falling_damage: true,
+            allow_respawn: false,
+            allow_vehicles: true,
+            coop_difficulty: Difficulty::Hard,
+            coop_lives: 0,
+            team_lives: true,
+            password: None,
+            admin_pass: None,
+            max_ping: 0,
+            max_freq: 0,
+            max_inactivity: 0,
+            voice_chat: VoiceCodec::None,
+            rotation,
+        }
+    }
+
+    /// The settings typed as `<keyword> <number>`, with the value the profile holds.
+    pub fn numeric_settings(&self) -> [(ProfileField, NumericSetting, u16); 21] {
+        use NumericSetting as N;
+        use ProfileField as F;
+        [
+            (F::MaxClients, N::MaxClients, self.max_clients),
+            (F::PointLimit, N::PointLimit, self.point_limit),
+            (F::RoundLimit, N::RoundLimit, self.round_limit),
+            (F::RoundCount, N::RoundCount, self.round_count),
+            (F::RespawnTime, N::RespawnTime, self.respawn_time),
+            (
+                F::SpawnProtection,
+                N::SpawnProtection,
+                self.spawn_protection,
+            ),
+            (F::Warmup, N::Warmup, self.warmup),
+            (F::InverseDamage, N::InverseDamage, self.inverse_damage),
+            (F::FriendlyFire, N::FriendlyFire, flag(self.friendly_fire)),
+            (
+                F::AutoTeamBalance,
+                N::AutoTeamBalance,
+                flag(self.auto_team_balance),
+            ),
+            (
+                F::ThirdPersonView,
+                N::ThirdPersonView,
+                flag(self.third_person_view),
+            ),
+            (
+                F::AllowCrosshair,
+                N::AllowCrosshair,
+                flag(self.allow_crosshair),
+            ),
+            (
+                F::FallingDamage,
+                N::FallingDamage,
+                flag(self.falling_damage),
+            ),
+            (F::AllowRespawn, N::AllowRespawn, flag(self.allow_respawn)),
+            (
+                F::AllowVehicles,
+                N::AllowVehicles,
+                flag(self.allow_vehicles),
+            ),
+            (
+                F::CoopDifficulty,
+                N::CoopDifficulty,
+                self.coop_difficulty.console_value(),
+            ),
+            (F::CoopLives, N::CoopLives, self.coop_lives),
+            (F::TeamLives, N::TeamLives, flag(self.team_lives)),
+            (F::MaxPing, N::MaxPing, self.max_ping),
+            (F::MaxFreq, N::MaxFreq, self.max_freq),
+            (F::MaxInactivity, N::MaxInactivity, self.max_inactivity),
+        ]
+    }
+}
+
+fn flag(on: bool) -> u16 {
+    u16::from(on)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_port_reserves_four_ports() {
+        let port = GamePort::new(11001).unwrap();
+        assert_eq!(port.query_port(), 11004);
+        assert_eq!(port.reserved(), 11001..=11004);
+        assert!(port.overlaps(GamePort::new(11004).unwrap()));
+        assert!(port.overlaps(GamePort::new(10998).unwrap()));
+        assert!(!port.overlaps(GamePort::new(11005).unwrap()));
+        assert!(!port.overlaps(GamePort::new(10997).unwrap()));
+    }
+
+    #[test]
+    fn game_port_limits() {
+        assert_eq!(GamePort::new(0), Err(PortError::Zero));
+        assert_eq!(GamePort::new(65532).unwrap().query_port(), 65535);
+        assert!(matches!(
+            GamePort::new(65533),
+            Err(PortError::TooHigh { .. })
+        ));
+    }
+
+    #[test]
+    fn mpmaplist_style_tags() {
+        assert_eq!(
+            Style::from_mpmaplist_tag("teamplay"),
+            Some(Style::Occupation)
+        );
+        assert_eq!(
+            Style::from_mpmaplist_tag("HD2Multiplayer"),
+            Some(Style::Objectives)
+        );
+        assert_eq!(Style::from_mpmaplist_tag("ctf"), None);
+    }
+
+    #[test]
+    fn legacy_voice_index() {
+        assert_eq!(VoiceCodec::from_legacy_index(0), Some(VoiceCodec::None));
+        assert_eq!(VoiceCodec::from_legacy_index(7), Some(VoiceCodec::Pcm));
+        assert_eq!(VoiceCodec::from_legacy_index(8), None);
+    }
+
+    #[test]
+    fn profile_round_trips_through_json() {
+        let mut profile = Profile::new(
+            "Main",
+            SessionName::new("Test server").unwrap(),
+            Style::Objectives,
+            vec![MapName::new("Alps3").unwrap()],
+        );
+        profile.password = Some(Password::new("secret").unwrap());
+        let json = serde_json::to_string(&profile).unwrap();
+        let back: Profile = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, profile);
+    }
+
+    #[test]
+    fn json_with_an_invalid_console_value_is_rejected() {
+        let profile = Profile::new(
+            "Main",
+            SessionName::new("Test server").unwrap(),
+            Style::Objectives,
+            vec![MapName::new("Alps3").unwrap()],
+        );
+        let json = serde_json::to_string(&profile)
+            .unwrap()
+            .replace("Test server", "x\\\" quit \\\"");
+        assert!(serde_json::from_str::<Profile>(&json).is_err());
+    }
+}

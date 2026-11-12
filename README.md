@@ -1,0 +1,185 @@
+# hd2sm — Hidden & Dangerous 2 server manager (planning stage)
+
+A planned replacement for the Pascal **ServerManager** and the Rust **spectre** server utility
+(both in `..\references`), written in Rust, managed through a secure web UI, with a public site for players.
+
+**Status: Phases 0, 1 and 2 are done.** Phase 2 built the admin site in steps 2a–2f:
+
+- **Step 2a, accounts:** the store has accounts, role assignments, sessions, one-time tokens and an audit
+  log. `hd2sm user …` manages accounts from the host.
+- **Step 2b, admin API:** the authenticated JSON admin API under `/admin/api`. It covers:
+  - sign-in with TOTP and first-run setup;
+  - set-password links and re-authentication;
+  - server control, players, events, bans, users and the audit log.
+
+  Every route checks the user's roles. A server-scoped admin cannot see other servers, and every change is
+  audited. Details are in `docs/02-plan.md` §12.2 and §13.
+- **Step 2c, HTTPS:** `hd2sm run` serves the admin site on its own HTTPS listener (`[admin]` in
+  `hd2sm.toml`, default `https://127.0.0.1:8443`), separate from the loopback control API.
+  - Certificate: a self-signed one made on first run (key sealed with DPAPI), or provided PEM files.
+  - Also: HSTS, an optional IP allow-list, and trusted reverse proxies.
+- **Step 2d, admin pages:** the admin site has pages for:
+  - sign-in with TOTP and first-run setup;
+  - your account;
+  - a server dashboard and a page per server (live status, players, kick, chat, console, events);
+  - bans, users and roles, and the audit log.
+
+  Open `https://127.0.0.1:8443/admin/`. The pages are rendered on the server with htmx (vendored, with
+  its licence) and work under a strict CSP. Every change goes through the API's checks.
+- **Step 2e, configuration:** each server has Profiles and Settings tabs:
+  - profiles with a map rotation editor fed by the server's `mpmaplist.txt`;
+  - announcements, scheduled restarts and the watchdog.
+
+  Saving the profile a running server uses tells which changes went in live and which wait for a
+  restart. Game passwords are never shown.
+- **Step 2f, metrics and doctor:**
+  - The dashboard shows host CPU, memory, disk and network, with charts.
+  - Each server page charts players, CPU, memory and query time over 1 hour to 90 days. History is
+    kept as 1-minute and 15-minute rollups.
+  - Pages update live through a per-user event stream.
+  - `hd2sm doctor` (also a Doctor page) checks DirectPlay, the CD key, the GameSpy hosts entries, the
+    session, certificates, server builds and ports, without changing anything.
+- **Next:** Phase 3, players and bans (player history, whitelist, clan mode, ban and config import), or
+  Phase 4, instances and mods. Both build on Phase 1 and can come in either order.
+
+**Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
+command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and
+permissions, restart schedules and the host interface, all unit-tested. `hd2sm-query` has the status query
+client, reply parser and a stand-in responder, tested over loopback UDP. `hd2sm-win` starts, adopts, types
+into, reads the memory of, samples and stops server processes, with a mock for portable tests; it is
+tested end to end against `tools/fake-ds`, a stand-in server. `hd2sm-supervisor` runs one actor per
+server: start with confirmation and retries, graceful stop, watchdog (crash backoff, crash loop, unresponsive,
+runaway CPU, hung window), adoption, live profile changes, ban enforcement, announcements and scheduled
+restarts. `hd2sm-store` keeps servers, profiles (passwords sealed with DPAPI), process records, events, bans
+and settings in SQLite. The `hd2sm` binary ties them together: `hd2sm run` supervises the stored servers and
+serves a loopback-only JSON API, and CLI commands manage servers, profiles, bans, the event log and backups.
+
+**Phase 0 (verification on the real server):**
+- the player table, from Ghidra and then live with a player;
+- start, stop, crash, restart and takeover on the real server;
+- bans and kicks with a game client;
+- session 0, files, instances, ports, console limits, console output, query replies and hangs.
+
+The findings are in `docs/03`–`05`, and hd2sm was changed where they required it. Servers must run in an
+interactive session: they crash in session 0.
+
+## Documents
+
+| File | What it covers |
+|---|---|
+| [docs/01-reference-analysis.md](docs/01-reference-analysis.md) | How ServerManager and spectre work (config, DS launch, console typing, status query, memory reads, bans, watchdog, web/TCP admin and their security flaws), console facts from the HD2 source port, the feature parity matrix, licence note |
+| [docs/02-plan.md](docs/02-plan.md) | The design: architecture and crates, data model, DS integration, supervisor state machine, bans, instances and mods, roles and permissions, admin UI, public site and self-service actions, security, HTTP surface, operations, testing, phased roadmap, risks, open questions |
+| [docs/03-spike-s4-player-table.md](docs/03-spike-s4-player-table.md) | Spike S4: the server builds in use, where and how the server keeps its player records, what `listplayers`/`kickplayer` do with them, and what that changed in hd2sm |
+| [docs/04-live-check.md](docs/04-live-check.md) | The first real-server sessions: the player table with a game client joined, start/stop/crash/restart/takeover under hd2sm, kicks and bans, and the ban-while-loading fix with its retest |
+| [docs/05-spikes.md](docs/05-spikes.md) | Spikes S1–S3 and S5–S9: session 0, files and registry, hard-linked instances, ports, console limits and output, real query replies, hangs, and what each changed in hd2sm |
+
+## The plan in brief
+
+- One Rust process (`hd2sm.exe`): an actor per game server supervises its `HD2DS_SabreSquadron.exe`
+  (start via `-cmd -exec`, runtime commands typed into the console through one ordered writer per server,
+  status from the GameSpy-style UDP query on `port + 3`, player IPs from the process memory where the exe
+  build is known).
+- Watchdog for crashes and hangs (query silence, runaway CPU, window not responding) with backoff and a
+  crash-loop limit; scheduled restarts with countdown; announcements; live apply of hot-changeable rules.
+- **Bans**: global or per server, by name and/or IP (CIDR allowed), with a reason, permanent or expiring;
+  expiry lifts the ban automatically; enforcement by `asay` + `kickplayer <slot>`.
+- **Instances**: each server runs from its own game folder built from a pristine base install with NTFS hard
+  links plus mod overlays, so modded and vanilla servers never share files.
+- **Admin web UI**: HTTPS, Argon2id passwords, TOTP, CSRF protection, audit log, roles scoped to the whole
+  installation, all servers, or single servers; live metrics for the host and every server.
+- **Public site**: server overview, a page per server with players, rotation and mod downloads, and two
+  self-service actions — restart a server that has stopped answering, load the next map when nobody is
+  playing — each gated, rate limited and logged.
+- Roadmap starts with nine verification spikes on a real DS (service/session 0, files the DS writes, memory
+  addresses per exe, ports, console limits, `nextmap` on an empty server) before any feature work. They are
+  done; see `docs/03`–`05`.
+
+## Development
+
+| Path | Contents |
+|---|---|
+| `crates/hd2sm-core` | domain model, validation, script/diff/console builders, bans, RBAC (pure logic) |
+| `crates/hd2sm-query` | UDP status query client and parser |
+| `crates/hd2sm-win` | Windows host layer (the only crate allowed `unsafe`) plus a mock for other OSes |
+| `crates/hd2sm-store` | SQLite storage |
+| `crates/hd2sm-supervisor` | per-server actors, watchdog, scheduler, enforcement, instances |
+| `crates/hd2sm-web` | admin UI/API and public site |
+| `crates/hd2sm` | the `hd2sm` binary (CLI) |
+| `tools/fake-ds` | test double of the dedicated server |
+| `tools/spikes/s4` | Python scripts (standard library only) that locate the player table in a server build and compare builds |
+| `tools/spikes/live` | Python helpers for live checks: dump a running server's player records, read its console output, type or probe console lines, show or hide its window, capture query replies, freeze a test server |
+| `tools/spikes/s2`, `tools/spikes/s3` | Summarize a Process Monitor trace of the server; build or check a hard-linked instance |
+
+Each crate's `lib.rs` lists its planned modules with references into `docs/02-plan.md`. Dependency versions
+are pinned once in the root `Cargo.toml` (`[workspace.dependencies]`); crates opt in when they need them.
+
+```bash
+cargo build
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+cargo deny check
+```
+
+`cargo deny` needs `cargo install cargo-deny`; CI (`.github/workflows/ci.yml`) runs it along with the rest on
+Windows and Linux.
+
+### Trying it (Phase 1)
+
+Without a config file, hd2sm keeps its database and logs in `data` next to where `--config` points
+(default `hd2sm.toml` in the current folder). Details: [docs/02-plan.md §14.1](docs/02-plan.md).
+
+```bash
+hd2sm server add coop --name "Coop #1" --port 11001 --game-dir "D:/hd2/coop"
+```
+
+```bash
+hd2sm profile template > coop.toml
+```
+
+```bash
+hd2sm profile set coop coop.toml
+```
+
+```bash
+hd2sm server start coop
+```
+
+```bash
+hd2sm run
+```
+
+While `run` is running, the other commands still work (it picks up changes within seconds), and the API
+answers on `http://127.0.0.1:8730`:
+
+```bash
+curl http://127.0.0.1:8730/api/servers
+```
+
+```bash
+curl -X POST -H "X-Hd2sm-Request: 1" -H "Content-Type: application/json" -d "{\"text\":\"Map change in 5 minutes\"}" http://127.0.0.1:8730/api/servers/coop/chat
+```
+
+Player IPs, and so IP bans, need an exe profile for the server build. The three builds found in spike S4
+(the 2004-10-18 `HD2DS_SabreSquadron.exe` and `HD2DS.exe`, and a large-address-aware copy of the former) are
+built in. Another build needs a profile file (`[paths] exe_profiles` in `hd2sm.toml`); see
+`docs/03-spike-s4-player-table.md` for how to find its addresses. Without a profile, name bans are matched
+against the player names in the status reply and kicked by name. The server's code accepts `kickplayer
+<name>` for an exact, case-sensitive match; that has not been tried on a running server yet (spike S6).
+
+## Decisions
+
+Decided: hd2sm is a **reimplementation**. No code is copied from spectre (GPL-3.0) or ServerManager; the
+working rules are in §3.3 of the plan. The remaining questions are in §19.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work, as
+defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

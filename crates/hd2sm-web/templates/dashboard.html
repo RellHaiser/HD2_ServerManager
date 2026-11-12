@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block head %}{% if host.is_some() %}{% call m::chart_assets() %}{% endcall %}{% endif %}{% endblock %}
+{% block content %}
+<span data-live hidden></span>
+{% if let Some(host) = host %}
+<h1>Host</h1>
+<div class="tiles" data-host-tiles>
+  <div class="tile panel"><span class="label">CPU</span><span class="value" data-tile="cpu">{{ host.cpu }}</span></div>
+  <div class="tile panel"><span class="label">Memory</span><span class="value" data-tile="memory">{{ host.memory }}</span></div>
+  <div class="tile panel"><span class="label">Free disk (data)</span><span class="value" data-tile="disk">{{ host.disk }}</span></div>
+  <div class="tile panel"><span class="label">Network</span><span class="value" data-tile="network">{{ host.network }}</span></div>
+</div>
+{% call m::charts("/admin/api/host/metrics", "host", "host", "Host history") %}{% endcall %}
+{% endif %}
+<h1>Servers</h1>
+<div id="servers" hx-get="/admin/f/servers" hx-trigger="every 30s, refresh" hx-swap="innerHTML">
+{% include "f_cards.html" %}
+</div>
+{% endblock %}

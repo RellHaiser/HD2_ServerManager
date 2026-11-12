@@ -1,0 +1,430 @@
+//! The bootstrap config file, `hd2sm.toml` (`docs/02-plan.md` §14). Everything else lives in the
+//! database. A missing file means all defaults.
+//!
+//! ```toml
+//! [paths]
+//! data = "C:\\ProgramData\\hd2sm"   # database, logs, backups; default: "data" next to this file
+//! exe_profiles = "exe_profiles.toml" # extra server builds; relative paths are relative to `data`
+//!
+//! [api]
+//! bind = "127.0.0.1:8730"            # the control API for scripts on this machine: loopback only
+//!
+//! [admin]
+//! bind = "127.0.0.1:8443"            # the admin site; "0.0.0.0:8443" to reach it from other machines
+//!                                    # (and open the port in the firewall)
+//! tls = "self-signed"                # "self-signed" (made on first run), "files" (cert + key), or "off"
+//!                                    # (loopback only, behind a reverse proxy that does HTTPS)
+//! hostnames = ["hd2.example.org"]    # extra names for the self-signed certificate (localhost, the
+//!                                    # loopback addresses and the computer name are always in)
+//! cert = "tls/admin.crt"             # with tls = "files": PEM chain and key, relative to `data`;
+//! key = "tls/admin.key"              # re-read when they change
+//! hsts = true                        # default: on unless tls = "off"
+//! allow_ips = []                     # if set, only these addresses or ranges may use the admin site
+//! trusted_proxies = []               # reverse proxies whose X-Forwarded-For is believed
+//! require_totp_for_admins = true     # installation admins must set up TOTP before anything else
+//! extra_origins = []                 # e.g. ["https://admin.example.org"] behind a proxy that changes Host
+//!
+//! [log]
+//! level = "info"                     # overridden by RUST_LOG
+//! ```
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use ipnet::IpNet;
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct File {
+    paths: PathsSection,
+    api: ApiSection,
+    admin: AdminSection,
+    log: LogSection,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct PathsSection {
+    data: Option<PathBuf>,
+    exe_profiles: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct ApiSection {
+    bind: SocketAddr,
+}
+
+impl Default for ApiSection {
+    fn default() -> Self {
+        Self {
+            bind: SocketAddr::from(([127, 0, 0, 1], 8730)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum TlsMode {
+    #[default]
+    SelfSigned,
+    Files,
+    Off,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct AdminSection {
+    bind: SocketAddr,
+    tls: TlsMode,
+    hostnames: Vec<String>,
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
+    hsts: Option<bool>,
+    allow_ips: Vec<String>,
+    trusted_proxies: Vec<String>,
+    require_totp_for_admins: bool,
+    extra_origins: Vec<String>,
+}
+
+impl Default for AdminSection {
+    fn default() -> Self {
+        Self {
+            bind: SocketAddr::from(([127, 0, 0, 1], 8443)),
+            tls: TlsMode::SelfSigned,
+            hostnames: Vec::new(),
+            cert: None,
+            key: None,
+            hsts: None,
+            allow_ips: Vec::new(),
+            trusted_proxies: Vec::new(),
+            require_totp_for_admins: true,
+            extra_origins: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct LogSection {
+    level: String,
+}
+
+impl Default for LogSection {
+    fn default() -> Self {
+        Self {
+            level: "info".into(),
+        }
+    }
+}
+
+/// How the admin listener does TLS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminTls {
+    /// Made on first run; covers these names besides the defaults.
+    SelfSigned {
+        hostnames: Vec<String>,
+    },
+    Files {
+        cert: PathBuf,
+        key: PathBuf,
+    },
+    /// Plain HTTP on loopback, behind a reverse proxy.
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdminSettings {
+    pub bind: SocketAddr,
+    pub tls: AdminTls,
+    pub hsts: bool,
+    pub allow_ips: Vec<IpNet>,
+    pub trusted_proxies: Vec<IpNet>,
+    pub require_totp: bool,
+    pub extra_origins: Vec<String>,
+}
+
+/// The config with every path resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    pub data_dir: PathBuf,
+    pub exe_profiles: Option<PathBuf>,
+    pub api_bind: SocketAddr,
+    pub admin: AdminSettings,
+    pub log_level: String,
+}
+
+/// Addresses (`192.0.2.7`) and ranges (`192.0.2.0/24`).
+fn nets(field: &str, values: &[String]) -> anyhow::Result<Vec<IpNet>> {
+    values
+        .iter()
+        .map(|value| {
+            let value = value.trim();
+            value
+                .parse::<IpNet>()
+                .or_else(|_| value.parse::<IpAddr>().map(IpNet::from))
+                .with_context(|| format!("admin.{field}: {value:?} is not an address or range"))
+        })
+        .collect()
+}
+
+impl Settings {
+    pub fn load(config: &Path) -> anyhow::Result<Self> {
+        let file = if config.exists() {
+            let text = std::fs::read_to_string(config)
+                .with_context(|| format!("cannot read {}", config.display()))?;
+            toml::from_str(&text).with_context(|| format!("invalid {}", config.display()))?
+        } else {
+            File::default()
+        };
+        Self::resolve(file, config)
+    }
+
+    #[cfg(test)]
+    fn parse(text: &str, config: &Path) -> anyhow::Result<Self> {
+        Self::resolve(toml::from_str(text)?, config)
+    }
+
+    fn resolve(file: File, config: &Path) -> anyhow::Result<Self> {
+        if !file.api.bind.ip().is_loopback() {
+            bail!(
+                "api.bind must be a loopback address (127.0.0.1 or ::1): the control API has no accounts. \
+                 Use the admin site from other machines. Got {}",
+                file.api.bind
+            );
+        }
+        let base = config.parent().unwrap_or(Path::new("."));
+        let data_dir = match file.paths.data {
+            Some(data) if data.is_absolute() => data,
+            Some(data) => base.join(data),
+            None => base.join("data"),
+        };
+        let in_data = |p: PathBuf| if p.is_absolute() { p } else { data_dir.join(p) };
+        let exe_profiles = file.paths.exe_profiles.map(in_data);
+        let admin = Self::admin(file.admin, file.api.bind, &in_data)?;
+        Ok(Self {
+            exe_profiles,
+            api_bind: file.api.bind,
+            admin,
+            log_level: file.log.level,
+            data_dir,
+        })
+    }
+
+    fn admin(
+        section: AdminSection,
+        api_bind: SocketAddr,
+        in_data: &dyn Fn(PathBuf) -> PathBuf,
+    ) -> anyhow::Result<AdminSettings> {
+        if section.bind == api_bind {
+            bail!("admin.bind and api.bind must differ ({})", section.bind);
+        }
+        let files_given = section.cert.is_some() || section.key.is_some();
+        if section.tls != TlsMode::SelfSigned && !section.hostnames.is_empty() {
+            bail!("admin.hostnames is only used with admin.tls = \"self-signed\"");
+        }
+        let tls = match section.tls {
+            TlsMode::SelfSigned => {
+                if files_given {
+                    bail!("admin.cert and admin.key are only used with admin.tls = \"files\"");
+                }
+                AdminTls::SelfSigned {
+                    hostnames: section.hostnames,
+                }
+            }
+            TlsMode::Files => match (section.cert, section.key) {
+                (Some(cert), Some(key)) => AdminTls::Files {
+                    cert: in_data(cert),
+                    key: in_data(key),
+                },
+                _ => bail!("admin.tls = \"files\" needs admin.cert and admin.key"),
+            },
+            TlsMode::Off => {
+                if !section.bind.ip().is_loopback() {
+                    bail!(
+                        "admin.tls = \"off\" is only allowed on a loopback address, behind a reverse proxy \
+                         that does HTTPS; got {}",
+                        section.bind
+                    );
+                }
+                if files_given {
+                    bail!("admin.cert and admin.key are only used with admin.tls = \"files\"");
+                }
+                AdminTls::Off
+            }
+        };
+        Ok(AdminSettings {
+            bind: section.bind,
+            hsts: section.hsts.unwrap_or(tls != AdminTls::Off),
+            tls,
+            allow_ips: nets("allow_ips", &section.allow_ips)?,
+            trusted_proxies: nets("trusted_proxies", &section.trusted_proxies)?,
+            require_totp: section.require_totp_for_admins,
+            extra_origins: section.extra_origins,
+        })
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.data_dir.join("hd2sm.sqlite")
+    }
+
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    pub fn backups_dir(&self) -> PathBuf {
+        self.data_dir.join("backups")
+    }
+
+    /// The self-signed certificate's folder.
+    pub fn tls_dir(&self) -> PathBuf {
+        self.data_dir.join("tls")
+    }
+
+    /// Where `hd2sm run` writes the first-run setup token while no account exists.
+    pub fn setup_token_file(&self) -> PathBuf {
+        self.data_dir.join("setup-token.txt")
+    }
+
+    /// The admin site's address as a browser on this machine would use it.
+    pub fn admin_url(&self) -> String {
+        let scheme = if self.admin.tls == AdminTls::Off {
+            "http"
+        } else {
+            "https"
+        };
+        let bind = self.admin.bind;
+        if bind.ip().is_unspecified() {
+            format!("{scheme}://localhost:{}", bind.port())
+        } else {
+            format!("{scheme}://{bind}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> anyhow::Result<Settings> {
+        Settings::parse(text, Path::new("conf/hd2sm.toml"))
+    }
+
+    #[test]
+    fn defaults_sit_next_to_the_config() {
+        let settings = parse("").unwrap();
+        assert_eq!(settings.data_dir, Path::new("conf").join("data"));
+        assert_eq!(
+            settings.database(),
+            Path::new("conf").join("data").join("hd2sm.sqlite")
+        );
+        assert_eq!(settings.api_bind.to_string(), "127.0.0.1:8730");
+        assert_eq!(settings.exe_profiles, None);
+        assert_eq!(settings.log_level, "info");
+        let admin = &settings.admin;
+        assert_eq!(admin.bind.to_string(), "127.0.0.1:8443");
+        assert_eq!(admin.tls, AdminTls::SelfSigned { hostnames: vec![] });
+        assert!(admin.hsts && admin.require_totp);
+        assert!(admin.allow_ips.is_empty() && admin.trusted_proxies.is_empty());
+        assert_eq!(settings.admin_url(), "https://127.0.0.1:8443");
+    }
+
+    #[test]
+    fn paths_and_listeners() {
+        let text = r#"
+            [paths]
+            data = "state"
+            exe_profiles = "profiles.toml"
+            [api]
+            bind = "[::1]:9000"
+            [admin]
+            bind = "0.0.0.0:9443"
+            tls = "files"
+            cert = "tls/admin.crt"
+            key = 'C:\certs\admin.key'
+            allow_ips = ["192.0.2.0/24", "198.51.100.7", "2001:db8::/32"]
+            trusted_proxies = ["127.0.0.1"]
+            require_totp_for_admins = false
+            extra_origins = ["https://admin.example.org"]
+            [log]
+            level = "debug"
+        "#;
+        let settings = parse(text).unwrap();
+        assert_eq!(settings.data_dir, Path::new("conf").join("state"));
+        assert_eq!(
+            settings.exe_profiles,
+            Some(Path::new("conf").join("state").join("profiles.toml"))
+        );
+        assert_eq!(settings.api_bind.port(), 9000);
+        assert_eq!(settings.log_level, "debug");
+        let admin = &settings.admin;
+        assert_eq!(
+            admin.tls,
+            AdminTls::Files {
+                cert: Path::new("conf").join("state").join("tls/admin.crt"),
+                key: PathBuf::from(r"C:\certs\admin.key"),
+            }
+        );
+        assert!(admin.hsts);
+        assert_eq!(
+            admin.allow_ips,
+            ["192.0.2.0/24", "198.51.100.7/32", "2001:db8::/32"]
+                .map(|n| n.parse::<IpNet>().unwrap())
+        );
+        assert_eq!(
+            admin.trusted_proxies,
+            ["127.0.0.1/32".parse::<IpNet>().unwrap()]
+        );
+        assert!(!admin.require_totp);
+        assert_eq!(admin.extra_origins, ["https://admin.example.org"]);
+        assert_eq!(settings.admin_url(), "https://localhost:9443");
+
+        let behind_proxy = parse("[admin]\ntls = \"off\"\nbind = \"127.0.0.1:8080\"").unwrap();
+        assert_eq!(behind_proxy.admin.tls, AdminTls::Off);
+        assert!(!behind_proxy.admin.hsts);
+        assert_eq!(behind_proxy.admin_url(), "http://127.0.0.1:8080");
+    }
+
+    #[test]
+    fn refuses_unsafe_or_inconsistent_settings() {
+        for (text, expected) in [
+            ("[api]\nbind = \"0.0.0.0:8730\"", "loopback"),
+            (
+                "[admin]\ntls = \"off\"\nbind = \"0.0.0.0:8443\"",
+                "only allowed on a loopback",
+            ),
+            (
+                "[admin]\ntls = \"files\"\ncert = \"a.crt\"",
+                "needs admin.cert and admin.key",
+            ),
+            ("[admin]\ncert = \"a.crt\"", "only used with"),
+            (
+                "[admin]\ntls = \"off\"\nhostnames = [\"x\"]",
+                "only used with",
+            ),
+            ("[admin]\nbind = \"127.0.0.1:8730\"", "must differ"),
+            (
+                "[admin]\nallow_ips = [\"192.0.2.0/33\"]",
+                "not an address or range",
+            ),
+            (
+                "[admin]\ntrusted_proxies = [\"proxy\"]",
+                "not an address or range",
+            ),
+            ("[admin]\ntls = \"acme\"", "unknown variant"),
+            ("[paths]\ndta = \"x\"", "unknown field"),
+        ] {
+            let error = format!("{:#}", parse(text).unwrap_err());
+            assert!(error.contains(expected), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn missing_file_means_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::load(&dir.path().join("hd2sm.toml")).unwrap();
+        assert_eq!(settings.data_dir, dir.path().join("data"));
+    }
+}

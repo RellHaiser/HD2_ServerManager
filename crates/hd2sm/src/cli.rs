@@ -1,0 +1,325 @@
+//! Command line definition. Commands not implemented yet report which roadmap phase brings them
+//! (`docs/02-plan.md` §17).
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "hd2sm",
+    version,
+    about = "Hidden & Dangerous 2 dedicated server manager"
+)]
+pub struct Cli {
+    /// Bootstrap config file (data folder, API listener, log level).
+    #[arg(long, global = true, default_value = "hd2sm.toml")]
+    pub config: PathBuf,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Supervise the servers in the foreground, with the loopback control API.
+    Run,
+    /// Register, list, start, stop and remove servers.
+    #[command(subcommand)]
+    Server(ServerCommand),
+    /// Manage a server's profiles (game settings).
+    #[command(subcommand)]
+    Profile(ProfileCommand),
+    /// Manage the ban list.
+    #[command(subcommand)]
+    Ban(BanCommand),
+    /// Show the event log, newest first.
+    Events {
+        /// Only this server (its URL name).
+        server: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Write a consistent copy of the database while it stays in use.
+    Backup {
+        /// File to write (default: the data folder's backups folder, named by date and time).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Check host prerequisites, ports, firewall rules and exe profiles (read-only).
+    Doctor,
+    /// Apply host prerequisites: DirectPlay, its registry settings, GameSpy hosts entries, firewall
+    /// rules. Needs an elevated prompt.
+    Setup {
+        /// Make the changes; without this flag only show what would change.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Install, remove, start or stop the Windows service.
+    #[command(subcommand)]
+    Service(ServiceCommand),
+    /// Manage user accounts from the host.
+    #[command(subcommand)]
+    User(UserCommand),
+    /// Import configuration from ServerManager or spectre.
+    #[command(subcommand)]
+    Import(ImportCommand),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ExeArg {
+    /// HD2DS_SabreSquadron.exe
+    Sabre,
+    /// HD2DS.exe
+    Hd2,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServerCommand {
+    /// Register a server (stopped; give it a profile, then start it).
+    Add {
+        /// URL name: lower-case letters, digits and dashes.
+        slug: String,
+        #[arg(long)]
+        name: String,
+        /// Game port; the server also uses port + 3 for status queries.
+        #[arg(long)]
+        port: u16,
+        /// The game folder holding the server exe.
+        #[arg(long)]
+        game_dir: PathBuf,
+        #[arg(long, value_enum, default_value = "sabre")]
+        exe: ExeArg,
+    },
+    List,
+    /// Set the server to run (the running hd2sm starts it within seconds).
+    Start {
+        slug: String,
+    },
+    /// Set the server to stop (gracefully).
+    Stop {
+        slug: String,
+    },
+    /// Delete a stopped server with its profiles, events and server bans.
+    Remove {
+        slug: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProfileCommand {
+    /// Print a profile file to start from.
+    Template,
+    /// Create or update a server's profile from a TOML file (matched by its `name`).
+    Set {
+        slug: String,
+        file: PathBuf,
+        /// Also make it the profile the server runs (always for a server's first profile).
+        #[arg(long)]
+        activate: bool,
+    },
+    List {
+        slug: String,
+    },
+    /// Make a profile the one the server runs.
+    Activate {
+        slug: String,
+        name: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BanCommand {
+    /// Ban by IP, by name, or both.
+    Add {
+        /// Address, CIDR range or trailing wildcard (198.51.100.*).
+        #[arg(long)]
+        ip: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        /// Match names containing NAME (a clan tag, say) instead of the whole name.
+        #[arg(long)]
+        contains: bool,
+        /// With both a name and an IP, require both.
+        #[arg(long)]
+        match_all: bool,
+        #[arg(long)]
+        reason: String,
+        /// Ban on this server only (its URL name); global without.
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long, conflicts_with_all = ["hours", "days"])]
+        minutes: Option<i64>,
+        #[arg(long, conflicts_with = "days")]
+        hours: Option<i64>,
+        #[arg(long)]
+        days: Option<i64>,
+    },
+    List {
+        /// active, expired, revoked or all.
+        #[arg(long, default_value = "active")]
+        status: String,
+        #[arg(long)]
+        search: Option<String>,
+    },
+    Revoke {
+        id: i64,
+        #[arg(long, default_value = "")]
+        reason: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServiceCommand {
+    Install,
+    Uninstall,
+    Start,
+    Stop,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UserCommand {
+    /// Create an account and print a one-time link to set its password (valid 24 hours).
+    Create {
+        username: String,
+        /// Make the account an installation admin (same as --role installation_admin).
+        #[arg(long)]
+        admin: bool,
+        /// A role, as ROLE or ROLE@SERVER (repeatable). Roles: installation_admin, server_admin,
+        /// server_operator, moderator, viewer. Without @SERVER a server role covers all servers.
+        #[arg(long = "role", value_name = "ROLE[@SERVER]")]
+        roles: Vec<String>,
+    },
+    /// List accounts with their roles.
+    List,
+    /// Replace an account's roles.
+    Roles {
+        username: String,
+        #[arg(long = "role", value_name = "ROLE[@SERVER]")]
+        roles: Vec<String>,
+    },
+    /// Print a new one-time link to set the account's password (earlier links stop working).
+    Link {
+        username: String,
+    },
+    /// Stop an account from signing in and end its sessions.
+    Disable {
+        username: String,
+    },
+    Enable {
+        username: String,
+    },
+    Delete {
+        username: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ImportCommand {
+    /// Import a ServerManager `config.txt` (Windows-1252).
+    #[command(name = "servermanager")]
+    ServerManager {
+        path: PathBuf,
+        /// Show what would be created without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Import a spectre `hd2_server_config.json`.
+    Spectre {
+        path: PathBuf,
+        /// Show what would be created without writing anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+/// The error for commands that come in a later phase.
+pub fn planned(command: &Command) -> Option<anyhow::Error> {
+    let (name, phase) = match command {
+        Command::Setup { .. } => ("setup", "Phase 6"),
+        Command::Service(_) => ("service", "Phase 6"),
+        Command::Import(_) => ("import", "Phase 3"),
+        _ => return None,
+    };
+    Some(anyhow::anyhow!(
+        "`hd2sm {name}` is not implemented yet (planned for {phase}, see docs/02-plan.md §17)"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_server_add() {
+        let cli = Cli::try_parse_from([
+            "hd2sm",
+            "server",
+            "add",
+            "coop",
+            "--name",
+            "Coop #1",
+            "--port",
+            "11001",
+            "--game-dir",
+            "D:/hd2/coop",
+        ])
+        .expect("valid command line");
+        assert!(matches!(
+            cli.command,
+            Command::Server(ServerCommand::Add {
+                port: 11001,
+                exe: ExeArg::Sabre,
+                ..
+            })
+        ));
+        assert_eq!(cli.config, PathBuf::from("hd2sm.toml"));
+    }
+
+    #[test]
+    fn ban_lengths_are_exclusive() {
+        let ok = Cli::try_parse_from([
+            "hd2sm",
+            "ban",
+            "add",
+            "--ip",
+            "198.51.100.7",
+            "--reason",
+            "x",
+            "--hours",
+            "2",
+        ]);
+        assert!(ok.is_ok());
+        let both = Cli::try_parse_from([
+            "hd2sm",
+            "ban",
+            "add",
+            "--ip",
+            "198.51.100.7",
+            "--reason",
+            "x",
+            "--hours",
+            "2",
+            "--days",
+            "1",
+        ]);
+        assert!(both.is_err());
+    }
+
+    #[test]
+    fn later_phases_say_so() {
+        let cli = Cli::try_parse_from(["hd2sm", "setup"]).expect("valid command line");
+        let error = planned(&cli.command).expect("not implemented yet");
+        assert!(error.to_string().contains("Phase 6"));
+        let doctor = Cli::try_parse_from(["hd2sm", "doctor"]).unwrap();
+        assert!(planned(&doctor.command).is_none());
+        let run = Cli::try_parse_from(["hd2sm", "run"]).unwrap();
+        assert!(planned(&run.command).is_none());
+    }
+}

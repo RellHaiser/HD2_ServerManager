@@ -1,0 +1,354 @@
+//! The admin API (`docs/02-plan.md` §9, §12, §13): JSON under `/admin/api`, used by the admin pages (Phase
+//! 2, step 2d) and by scripts. Every route but signing in and the one-time links needs a session; every
+//! request that changes something needs the session's CSRF token in `X-CSRF-Token` and must not come from
+//! another site; every route checks permissions against the user's role assignments, and servers the
+//! user may not see answer 404, exactly like servers that do not exist. Each change is audited.
+//!
+//! | Method & path | Who |
+//! |---|---|
+//! | `POST /admin/api/login` `{username, password}` → `{stage: "totp" \| "full", csrf_token}` | anyone (throttled) |
+//! | `POST /admin/api/login/totp` `{code}` | after the password |
+//! | `POST /admin/api/logout` | signed in |
+//! | `GET/POST /admin/api/setup` `{token, username, password}` | first run only, with the setup token |
+//! | `GET /admin/api/set-password?token=` · `POST /admin/api/set-password` `{token, password}` | link holder |
+//! | `GET /admin/api/me` · `GET /admin/api/me/sessions` · `POST …/me/sessions/sign-out-others` | signed in |
+//! | `POST /admin/api/me/password` `{current, new}` | signed in |
+//! | `GET /admin/api/me/totp/new` · `POST /admin/api/me/totp` `{secret, code, password}` · `POST …/me/totp/disable` `{password}` | signed in |
+//! | `POST /admin/api/sudo` `{password, code}` | signed in; unlocks user management for 10 minutes |
+//! | `GET /admin/api/servers` · `GET /admin/api/servers/{slug}` · `…/players` | `server.view` (IPs: `players.view_ip`) |
+//! | `POST /admin/api/servers/{slug}/start` · `stop` · `restart` · `next-map` · `restart-round` | `server.control` |
+//! | `POST …/chat` `{text}` · `POST …/console` `{line}` | `server.chat` · `server.console` |
+//! | `POST …/players/{slot}/kick` | `players.kick` |
+//! | `GET …/events` · `GET /admin/api/events` | `server.logs` (on every server for the latter) |
+//! | `GET /admin/api/bans` · `POST /admin/api/bans` · `POST /admin/api/bans/{id}/revoke` | `bans.view` / `bans.global.manage` / `bans.server.manage` by scope |
+//! | `GET/POST …/servers/{slug}/profiles` · `GET/PUT/DELETE …/profiles/{id}` · `POST …/activate` · `…/duplicate` | `server.config` |
+//! | `GET …/maps` · `GET …/settings` · `PATCH /admin/api/servers/{slug}` · `PUT …/announcements` · `PUT …/watchdog` · `POST/DELETE …/schedules` | `server.config` |
+//! | `GET /admin/api/users[/{id}]` | `install.users` |
+//! | `POST /admin/api/users` · `PUT …/{id}/roles` · `POST …/{id}/disable` · `enable` · `link` · `reset-totp` · `sign-out` · `DELETE …/{id}` | `install.users` + sudo |
+//! | `GET /admin/api/audit` | `install.audit` |
+//! | `GET /admin/api/stream` (server-sent events: metric points, server events) | what the user may see: `server.metrics` per series, `server.logs` per server |
+//! | `GET /admin/api/servers/{slug}/metrics?range=1h\|24h\|7d\|90d` · `GET /admin/api/host/metrics?range=` | `server.metrics` (every server for the host) |
+//! | `GET /admin/api/doctor` | `install.settings` |
+
+pub mod account;
+pub(crate) mod bans;
+pub(crate) mod config;
+mod monitor;
+pub(crate) mod servers;
+pub mod session;
+mod users;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::middleware;
+use axum::routing::{delete, get, post, put};
+use hd2sm_core::rbac;
+use hd2sm_store::{NewAudit, Store, StoreError, UserRecord};
+use ipnet::IpNet;
+use jiff::Timestamp;
+use serde::Serialize;
+
+use crate::auth::LoginThrottle;
+use crate::backend::{Backend, Doctor};
+use crate::error::{ApiError, ApiResult};
+use crate::live::Live;
+
+/// Admin API settings (from `hd2sm.toml`).
+#[derive(Debug, Clone)]
+pub struct AdminConfig {
+    /// Origins accepted on requests that change something, besides the host the request was sent to
+    /// (for a reverse proxy that rewrites `Host`).
+    pub extra_origins: Vec<String>,
+    /// Send `Strict-Transport-Security` (when served over HTTPS).
+    pub hsts: bool,
+    /// Installation admins must set up TOTP before they can do anything else.
+    pub require_totp_for_admins: bool,
+    /// The name authenticator apps show for the account.
+    pub totp_issuer: String,
+    /// Where `hd2sm run` wrote the first-run setup token; deleted once setup is done.
+    pub setup_token_file: Option<PathBuf>,
+    /// When not empty, only these addresses may use the admin site.
+    pub allow_ips: Vec<IpNet>,
+    /// Reverse proxies whose `X-Forwarded-For` is believed.
+    pub trusted_proxies: Vec<IpNet>,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self {
+            extra_origins: Vec::new(),
+            hsts: false,
+            require_totp_for_admins: true,
+            totp_issuer: "hd2sm".into(),
+            setup_token_file: None,
+            allow_ips: Vec::new(),
+            trusted_proxies: Vec::new(),
+        }
+    }
+}
+
+/// Something a user must do before anything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pending {
+    PasswordChange,
+    TotpEnrolment,
+}
+
+impl Pending {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::PasswordChange => "password_change_required",
+            Self::TotpEnrolment => "totp_enrolment_required",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::PasswordChange => "change your password first (POST /admin/api/me/password)",
+            Self::TotpEnrolment => {
+                "installation admins must set up TOTP first (GET /admin/api/me/totp/new, then POST \
+                 /admin/api/me/totp)"
+            }
+        }
+    }
+}
+
+/// The admin API's shared state.
+pub struct Admin {
+    backend: Arc<dyn Backend>,
+    config: AdminConfig,
+    throttle: LoginThrottle,
+    live: Arc<Live>,
+    doctor: Option<Arc<dyn Doctor>>,
+}
+
+impl Admin {
+    pub fn new(backend: Arc<dyn Backend>, config: AdminConfig) -> Arc<Self> {
+        Self::with_doctor(backend, config, None)
+    }
+
+    pub fn with_doctor(
+        backend: Arc<dyn Backend>,
+        config: AdminConfig,
+        doctor: Option<Arc<dyn Doctor>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            backend,
+            config,
+            throttle: LoginThrottle::default(),
+            live: Arc::new(Live::new()),
+            doctor,
+        })
+    }
+
+    /// The metric series and the event stream's updates (fed by `hd2sm run`).
+    pub fn live(&self) -> &Arc<Live> {
+        &self.live
+    }
+
+    pub(crate) fn doctor(&self) -> Option<&Arc<dyn Doctor>> {
+        self.doctor.as_ref()
+    }
+
+    pub fn backend(&self) -> &dyn Backend {
+        &*self.backend
+    }
+
+    pub fn store(&self) -> &Store {
+        self.backend.store()
+    }
+
+    pub fn now(&self) -> Timestamp {
+        self.backend.now()
+    }
+
+    pub fn config(&self) -> &AdminConfig {
+        &self.config
+    }
+
+    /// Deletes ended sessions and forgets old failed sign-ins. Run it every few minutes.
+    pub async fn housekeep(&self) -> Result<usize, StoreError> {
+        let now = self.now();
+        self.throttle.prune(now);
+        let idle_before = now
+            .checked_sub(session::IDLE)
+            .map_err(|e| StoreError::Invalid(e.to_string()))?;
+        self.store().purge_sessions(now, idle_before).await
+    }
+
+    /// Writes an audit entry; a failure is logged, not returned (the action has happened).
+    pub(crate) async fn audit(&self, entry: NewAudit) {
+        if let Err(error) = self.store().append_audit(entry).await {
+            tracing::error!("writing the audit log failed: {error}");
+        }
+    }
+
+    pub(crate) fn totp_required(&self, user: &UserRecord) -> bool {
+        self.config.require_totp_for_admins && rbac::is_installation_admin(&user.assignments)
+    }
+
+    /// Everything the user must do first, in order.
+    pub fn pending_all(&self, user: &UserRecord) -> Vec<Pending> {
+        let mut pending = Vec::new();
+        if user.must_change_password {
+            pending.push(Pending::PasswordChange);
+        }
+        if !user.totp_enabled && self.totp_required(user) {
+            pending.push(Pending::TotpEnrolment);
+        }
+        pending
+    }
+
+    pub fn pending(&self, user: &UserRecord) -> Option<Pending> {
+        self.pending_all(user).into_iter().next()
+    }
+
+    /// Refuses while any of the keys is locked out.
+    pub(crate) fn throttled(&self, keys: &[&str]) -> ApiResult<()> {
+        let now = self.now();
+        for key in keys {
+            self.throttle.check(key, now).map_err(ApiError::too_many)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn failed(&self, keys: &[&str]) {
+        let now = self.now();
+        for key in keys {
+            self.throttle.failed(key, now);
+        }
+    }
+
+    pub(crate) fn succeeded(&self, key: &str) {
+        self.throttle.succeeded(key);
+    }
+}
+
+/// The admin API routes, behind the address check (allow-list, trusted proxies), the `Origin` check and
+/// security headers on every response.
+pub fn router(admin: Arc<Admin>) -> Router {
+    Router::new()
+        .route("/admin/api/login", post(account::login))
+        .route("/admin/api/login/totp", post(account::login_totp))
+        .route("/admin/api/logout", post(account::logout))
+        .route(
+            "/admin/api/setup",
+            get(account::setup_state).post(account::setup),
+        )
+        .route(
+            "/admin/api/set-password",
+            get(account::password_link).post(account::set_password),
+        )
+        .route("/admin/api/me", get(account::me))
+        .route("/admin/api/me/password", post(account::change_password))
+        .route("/admin/api/me/totp/new", get(account::new_totp))
+        .route("/admin/api/me/totp", post(account::enable_totp))
+        .route("/admin/api/me/totp/disable", post(account::disable_totp))
+        .route("/admin/api/me/sessions", get(account::sessions))
+        .route(
+            "/admin/api/me/sessions/sign-out-others",
+            post(account::sign_out_others),
+        )
+        .route("/admin/api/sudo", post(account::sudo))
+        .route("/admin/api/servers", get(servers::list))
+        .route(
+            "/admin/api/servers/{slug}",
+            get(servers::show).patch(config::update_server),
+        )
+        .route(
+            "/admin/api/servers/{slug}/profiles",
+            get(config::profiles).post(config::create_profile),
+        )
+        .route(
+            "/admin/api/servers/{slug}/profiles/{id}",
+            get(config::profile)
+                .put(config::update_profile)
+                .delete(config::delete_profile),
+        )
+        .route(
+            "/admin/api/servers/{slug}/profiles/{id}/activate",
+            post(config::activate_profile),
+        )
+        .route(
+            "/admin/api/servers/{slug}/profiles/{id}/duplicate",
+            post(config::duplicate_profile),
+        )
+        .route("/admin/api/servers/{slug}/maps", get(config::maps))
+        .route("/admin/api/servers/{slug}/settings", get(config::settings))
+        .route(
+            "/admin/api/servers/{slug}/announcements",
+            put(config::set_announcements),
+        )
+        .route(
+            "/admin/api/servers/{slug}/watchdog",
+            put(config::set_watchdog),
+        )
+        .route(
+            "/admin/api/servers/{slug}/schedules",
+            post(config::add_schedule),
+        )
+        .route(
+            "/admin/api/servers/{slug}/schedules/{index}",
+            delete(config::remove_schedule),
+        )
+        .route("/admin/api/servers/{slug}/start", post(servers::start))
+        .route("/admin/api/servers/{slug}/stop", post(servers::stop))
+        .route("/admin/api/servers/{slug}/restart", post(servers::restart))
+        .route(
+            "/admin/api/servers/{slug}/next-map",
+            post(servers::next_map),
+        )
+        .route(
+            "/admin/api/servers/{slug}/restart-round",
+            post(servers::restart_round),
+        )
+        .route("/admin/api/servers/{slug}/chat", post(servers::chat))
+        .route("/admin/api/servers/{slug}/console", post(servers::console))
+        .route("/admin/api/servers/{slug}/players", get(servers::players))
+        .route(
+            "/admin/api/servers/{slug}/players/{slot}/kick",
+            post(servers::kick),
+        )
+        .route("/admin/api/servers/{slug}/events", get(servers::events))
+        .route("/admin/api/events", get(servers::all_events))
+        .route("/admin/api/bans", get(bans::list).post(bans::create))
+        .route("/admin/api/bans/{id}/revoke", post(bans::revoke))
+        .route("/admin/api/users", get(users::list).post(users::create))
+        .route(
+            "/admin/api/users/{id}",
+            get(users::show).delete(users::delete),
+        )
+        .route("/admin/api/users/{id}/roles", put(users::set_roles))
+        .route("/admin/api/users/{id}/disable", post(users::disable))
+        .route("/admin/api/users/{id}/enable", post(users::enable))
+        .route("/admin/api/users/{id}/link", post(users::link))
+        .route("/admin/api/users/{id}/reset-totp", post(users::reset_totp))
+        .route("/admin/api/users/{id}/sign-out", post(users::sign_out))
+        .route("/admin/api/audit", get(users::audit))
+        .route("/admin/api/stream", get(monitor::stream))
+        .route("/admin/api/host/metrics", get(monitor::host_metrics))
+        .route(
+            "/admin/api/servers/{slug}/metrics",
+            get(monitor::server_metrics),
+        )
+        .route("/admin/api/doctor", get(monitor::doctor))
+        .merge(crate::pages::routes())
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(middleware::from_fn_with_state(
+            admin.clone(),
+            session::check_origin,
+        ))
+        .layer(middleware::from_fn_with_state(
+            admin.clone(),
+            session::check_client,
+        ))
+        .layer(middleware::from_fn_with_state(
+            admin.clone(),
+            session::security_headers,
+        ))
+        .with_state(admin)
+}

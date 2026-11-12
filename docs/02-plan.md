@@ -1,0 +1,1051 @@
+# 02 — Plan: a Rust HD2 server manager with a web UI
+
+Working name **hd2sm** (rename freely). This plan builds on `01-reference-analysis.md`. Parity item numbers
+(#1–#31) refer to the matrix in §4 of that document.
+
+---
+
+## 1. Goals and non-goals
+
+**Goals**
+
+1. Everything the two reference managers do on the backend (parity matrix rows marked Keep/Improve).
+2. A secure, authenticated **admin web UI** instead of the Windows GUI / TCP 2332 protocol / token-in-page HTTP.
+3. **Performance metrics** for the host and each server, live and historical.
+4. **Roles**: installation-wide admins and admins limited to specific servers.
+5. **Ban list**, global and per server: by player name and/or IP, with a reason, permanent or time-limited
+   with automatic lifting.
+6. **Per-server game folders** ("instances") so modded servers never touch vanilla ones.
+7. A **public, unauthenticated site**: overview of all servers, a page per server (info, players, rotation,
+   mod downloads), and two self-service actions: restart an unresponsive server, load the next map on an empty
+   server.
+
+**Non-goals (for now)**: controlling several Windows hosts from one manager (designed for, not built — §15);
+the 64-player memory patch; spectre's DTA/inventory/gamedata editors; a native desktop client.
+
+---
+
+## 2. Key decisions
+
+| Decision | Choice | Why |
+|---|---|---|
+| Host OS | Windows x64 only for the backend | The DS is a 32-bit Win32 DirectPlay program driven by window messages and `ReadProcessMemory`. Core crates stay portable so they can be tested anywhere. |
+| Process model | One `hd2sm.exe` process: supervisor + web server. Runs as a console app or a Windows service (same binary). Which is the default depends on spike S1. | DS processes survive a manager restart and are re-adopted, so one process is enough. |
+| Start script delivery | `-cmd -exec <file>` (spectre) from the instance folder | No 8 s typing per start, no focus issues, script visible on disk for debugging. |
+| Runtime commands | `PostMessageW(WM_CHAR)` typing (both references), through **one ordered writer per server** | Fixes spectre's interleaving bug. Every line is built and validated by a typed builder (§5.2). |
+| Status source | GameSpy v2 UDP query on `port + 3` (SM) as the primary source and liveness probe; `ReadProcessMemory` player table only for IPs and slot ids | The query needs no addresses and carries map, players, scores, pings, teams. |
+| Memory features | Gated by **exe profiles**: known SHA-256 → addresses. Unknown exe → IP features off, warning shown | References hard-code `0x009D6A4C` for both exes. Spike S4 found that address right for both builds in use; the table is a vector (32 reserved) with an end pointer the references ignore. |
+| Mod isolation | One materialised game folder per server, built from a pristine base install with **NTFS hard links** + mod overlays (copies) + manifest | Near-zero disk cost, full isolation, keeps the original exe name (the DirectPlay registry fix is keyed by exe name). |
+| Storage | SQLite (via `rusqlite` with SQLite compiled in, numbered migrations) for everything mutable; a small `hd2sm.toml` for bootstrap (listeners, TLS, paths) | Atomic, concurrent, backup-friendly; replaces SM's text file and spectre's re-read-the-JSON-every-5-s loop. (`sqlx` was the first choice; `rusqlite` replaced it: `sqlx` 0.9 needs Rust 1.94 and is much heavier to compile, and for SQLite it runs a worker thread per connection anyway.) |
+| Web stack | `axum` + `askama` server-rendered templates + `htmx` + `uPlot` (vendored, no CDN), SSE for live data | Small attack surface, strict CSP with no inline script, no Node toolchain, one binary with embedded assets. |
+| Auth | Local accounts, Argon2id, server-side sessions, CSRF tokens, optional/required TOTP, rate-limited login | Fixes plaintext passwords (SM) and the effectively unauthenticated spectre UI. |
+| Authorisation | Permission-based RBAC with built-in roles assigned at installation / all-servers / single-server scope | Generalises SM's "level + granted users" model. |
+| Launch safety | The manager only ever launches an exe whose SHA-256 is in the exe-profile table; paths are generated, never taken from the web | A compromised admin account cannot turn the manager into "run any program". |
+| Code provenance | **Reimplement** (decided 2026-11-11): no code copied from spectre (GPL-3.0) or ServerManager; rules in §3.3 | Keeps hd2sm free to choose its own licence. |
+| Licence | **MIT OR Apache-2.0** (decided 2026-11-11), the usual Rust dual licence; `LICENSE-MIT` and `LICENSE-APACHE` are in the project root | Permissive; dependencies must stay compatible (§12.2). |
+
+---
+
+## 3. Architecture
+
+```
+                         ┌───────────────────────────── hd2sm.exe ─────────────────────────────┐
+ Internet ──► public ───►│ hd2sm-web (axum)                                                     │
+  players     listener   │   public pages + public JSON + self-service actions (rate limited)   │
+                         │   admin pages + admin JSON + SSE (authn, CSRF, RBAC, audit)          │
+ Admins ───► admin ─────►│        │ reads snapshots (watch)        │ sends commands (mpsc)       │
+  (HTTPS)    listener    │        ▼                                ▼                             │
+                         │ hd2sm-supervisor: one actor per server ─────────────┐                │
+                         │   state machine · watchdog · scheduler · announcer  │ event bus      │
+                         │   ban/whitelist/clan enforcement · metrics sampler  │ (broadcast)    │
+                         │   instance builder                                  ▼                │
+                         │        │                                    hd2sm-store (SQLite)     │
+                         │        ▼                                                             │
+                         │ hd2sm-win (DsHost trait)        hd2sm-query (UDP)                    │
+                         │   spawn/adopt/stop · console writer thread · RPM player table        │
+                         │   process metrics · hard links · prerequisite checks                 │
+                         └────────┬───────────────────────────────┬─────────────────────────────┘
+                                  │ CreateProcess / PostMessage /  │ UDP 127.0.0.1:port+3
+                                  │ ReadProcessMemory              │
+                       instances\<server>\game\HD2DS_SabreSquadron.exe  (one per server)
+```
+
+### 3.1 Workspace layout (scaffolded 2026-11-11)
+
+```
+Cargo.toml                 workspace
+crates/
+  hd2sm-core/        domain types, validation + game clamps, start-script builder, hot-apply diff,
+                     console line builder/tokenizer, mpmaplist parser, ban matcher, RBAC model,
+                     schedule maths. #![forbid(unsafe_code)], no I/O, cross-platform.
+  hd2sm-query/       GameSpy v2 query client + parser, fake responder for tests.
+  hd2sm-win/         the only crate with `unsafe`: process spawn/adopt/terminate, window lookup, console
+                     writer thread, ReadProcessMemory, exe profiles, process + host metrics, hard links,
+                     file attributes, prerequisite checks. Implements `DsHost`; a `mock` impl for tests.
+  hd2sm-store/       schema, migrations, repositories, metric rollups, backup.
+  hd2sm-supervisor/  server actors, watchdog, scheduler, announcer, enforcement, instance builder, events.
+  hd2sm-web/         routers, auth, CSRF, rate limits, templates, embedded static assets, SSE.
+  hd2sm/             binary: CLI + config + wiring.
+tools/fake-ds/       Win32 test double of the DS (window that logs typed lines, GameSpy responder,
+                     simulated player table, scriptable crash/hang/slow start).
+tools/spikes/s4/     Python scripts (standard library) that locate the player table in a DS build.
+tools/spikes/live/   Python helpers for live checks: dump a running DS's player records, show its console.
+docs/
+```
+
+Crates to use (pin current versions when scaffolding): `tokio`, `axum`, `axum-extra`, `tower`, `tower-http`,
+`tower_governor`, `rustls` + `axum-server` (or `tokio-rustls`), `rcgen`, optionally `rustls-acme`; `askama`,
+`rust-embed`; `rusqlite` (bundled SQLite); `serde`, `serde_json`, `toml`; `argon2`, `totp-rs`, `rand`, `sha2`, `hmac`,
+`subtle`, `ammonia`, `pulldown-cmark`, `zip`, `ipnet`; `windows-sys` (raw Win32 bindings: plain C signatures
+and a much lighter compile than `windows`), `windows-service`, `sysinfo`; `tracing`,
+`tracing-subscriber`, `tracing-appender`; `clap`; `jiff` (time zones with daylight saving for "daily at
+04:00" schedules; replaced `time`, which only has fixed offsets); `thiserror`/`anyhow`.
+
+### 3.2 Concurrency model
+
+- Each server is a tokio task (**actor**) owning its state, its `DsProcess` and its console writer. Everything
+  that touches a DS goes through the actor's `mpsc` command queue, so start/stop/kick/announce/next-map never
+  race.
+- Each actor publishes a `ServerSnapshot` through `tokio::sync::watch`. Public and admin pages read snapshots;
+  **no web request ever talks to a DS directly** (a flood of public page views cannot flood the game server).
+- The console writer is a dedicated OS thread per server (blocking `PostMessageW` + sleeps), fed by a channel,
+  returning an ack per line.
+- A `broadcast` event bus carries events (state changes, joins/leaves, kicks, map changes, public actions) to
+  the store, SSE streams and future notifiers (Discord webhook).
+
+### 3.3 Reimplementation rules
+
+hd2sm is written from scratch; neither reference's code is ported.
+
+- Implement from `01-reference-analysis.md`, the Phase 0 spike findings and the source port, not with a
+  reference source file open as a template. No copy-paste from `references\`, including tests, fixtures and
+  the web UI's HTML/CSS/JS.
+- Interface facts are inputs to the design, not code to copy: console keywords and their order, the query
+  packet layout, memory offsets, registry values, `mpmaplist.txt` tags. Where a reference's behaviour is
+  matched, the plan or a code comment cites the analysis section, not the reference file.
+- Test fixtures are our own: query replies captured from a real DS (spike S8), `mpmaplist.txt` samples taken
+  from the game's own files or written by hand, our own ServerManager/spectre config samples for the importers.
+  (The `config.txt` in `references\` also holds real player IPs and must not be used as a fixture.)
+- Golden tests for the start script compare against what the analysis says the references emit, written
+  independently.
+- The legacy importers read ServerManager and spectre **file formats**, which is interoperability, not reuse.
+- hd2sm is licensed **MIT OR Apache-2.0**; every crate's `Cargo.toml` says `license = "MIT OR Apache-2.0"`
+  (set once in `[workspace.package]`).
+
+---
+
+## 4. Domain and storage
+
+### 4.1 Core types (sketch)
+
+```rust
+struct Server {
+    id: ServerId, slug: String, name: String,
+    port: u16,                       // game port; the manager reserves port..=port+3
+    exe_kind: ExeKind,               // SabreSquadron | Hd2
+    instance: InstanceId,
+    active_profile: ProfileId,
+    desired: DesiredState,           // Running | Stopped  (SM's persisted `running` flag)
+    watchdog: WatchdogPolicy, schedules: Vec<RestartSchedule>,
+    announce: AnnounceSettings,
+    public: PublicSettings,          // visibility, description, self-service toggles + thresholds
+}
+
+struct Profile {                     // SM <config> / spectre ServerConfig
+    name: String, session_name: String, domain: Domain, style: Style,
+    max_clients: u8, point_limit: u8, round_limit: u8, round_count: u8,
+    respawn_time: u16, spawn_protection: u8, warmup: u16, inverse_damage: u8,
+    friendly_fire: bool, auto_team_balance: bool, third_person_view: bool, allow_crosshair: bool,
+    falling_damage: bool, allow_respawn: bool, allow_vehicles: bool,
+    coop_difficulty: Difficulty, coop_lives: u16 /* no -1: negatives cannot be typed */, team_lives: bool,
+    password: Secret, admin_pass: Secret,
+    max_ping: u16, max_freq: u16, max_inactivity: u16, voice_chat: VoiceCodec,
+    rotation: Vec<MapName>,
+    clan: Option<ClanMode>,          // tag, side, auto_kick, reserve_slots
+}
+```
+
+Validation lives in `hd2sm-core` and mirrors the game's clamps (01 §3): e.g. `max_clients` 1–32 (≤ 6 for
+cooperative), `respawn_time` 3–5940, `spawn_protection` ≤ 15, `coop_lives` ≤ 99. Values the game would
+clamp produce warnings, not errors. Strings sent to the console (`session_name`, passwords, map names) are
+validated types: printable ASCII, no `"`, not starting with a digit or `-` (the server would read a number),
+no leading/trailing spaces, and short enough that the whole console line stays ≤ 99 characters (the `exec`
+line limit). Map names are typed bare, so they also may not contain spaces or start with `>`.
+
+### 4.2 SQLite tables
+
+| Table | Contents |
+|---|---|
+| `users`, `recovery_codes` | username, Argon2id hash, encrypted TOTP secret, disabled, must-change-password |
+| `sessions` | SHA-256 of session id, user, created/last-seen/expires, IP, UA, CSRF token, `sudo_until` |
+| `role_assignments` | user, role, scope (`installation` / `all_servers` / `server` + id) |
+| `servers`, `profiles` | as above; profile rules stored as versioned JSON |
+| `announcements` | scope (global/server), position, text, enabled |
+| `bans` | §7 |
+| `whitelist` | server, name and/or IP/CIDR, note |
+| `base_installs`, `exe_profiles` | registered pristine installs; known exe hashes → addresses |
+| `mods`, `mod_versions` | metadata, server overlay zip, client package (file or https URL), hashes, sizes |
+| `instances`, `instance_mods`, `map_catalog` | per-server game folder, mod order, parsed `mpmaplist.txt` |
+| `player_sessions` | server, name, IP, slot, joined/left, kick reason (retention configurable) |
+| `events` | per-server event log (state changes, crashes, kicks, map changes …) |
+| `audit_log` | who (user / public / system), from where, action, target, before/after JSON |
+| `public_actions` | server, action, hashed IP, result (for cooldowns and abuse review) |
+| `metrics_1m`, `metrics_15m` | rollups (avg/max) per server and host |
+| `settings` | global settings (watchdog defaults, announcements, retention, …) |
+
+DS `password`/`admin_pass` must be stored recoverably (they are sent to the DS). They and TOTP secrets are
+encrypted with a key protected by Windows DPAPI (machine scope), and are only shown to users with
+`server.config` on that server.
+
+Implemented in `hd2sm-store` so far: `settings`, `servers` (with watch policy, announcements and schedules as
+JSON, the active profile and the desired state), `profiles`, `process_records`, `events` and `bans` (the ban
+as JSON plus the columns queries filter on, hit counts). One connection behind a mutex, calls on tokio's
+blocking pool, WAL mode, foreign keys on, migrations tracked with `PRAGMA user_version` (a newer database is
+refused), online backup with `VACUUM INTO`. Profile passwords are split from the profile and stored sealed
+by a `Sealer` (`hd2sm-core::secrets`) together with the scheme's name; data sealed by one scheme is never
+handed to another. Production uses `hd2sm-win::DpapiSealer`: DPAPI machine scope (so an admin's CLI and the
+service account read the same database; the file's ACL keeps other accounts out) with an hd2sm-specific
+entropy value.
+
+Schema 2 (Phase 2, step 2a) adds the account tables:
+- **`users`:** the Argon2id PHC string; the TOTP secret, sealed, plus the last used TOTP step against
+  replays; disabled; must-change-password.
+- **`role_assignments`:** role plus scope `installation` / `all_servers` / `server` with a server id; rows
+  for a deleted server go with it.
+- **`sessions`:** keyed by the SHA-256 of the session id, with stage (`awaiting_totp` / `full`), CSRF token,
+  created / last-seen / absolute expiry, `sudo_until`, IP and user agent.
+- **`user_tokens`:** SHA-256 of one-time setup and set-password tokens, with expiry and used-at; each works
+  once.
+- **`audit_log`:** append-only; actor (user / public / system / host CLI), name, source, action, target and
+  JSON detail.
+
+The store refuses any change that would leave **no enabled installation admin** while one exists. Metric
+rollups, mods and instances come with their phases.
+
+---
+
+## 5. DS integration layer (`hd2sm-win`, `hd2sm-query`)
+
+### 5.1 Launch, adopt, stop
+
+- **Start**: write `hd2sm_start.txt` into the instance's `game\` folder (CRLF lines, no leading blank line,
+  trailing `\r\n\r\n`), then `CreateProcessW` on `game\HD2DS_SabreSquadron.exe` with arguments
+  `-cmd -exec hd2sm_start.txt`, working directory `game\`, window shown hidden (`SW_HIDE`; the DS still needs
+  its window to receive typed commands). Keep the process handle, not just the PID. Find the console window
+  (EnumWindows by PID, prefer a "Console" title as spectre does) and retitle it `hd2sm - <server>` like SM.
+- **Start script** (`hd2sm-core::script`, implemented): spectre's known-working order (01 §2.3) including
+  `autorestart 0`, `spawnonstart 0`, `dedicated 1`, `server`; `port` always, **before** `domain` (the `port`
+  keyword forces internet, so local servers keep their port this way); `password`/`adminpass` only when set
+  (an empty `password ""` still flags the session as protected). The script file holds passwords, so
+  `hd2sm-win` deletes it once the server is Running.
+- **Started** = first valid query reply with non-empty hostname/version/map/game type (SM rule). Timeout
+  configurable (default 120 s, SM used 300 s), 3 attempts, then `Failed`.
+- **Stop**: queue `quit`, wait up to 10 s on the process handle, then `TerminateProcess` (SM). spectre's
+  immediate kill is only the fallback.
+- **Adopt** after a manager restart: persisted `{pid, creation_time, exe_path}` per server; re-open the PID
+  and accept it only if creation time and image path match (spectre only checks "alive", which can adopt an
+  unrelated process after PID reuse).
+- No `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` — servers must outlive the manager. An optional job object can apply
+  CPU-rate/memory limits per server.
+
+### 5.2 Console channel
+
+```rust
+enum ConsoleCmd {             // the only way to produce a line for the DS
+    Asay(AsayText),           // ≤ 43 chars per line; longer text split on word boundaries
+    KickSlot(u8), KickName(PlayerName /* no '"' */),
+    NextMap, RestartRound, Quit,
+    SetRule(Rule, i32), SetPassword(Secret), SetAdminPass(Secret), SetDomain(Domain),
+    AddMap(MapName), RemoveMap(MapName),
+    Raw(RawLine),             // admin console only, see below
+}
+```
+
+- Lines are typed with `PostMessageW(WM_CHAR)` + `VK_RETURN`; per-char and per-line delays configurable
+  (defaults 5 ms / 30 ms). Spike S6 ([05](05-spikes.md)):
+  - **The server keeps only the first 49 characters of a typed line**, silently. Every runtime command fits
+    `MAX_TYPED_LINE_LEN`: passwords up to 37 characters, kick-by-name names up to 36, admin lines up to 49.
+  - Start-script lines stay within 99 characters, because about 108+ crashes the server.
+  - cp1252 text arrives intact, but hd2sm still types printable ASCII only.
+  - Typed lines are echoed into the console output as `>line`.
+- `Raw` lines from the admin console are tokenised with a port of the DS's own `ReadConsoleToken` (01 §3), and
+  **every** keyword on the line is checked against an allow-list (`exec` and `port` never allowed from the web;
+  `quit` only with `server.control`). This closes the "one line, several commands" injection.
+- Output capture: not available in either reference. **Spike S7: it is possible.** The console keeps its last
+  100 lines in a `std::list` behind the global `0x009E7EAC`, readable with `ReadProcessMemory` (details in
+  [05](05-spikes.md)). A later phase uses it for:
+  - the admin console page;
+  - confirming typed commands (their echo);
+  - join, leave, kick and round-result events.
+
+### 5.3 Status query (`hd2sm-query`)
+
+Implemented:
+
+- `tokio::net::UdpSocket` on `127.0.0.1:0`, one client per server; request `FE FD 00 <4-byte id> FF FF FF` to
+  `port + 3`; the reply must come from that address and echo the id (late replies to earlier requests are
+  dropped); 1.5 s timeout; RTT recorded.
+- Errors are told apart: **Timeout** (something may be listening but did not answer — a hung server),
+  **Unreachable** (nothing listening on the query port — not hosting yet, or gone), **Parse** (an unreadable
+  reply). On Windows a closed port is reported as Unreachable immediately (confirmed on the dev machine), so
+  the supervisor does not have to wait for the timeout to know a starting server is not listening yet.
+- Parser follows SM's `DSDataReader` layout (01 §1.7): server info, then a player table and a team table, each
+  optional at the end. It never panics (every truncation and 20,000 random mutations are tested). Text is
+  Windows-1252. Fixtures are hand-built from the documented layout; replies captured from a real DS (spike
+  S8) still have to be added.
+- Result: hostname, version, map, players/max, game type, game mode and voice (kept as sent until S8),
+  password/dedicated/expansion flags, players (name, score, deaths, ping, team), team scores, other keys,
+  RTT; `is_hosting()` is SM's started test (hostname, version, map and game type present).
+- A responder answers like the server's query port, for tests and `tools/fake-ds` (silent while its status
+  is `None`, to simulate a hung or starting server).
+
+### 5.4 Player table (`ReadProcessMemory`)
+
+Implemented in `hd2sm-win` (`exe_profile`, `win::memory`):
+
+- `ExeProfile { name, kind, sha256, players: Option<PlayerLayout>, writes }` with `PlayerLayout { pointer_rva,
+  end_pointer_rva?, pointer_size, slots, stride, id_offset?, ip_offset, name_offset, name_len }`, built in
+  for the known builds and extendable only via a file on the host, not the web UI. An unrecognised build
+  reports "unrecognised server build (SHA-256 …)" and its memory is never read.
+- **Built-in builds (spike S4, [03-spike-s4-player-table.md](03-spike-s4-player-table.md))**: the 2004-10-18
+  `HD2DS_SabreSquadron.exe` and `HD2DS.exe`, plus a large-address-aware copy of the former, all with
+  `PlayerLayout::DEDICATED_SERVER`. The server keeps its players in a `std::vector` of 196-byte records owned
+  by the global player manager at `0x009D6870`: start pointer `0x009D6A50`, end pointer `0x009D6A54`, at
+  most 32 records. Each record holds the player id at +0 (in use while non-zero), the IPv4 at +4 and a 52-byte
+  name at +8. Only the records between the two pointers are read. A hosting server has already reserved all
+  32 (seen on the live check: start = end until someone joins). A null start pointer (before hosting) reads
+  as an empty table, and a read that straddles the array moving is discarded.
+- The pointers are stored **relative to the exe's load address**, found at run time with
+  `EnumProcessModulesEx` (matched by file name; works for the 32-bit server from 64-bit hd2sm). The real
+  builds load at their fixed base `0x400000`. `fake-ds`, which Windows loads at a random address, uses the
+  same code path.
+- `pointer_size` is 4 for the 32-bit server, 8 for the 64-bit `fake-ds`.
+- The slot is the record's position, the number the server's `listplayers` shows and `kickplayer <n>` takes.
+  The server does not bounds-check that number: past its 32 reserved records it reads unrelated memory and acts
+  on it. The live check did not crash with `kickplayer 255`, but the outcome is undefined. So hd2sm sends
+  `kickplayer <slot>` only for a slot the last read showed in use, and the admin console refuses
+  `kickplayer <number>`.
+- Reads use the handle kept from `CreateProcess`/adoption.
+- Sanity checks (pointer range, decodable names, plausible IPs, names agree with the query list). Repeated
+  failures switch IP features off for that server and raise an alert ("exe profile mismatch").
+- Slots are joined with query players by name to give `{slot, name, ip, team, score, deaths, ping}`.
+
+### 5.5 Metrics
+
+| Scope | Metrics (every 5 s) |
+|---|---|
+| Per DS process | CPU % (of one core, SM's unit, and of the whole machine), working set, private bytes, handles, threads, I/O read/write B/s (`GetProcessIoCounters`), uptime |
+| Per server (game) | players / max, query RTT, query success rate, current map, map changes, restarts and crashes (24 h), state |
+| Host | CPU total and per core, memory used/total, disk free on the data volume, network rx/tx B/s (`sysinfo`), manager's own CPU/RAM |
+
+Stored in a 1-hour in-memory ring buffer at 5 s resolution for live charts, rolled up to `metrics_1m` (kept
+7 days) and `metrics_15m` (kept 90 days), both configurable. Optional Prometheus `/metrics` on loopback or with a
+bearer token.
+
+As built (step 2f):
+- **Storage:** one `metrics` table with a resolution column (minute, quarter-hour) instead of two tables.
+  Keeping times are constants for now.
+- **Server values:** up, players, slots, query time, CPU and working set.
+- **Host values:** CPU, memory, free space on the data volume, network in/out, hd2sm's own CPU and memory.
+  Per-core CPU, handles, I/O rates, success rates and Prometheus are not done yet.
+
+---
+
+## 6. Supervisor (`hd2sm-supervisor`)
+
+### 6.1 Server state machine
+
+```
+Stopped ──start──► Starting ──first valid query──► Running ◄──query recovers── Unresponsive
+   ▲                  │ timeout / exit                │ exit                       ▲   │
+   │                  ▼                               ▼                            │   │ hang policy
+   │            retry (≤3) ──► Failed            Crashed ──watchdog (backoff)──► Restarting
+   │                             ▲                                                     │
+   └──── Stopping ◄──stop──── any running state      crash loop (N in M min) ─► Failed ◄┘
+```
+
+- `Running → Unresponsive`: no valid query reply for `unresponsive_after` (default 60 s) while the process is
+  alive. A query port that is closed (Unreachable) while the process lives is logged distinctly from one that
+  is silent (Timeout); both count as unresponsive.
+- **Hang policy** (any of, each configurable): unresponsive longer than `hang_restart_after` (default 120 s);
+  CPU above 80 % of one core for more than 40 s (SM's rule); window not answering
+  `SendMessageTimeout(WM_NULL)`.
+- **Watchdog**: restarts crashed/hung servers whose desired state is `Running`, with exponential backoff
+  (10 s → 5 min) and a crash-loop limit (default 5 crashes in 15 min → `Failed`). `Failed` clears on an admin
+  action or a config change (SM's `ConfigChanged` rule).
+- Desired state is persisted; on manager start, servers that should run are adopted or started (SM autostart,
+  spectre persistence).
+
+Implemented in `hd2sm-supervisor` (`actor`, `watchdog`, `enforcement`, `announcer`), as designed above, with
+these specifics:
+
+- A failed start attempt is retried at once (SM did the same); after the last attempt the server is Failed.
+- Backoff doubles from `backoff_initial` to `backoff_max` and resets after `stable_after` (default 10 min)
+  of hosting. Watchdog kills for hangs, runaway CPU and hung windows count toward the crash loop like crashes.
+- A hung server is terminated directly (a `quit` it cannot read is not waited for); a stop without a reachable
+  console window also terminates at once instead of waiting out the grace period.
+- A manual Start clears the crash loop and backoff; a profile change lifts Failed (SM's `ConfigChanged`).
+- The process record is published as an event (`ProcessStarted`) for the store to persist; adoption takes the
+  record back and waits for a hosting status reply within the start timeout.
+- Not yet: maintenance windows, "restart when empty" for admin-requested restarts, a staggered global "restart
+  all", whitelist and clan mode, metric history, persistence (the store will consume the event stream).
+
+### 6.2 Config changes
+
+`hd2sm-core::diff(old, new)` classifies changes like SM's `RebuildScriptForServer`:
+
+- **Hot** (typed into the running server): max clients, point/round limits, round count, respawn time, spawn
+  protection, warmup, inverse damage, friendly fire, auto team balance, 3rd person, crosshair, falling damage,
+  respawn, vehicles, coop lives, team lives, coop difficulty, max ping/freq/inactivity, password, admin pass.
+- **Restart required**: session name, style, voice codec, domain, map rotation, active profile switch, port,
+  instance change. (SM typed `domain` live; it stays restart-required here until spike S6 shows the change
+  reaches an already-hosted session.) The server gets a "restart required" badge and the admin chooses *now*, *when empty*, or
+  *at next scheduled restart*.
+- Later, once spike S6 confirms `mapname`/`removemap` behave at runtime, rotation edits can become hot.
+
+### 6.3 Schedules and announcements
+
+- **Restart schedules** per server and a global "restart all" (spectre parity): interval (hours/days) or daily
+  at a time on chosen weekdays; optional *wait for empty* (with a maximum wait); countdown messages at
+  T-5 min, T-1 min, T-10 s and "Restarting now" (spectre); global restarts staggered by 30 s.
+  (`hd2sm-core::schedule`: an empty server restarts at the scheduled time without messages; with players
+  on, the countdown runs to the deadline = scheduled time + maximum wait; if ticks were missed only the
+  most imminent message is sent. Daily times use the manager's time zone; a time skipped by daylight saving
+  runs at the first valid time after it, a time that happens twice runs the first time.)
+- **Maintenance windows** suppress the watchdog and public actions.
+- **Announcements**: global list and per-server list; per server use global, own, or both; mode *rotate*
+  (one per interval, spectre) or *burst* (all per interval, SM); skipped when the server is empty (default);
+  > 43 chars split into several `asay` lines; optional placeholders `{server} {map} {next_map} {players}`.
+- Optional welcome message on join (cheap once join events exist).
+
+### 6.4 Enforcement loop (every 2 s per running server)
+
+1. Read the player table (or the query list if memory features are off), diff with the last read → join/leave
+   events → `player_sessions`.
+2. For players not already being kicked: global bans, then server bans (§7), then whitelist, then clan mode
+   (SM's auto-kick; reserved slots optional, later).
+3. On a hit, **wait until the player is in the game** (live check: the record's +0x3C is 0 while they load).
+   A kick sent while they load does nothing and crashed the client in the test; a message sent then is never
+   seen. A `kick_deferred` event records the wait. A player still loading after 90 s is handled anyway, and a
+   ban lifted during the wait is not carried out. Without a player table there is no in-game signal, so
+   players from the query list count as in the game.
+4. Then send the `asay` reason line(s) and `kickplayer <slot>` (by slot so names with spaces work; SM did
+   this, spectre's unquoted name kick breaks); fall back to `kickplayer "<name>"` when no slot is known. The
+   real server's kick lands 6–10 s later, while the reason is on screen.
+5. Remember `(slot, name)` until the player is gone (both references); if still present after 15 s, retry
+   (again only once in the game) up to 3 times, then raise an alert. A ban counts one hit per visit, not
+   per kick attempt.
+6. Admin kicks by slot get the same checks: the slot must be in use at the last read, and its player must be
+   in the game.
+
+---
+
+## 7. Bans
+
+### 7.1 Model
+
+Implemented in `hd2sm-core::bans`:
+
+```rust
+struct Ban {
+    id: BanId,
+    scope: BanScope,                     // Global | Server(ServerId)
+    name: Option<NameMatcher>,           // Exact | Contains (≥ 3 chars), case-insensitive, whitespace-normalised
+    ip: Option<IpRange>,                 // a.b.c.d, a.b.c.d/n or a.b.c.* (stored as CIDR); nothing wider than /8
+    combine: Combine,                    // Any (default) | All — only used when both name and ip are set
+    reason: String,                      // required, ≤ 200 chars; full text in the UI, cut to 43 in game
+    created_by: Actor, created_at: Timestamp,
+    expires_at: Option<Timestamp>,       // None = permanent
+    revoked: Option<Revocation>,         // by, at, why
+    source: BanSource,                   // Manual | FromPlayer{server, slot} | Imported{file}
+}
+```
+
+At least one of `name` / `ip` is required. Status is derived: **Active** (not revoked, not expired),
+**Expired**, **Revoked**. Bans are never hard-deleted (audit), only revoked; a purge of old expired/revoked bans
+is a retention setting. Hit counts and the last hit are operational data kept by the store, not part of the
+core type.
+
+### 7.2 Behaviour
+
+- **Automatic lifting**: the enforcement engine keeps a compiled in-memory matcher of active bans and a timer
+  for the earliest `expires_at`; at that instant the matcher is rebuilt, the ban becomes Expired and a
+  "ban expired" event is written. No polling, no manual cleanup.
+- Durations offered in the UI: 1 h, 1 day, 7 days, 30 days, custom date/time, permanent; "extend" and "make
+  permanent" actions on existing bans.
+- **Ban from the live player list** pre-fills name, IP, server scope and a reason picker; **player history**
+  (search by name or IP) shows every name/IP pair seen, to catch alias changes.
+- In-game message: `<name> banned: <reason>` cut to 43 chars, optional second line with the expiry ("until
+  12 Nov 18:00" / "permanent") and a configurable appeal hint ("Appeal: discord.gg/…").
+- Limitation (stated in the UI): the DS has no native ban command, so a banned player is kicked within ~2 s of
+  joining rather than refused at connect. Name bans are spoofable; IP bans need a recognised exe profile.
+- Changing bans triggers an immediate re-check of everyone online.
+- Import: SM `IP:>comment` and spectre ban/forced-ban lists → permanent IP bans with reason
+  "Imported: <comment>" (the comment is **not** turned into a name matcher, to avoid over-broad bans).
+
+### 7.3 Who can do what
+
+Global bans: `bans.global.manage`. Server bans: `bans.server.manage` on that server, or
+`bans.global.manage` (decided in step 2b: a moderator who may ban from every server may also ban from one).
+Listing: `bans.view` lists every ban; without it, a user lists the bans of the servers they manage. Seeing IPs:
+`players.view_ip`. Public pages never show bans or IPs.
+
+---
+
+## 8. Instances and mods
+
+### 8.1 Layout
+
+```
+<data>\base\<id>\                     (or a registered external path) pristine install, files set read-only
+<data>\mods\<mod>\<version>\          server.zip, optional client.zip, mod.json
+<data>\instances\<server-slug>\
+    game\                             HD2DS_SabreSquadron.exe + data (hard links + overlay copies)
+    game\hd2sm_start.txt              generated per start
+    instance.json                     manifest: base id + hash, mods + order, every file → source + hash
+```
+
+### 8.2 Building an instance (server must be stopped)
+
+1. Create `game.new\`. For each base file: `CreateHardLinkW` if the instance root is on the same NTFS volume
+   (checked by `doctor`), otherwise copy. Files the DS writes (from spike S2, listed in the exe profile) are
+   always copied. Seen so far (live check), both in the game folder:
+   - `log.txt`: the engine log, rewritten at each start.
+   - `XDServer_<port>.txt`: its settings with the password, present while it runs, deleted on `quit`, left
+     behind after a kill or crash.
+2. Apply each mod's `server.zip` in order: validate every entry (no absolute paths, no `..`, no `:` alternate
+   streams, no reserved device names, length limits), **unlink** any existing target before writing a fresh
+   file (never write through a hard link), record overwrites between mods as conflicts shown in the UI.
+3. Write the manifest, swap `game.new` → `game` atomically (rename; keep `game.old` until success).
+4. Parse the instance's `mpmaplist.txt` into `map_catalog` (spectre's style tags), validate every profile's
+   rotation against it, flag missing maps.
+
+Protection: base files carry the read-only attribute (shared by all links), so a DS that tries to modify a
+linked file in place fails loudly instead of corrupting the base and every other instance. `verify` re-hashes
+an instance against its manifest (drift detection). Vanilla servers get an instance with no mods.
+
+### 8.3 Mod packages
+
+- Uploaded zip (web, `mods.manage`) or registered from a folder (CLI). Metadata: name, version, description
+  (Markdown), author, homepage, whether clients need it, client package (same zip, separate zip, or an https
+  URL), SHA-256 and size of each file.
+- **Executable content** (`.exe .dll .asi .bat .cmd .ps1 .vbs .js .scr`, or any file starting with `MZ`) is
+  rejected from web uploads: a replaced DLL in an instance is code execution on the host. Such mods can only be
+  added from the host's CLI, which records it in the audit log.
+- Size limits on upload; zip-bomb guard (total uncompressed size and entry count).
+
+### 8.4 Ports
+
+Each server reserves `port ..= port + 3` (game port and the `+3` query port; spike S5 confirms the full set).
+Overlaps between servers are rejected; `doctor` also checks the OS for other processes on those ports and for
+matching firewall rules.
+
+Only `domain internet` servers are supported (live check). With `domain local` the server ignores `port`
+and hosts DirectPlay on the fixed port 31567 (the console's `port` command itself switches the domain to
+internet, which is why `port` must come before `domain`). It also answers no status queries, so hd2sm
+could not tell it is up. `check_profile` rejects `domain local`.
+
+---
+
+## 9. Users, roles and permissions
+
+### 9.1 Permissions
+
+| Area | Permission | Scope |
+|---|---|---|
+| Installation | `install.settings`, `install.users`, `install.audit`, `install.base_installs`, `mods.manage`, `servers.create`, `servers.delete` | installation |
+| Server | `server.view`, `server.control` (start/stop/restart/next map/restart round), `server.config` (profiles, rotation, announcements, schedules, watchdog), `server.instance` (mods, rebuild), `server.console` (raw console), `server.chat` (asay), `server.public` (description, visibility, self-service toggles), `server.logs`, `server.metrics` | server / all servers |
+| Players | `players.kick`, `players.view_ip`, `bans.server.manage` | server / all servers |
+| Moderation | `bans.global.manage`, `bans.view` | installation |
+
+### 9.2 Built-in roles
+
+| Role | Grants | Typical scope |
+|---|---|---|
+| Installation admin | everything | installation |
+| Server admin | all `server.*`, `players.*`, `bans.server.manage` | one or more servers, or all servers |
+| Server operator | `server.view/control/chat/logs/metrics`, `players.kick`, `bans.server.manage` | servers |
+| Moderator | `bans.global.manage`, `bans.view`, `players.kick`, `players.view_ip`, `server.view` | all servers |
+| Viewer | `server.view/logs/metrics` | servers or all servers |
+
+A user can hold several assignments (e.g. server admin on #2 and #5, viewer on all). "All servers" covers
+servers created later. Custom roles can come later; the check is always on permissions, never on role names.
+Installation admin can only be assigned at installation scope, and moderator only at all-servers or
+installation scope (its permissions are global); `hd2sm-core::rbac` rejects other combinations.
+
+Guard rails: the last installation admin cannot be removed or demoted; nobody can grant a permission they do
+not hold; role changes take effect on the next request; a server-scoped user cannot see other servers at all
+(lists, events, metrics, SSE are filtered). SM's mapping on import: level 2 → installation admin; level 1 +
+granted servers → server admin on those servers.
+
+---
+
+## 10. Admin web UI
+
+All pages server-rendered (askama) with htmx for partial updates and SSE for live data; charts with uPlot.
+
+**Built in step 2d (2026-11-12),** in `crates/hd2sm-web/src/pages`, `templates/` and `assets/`:
+- **Pages:** sign-in (password, then TOTP), first-run setup, set-password, the own account (password, TOTP
+  with a QR code, sessions), the dashboard, the server page, events, bans, users and roles (with sudo), and
+  the audit log.
+- **Reading and changing:** pages only read. Their forms and buttons send JSON to the API through our own
+  `assets/admin.js`, so the API's checks and audit cover everything a page does. Pages show only the
+  buttons the user's permissions allow and apply the API's visibility and IP rules.
+- **Live parts:** htmx fragments refresh every 5–10 s until SSE arrives (2f).
+- **CSP:** no inline script, style or event handler, so the strict policy of §12.2 stays unchanged. htmx
+  runs with `allowEval: false`.
+- **Not yet:** host tiles and charts (2f); profiles, rotation, announcements and schedules (2e); player
+  history, whitelist, instance and public-page tabs (later phases).
+
+- **Dashboard**: host tiles (CPU, RAM, disk, network) and a card per visible server: state, map, players,
+  CPU, RAM, query RTT sparkline, uptime, restart-required badge, buttons allowed by the user's permissions.
+- **Server** (tabs): *Overview* (live status; players with slot, team, score, ping and — with permission — IP;
+  kick, ban, chat box; start/stop/restart/next map/restart round), *Metrics* (1 h / 24 h / 7 d / 90 d),
+  *Profiles* (list, duplicate, activate, edit form showing which changes are hot and which need a restart),
+  *Rotation* (catalogue from the instance; drag to reorder, shuffle, sort, add random N — spectre's tools),
+  *Announcements*, *Schedules & watchdog*, *Bans* (server scope), *Whitelist & clan mode*, *Instance* (base,
+  mods and order, rebuild, disk use, drift check), *Public page* (description, visibility, self-service
+  toggles and thresholds), *Console* (raw command box with allow-list, history), *Events & logs* (filter, live
+  tail).
+- **Global**: Bans (all scopes; search; filter by status/scope/server; expiring soon; import), Player history,
+  Mods, Base installs, Users & roles, Settings, Audit log, Doctor (prerequisites and port/firewall status,
+  read-only).
+
+---
+
+## 11. Public site
+
+Separate router, no session, read-only from snapshots, cached for 2–5 s.
+
+- **`/` overview**: every *listed* server — name, status (online / starting / unresponsive / offline), map and
+  style, players/max, password lock, "modded" badge, `ip:port` with copy button, uptime. Refreshes itself
+  every 10 s (works without JS on reload).
+- **`/s/<slug>` server page**: description (Markdown, sanitised with `ammonia`), address, current map, map
+  rotation with current and next highlighted, players (name, team, score, deaths, ping — never IPs), team
+  scores, rules summary, 24 h player-count chart, **required mods with download links** (version, size,
+  SHA-256, install notes), and the **maintenance box**.
+- **`/api/public/servers[/<slug>]`**: the same data as JSON (CORS open for GET) for community sites and bots.
+- **Mod downloads** `/mods/<mod>/<version>/download`: streamed with `Content-Disposition`, ETag, rate limits;
+  external URLs are shown as links instead.
+- Visibility per server: *listed*, *unlisted* (page by link only), *hidden*.
+
+### 11.1 Self-service actions
+
+Both are `POST`s, toggleable per server, and the backend re-checks every condition at request time — the page
+only explains why a button is disabled.
+
+| Action | Allowed only when | Then |
+|---|---|---|
+| **Restart server** | desired state is Running (the public can never start a server an admin stopped) **and** the server is Unresponsive for ≥ the threshold (default 60 s) or Crashed/Failed; not starting; not in a maintenance window; server cooldown passed (default 15 min since the last public restart); per-IP limit (default 3/h) | queue `Restart { initiator: Public }`; page shows progress from the SSE snapshot |
+| **Load next map** | state Running; a **fresh** query (taken during the request) shows 0 players **and** the player table (if available) is empty; current map has run ≥ 60 s; server cooldown (default 2 min); per-IP limit | queue `NextMap`; confirm success by watching the map name change; report the new map |
+
+Anti-abuse: `Origin` must match the configured public origin; each form carries an HMAC-signed token (server
+id + time, 10 min) to stop cross-site auto-submits; `tower_governor` limits per IP and globally; optional
+CAPTCHA provider hook (off by default). Every public action writes `public_actions` + `audit_log` (IP hashed
+with a rotating salt, retention configurable) and an admin-visible event.
+
+---
+
+## 12. Security design
+
+### 12.1 Threat model (short)
+
+| Actor | Can reach | Main threats | Key controls |
+|---|---|---|---|
+| Anonymous internet user | public listener | DoS via page views, griefing via self-service actions, scraping player data | snapshot-only reads, rate limits, gated actions + cooldowns, no IPs/bans on public pages |
+| Player in game | DS only | name tricks (spoofing, quotes/spaces in names) | kick by slot, validated console lines, ban limitations documented |
+| Server-scoped admin | admin listener | seeing/affecting other servers, escalating to host | RBAC on every route and SSE stream, no arbitrary paths/exes, console keyword allow-list |
+| Stolen admin credentials | admin listener | full takeover | Argon2id, TOTP (required for installation admins by default), login throttling, sudo re-auth for sensitive actions, session list + revoke, audit log |
+| Local user on the host | files | reading secrets | data dir ACLs, DPAPI-encrypted secrets, no passwords in logs |
+
+### 12.2 Controls checklist
+
+- TLS on the admin listener always (self-signed generated on first run, or provided cert, or ACME); plain
+  HTTP only when bound to loopback behind a reverse proxy. HSTS on admin. Public listener may be HTTP or HTTPS.
+- Separate listeners for admin and public by default (admin can be firewalled or bound to a VPN address);
+  optional admin IP allow-list; `X-Forwarded-For` honoured only from configured trusted proxies.
+- Cookies `__Host-` prefixed, `Secure`, `HttpOnly`, `SameSite=Strict`; session id 256-bit random, stored
+  hashed; idle 30 min / absolute 12 h; rotated on login and privilege change.
+- CSRF token on every state-changing admin request (htmx header) plus `Origin` check.
+- Headers: CSP `default-src 'self'` with no inline script, `frame-ancestors 'none'`, `nosniff`,
+  `Referrer-Policy: same-origin`.
+- Login: generic errors, per-IP and per-account throttling with backoff, failed attempts audited **without**
+  the password (SM logged it).
+- First run: no default account (SM shipped `Admin` with an empty password). A one-time setup token is
+  printed to the console and written to an ACL'd file; it expires after 1 hour. `hd2sm user create --admin`
+  as the CLI alternative.
+
+- Process: the manager runs as a dedicated low-privilege Windows account; elevated changes (DirectPlay,
+  registry, hosts file, firewall) are only done by `hd2sm setup` run by a host administrator, never from the
+  web UI (spectre did this via UAC from its GUI).
+- Only hash-allow-listed exes are launched; instance paths are generated; uploads are validated (§8.3).
+- `#![forbid(unsafe_code)]` everywhere except `hd2sm-win`; `cargo deny` / `cargo audit` in CI; fuzzing of all
+  parsers; an external review before exposing the admin listener to the internet.
+- Licence hygiene: `cargo deny` licence allow-list limited to permissive licences compatible with
+  MIT OR Apache-2.0 (no GPL/AGPL dependencies); vendored web assets (htmx, uPlot) have their licences checked
+  and their notices shipped with the binary. Done in 2d: htmx 2.0.11 (0BSD) and uPlot 1.6.32 (MIT) in
+  `crates/hd2sm-web/assets/vendor`, with their sources, integrity hashes and SHA-256s in its README. The
+  licence texts are served at `/admin/assets/licenses.txt`.
+
+**Implemented in step 2b (2026-11-11):**
+- **Sessions:** `__Host-hd2sm_session` cookie and session timeouts as above. A new session id comes after
+  the TOTP code, a password or TOTP change, and sudo.
+- **Requests:** an `X-CSRF-Token` header on every change. The `Origin` check refuses changes whose
+  `Origin` (or `Sec-Fetch-Site`) names another site; login is included. Bodies are JSON only, at most
+  64 KiB.
+- **Headers:** CSP, `nosniff`, `X-Frame-Options`, `Referrer-Policy`, COOP/CORP and `Cache-Control:
+  no-store` on every answer.
+- **Sign-in:** generic failures with an equal-time dummy check. Throttling per address and per username
+  (5 free attempts, then 1 min doubling to 1 h, `Retry-After`). Failures are audited with the reason only.
+- **TOTP:** each code works once. Installation admins must enrol before anything else
+  (`[admin] require_totp_for_admins`, default on).
+- **Sudo:** the password (and code) again, valid 10 minutes, for user management.
+- **First run:** the setup token is written to `data\setup-token.txt` and the console only, never the log.
+  The file is deleted once setup is done.
+
+**Implemented in step 2c (2026-11-11):**
+- **Own listener:** the admin site has its own listener, `[admin] bind`, separate from the loopback control
+  API.
+- **Default address:** `127.0.0.1:8443`. Opening it to other machines is a deliberate `bind = "0.0.0.0:8443"`
+  plus a firewall rule, in keeping with the external review planned before internet exposure.
+- **TLS** (rustls with *ring*; TLS 1.2 and 1.3; ALPN `h2` and `http/1.1`), with `[admin] tls` as one of:
+  - `self-signed` (default): made on first run for `localhost`, the loopback addresses, the computer name
+    and `[admin] hostnames`. Kept in `data\tls`: the certificate as PEM (to import as trusted), the key
+    sealed with DPAPI, and its names and expiry. Valid two years, remade 30 days before expiry or when a
+    configured name is missing.
+  - `files`: a provided PEM chain and key, for example from win-acme or a CA.
+  - `off`: refused unless bound to loopback, for a reverse proxy that does HTTPS.
+- **Certificate checks:** the certificate is checked hourly and swapped in without a restart when it
+  changes. Its SHA-256 fingerprint is logged at start, so the self-signed one can be checked against the
+  browser's warning.
+- **HSTS:** on by default with TLS (one year). Browsers ignore it while they show a certificate warning, so
+  it takes effect once the certificate is trusted.
+- **Clients:** `[admin] allow_ips` (addresses or ranges) refuses others before any route runs.
+  `[admin] trusted_proxies` makes `X-Forwarded-For` believed from those peers only, read from the right,
+  skipping trusted hops. The resolved address feeds throttling, the allow-list and the audit log.
+- **Startup:** a taken port or an unusable certificate stops `hd2sm run` at start.
+- **ACME:** later (§15). It needs a public name and an open port 80 or 443.
+- **Not yet:** ACLs on the data folder (Phase 6).
+
+---
+
+## 13. HTTP surface (sketch)
+
+**Implemented in step 2b** (the route table with permissions is at the top of
+`crates/hd2sm-web/src/admin/mod.rs`). Since 2c it is served on its own HTTPS listener. JSON under
+`/admin/api` for:
+- signing in: `login`, `login/totp`, `logout`;
+- first-run `setup`;
+- `set-password` links;
+- the own account: `me`, `me/password`, `me/totp…`, `me/sessions…`;
+- `sudo`;
+- servers: list, show, start, stop, restart, next map, restart round, chat, console, players, kick, events;
+- `events`, bans, users, `audit`.
+
+Servers are addressed by their URL name (`{slug}`) rather than the numeric id, like the CLI and the
+loopback API. Chat is `…/chat` (not `/asay`). Step 2e added the configuration routes: profiles, maps,
+settings, `PATCH` of name and appeal hint, announcements, watchdog and schedules (table at the top of
+`crates/hd2sm-web/src/admin/config.rs`).
+
+Not yet: the SSE stream, metrics and doctor (2f). Creating and deleting servers, and changing their port,
+exe or folder, stay with the CLI until instances. Mods, base installs and instances come in Phase 4.
+
+The sketch:
+
+| Method & path | Permission |
+|---|---|
+| `POST /admin/login`, `/admin/login/totp`, `/admin/logout` | — |
+| `GET /admin/api/stream` (SSE: snapshots, events, metric points — filtered by scope) | `server.view` per server |
+| `GET/POST /admin/api/servers`, `GET/PATCH/DELETE /admin/api/servers/{id}` | view / `servers.create` / `server.config` / `servers.delete` |
+| `POST /admin/api/servers/{id}/{start,stop,restart,next-map,restart-round}` | `server.control` |
+| `POST /admin/api/servers/{id}/console`, `/asay` | `server.console`, `server.chat` |
+| `GET /admin/api/servers/{id}/players`, `POST …/players/{slot}/kick` | `server.view` (+`players.view_ip` for IPs), `players.kick` |
+| `GET /admin/api/servers/{id}/metrics?range=`, `…/events` | `server.metrics`, `server.logs` |
+| `…/servers/{id}/profiles[/{pid}][/activate,/duplicate]` | `server.config` |
+| `GET/POST/PATCH /admin/api/bans`, `POST /admin/api/bans/{id}/revoke` | `bans.view` / scope-dependent manage |
+| `/admin/api/mods…`, `/admin/api/base-installs…`, `…/servers/{id}/instance[/rebuild,/verify]` | `mods.manage`, `install.base_installs`, `server.instance` |
+| `/admin/api/users…`, `/admin/api/roles…`, `/admin/api/settings`, `/admin/api/audit`, `/admin/api/doctor` | `install.*` |
+
+Public: `GET /`, `GET /s/{slug}`, `GET /api/public/servers[/{slug}]`, `GET /mods/{mod}/{ver}/download`,
+`POST /s/{slug}/actions/restart`, `POST /s/{slug}/actions/next-map`, `GET /events` (public SSE, coarse).
+
+---
+
+## 14. Operations
+
+- **Install**: copy `hd2sm.exe` + `hd2sm.toml`; `hd2sm setup --apply` (elevated: DirectPlay feature, DirectPlay
+  `IPAddressFamilySettings`, GameSpy hosts entries, firewall rules, data dir + ACLs); `hd2sm doctor` to verify.
+  **Spike S1: the servers crash in session 0**, so `hd2sm` and its servers run in an interactive session:
+  an auto-logon user whose logon starts `hd2sm run`. A Windows service would need a helper in that session,
+  since only a process in the same session can type into the servers' windows.
+- **Config file** (`hd2sm.toml`): listeners (`public.bind`, `admin.bind`, TLS mode/paths/ACME domains,
+  `admin.allow_ips`, `trusted_proxies`), `paths.data`, logging level. Everything else is in the database and
+  edited in the UI. As built (2c): `[paths]`, `[api] bind` (loopback only), `[admin]` (`bind`, `tls`,
+  `hostnames`, `cert`, `key`, `hsts`, `allow_ips`, `trusted_proxies`, `require_totp_for_admins`,
+  `extra_origins`) and `[log]`, documented at the top of `crates/hd2sm/src/config.rs`.
+- **Logs**: `tracing` text to the terminal and to daily rolling files (`<data>/logs/hd2sm.<date>.log`, 30
+  kept; SM's daily files, spectre's rotation); level from `hd2sm.toml` or `RUST_LOG`. Events and audit in
+  SQLite, viewable in the UI (`hd2sm events` until then).
+- **Backups**: `hd2sm backup` (SQLite online backup + config + mod/base manifests), scheduled daily with
+  retention; automatic backup before each schema migration.
+- **Upgrade**: replace the exe; migrations run at start; running DS processes are re-adopted.
+- **Legacy import**: `hd2sm import servermanager <config.txt>` (Windows-1252) and
+  `hd2sm import spectre <hd2_server_config.json>` with `--dry-run`: servers, profiles, announcements, bans,
+  whitelists, users (accounts created without passwords, each gets a one-time set-password link). The exe
+  directory from the old config can be registered as a base install.
+
+### 14.1 What Phase 1 ships (implemented 2026-11-11)
+
+Until the admin UI exists, the manager is driven from the host's command line and a loopback JSON API.
+
+- **`hd2sm.toml`** (optional; missing means defaults): `[paths] data` (default `data` next to the file),
+  `exe_profiles` (extra builds, relative to the data folder); `[api] bind` (loopback only, default
+  `127.0.0.1:8730`); `[log] level`. Unknown keys are errors.
+- **`hd2sm run`**: supervises every stored server in the foreground and serves the API until Ctrl+C.
+  Stopping hd2sm (Ctrl+C or a crash) leaves the game servers running; the next `run` takes them over from
+  the stored process records.
+- **The store is the source of truth.** A reconciler compares each stored server with what its actor was last
+  given and sends only the difference; it runs every 5 s, so store edits made by the CLI while `run` is
+  running are picked up within seconds (bans within 30 s), and right after each API change. Changes to the
+  port, exe or game folder mark the server `settings_need_restart` instead of restarting it.
+- **CLI** (works with or without a running `run`): `server add|list|start|stop|remove`,
+  `profile template|set|list|activate` (TOML files, checked by the game-rule checks; passwords sealed),
+  `ban add|list|revoke` (`--ip` address/CIDR/wildcard, `--name` with `--contains`, `--match-all`,
+  `--server`, `--minutes|--hours|--days`), `events [server]`, `backup [--out]`. `doctor`, `setup`,
+  `service`, `user` and `import` say which phase brings them.
+- **Loopback API** (`crates/hd2sm/src/api.rs` lists the routes): server snapshots (state, status reply,
+  slots, CPU and memory), start/stop/restart (stored), next map, restart round, kick, chat, vetted console
+  lines, the event log, and ban list/create/revoke. The `Host` header must name the loopback listener and
+  every POST needs `X-Hd2sm-Request`, so web pages in a browser on the host cannot drive it (no CORS
+  preflight is ever approved). Commands typed into the game return 409 unless the server is up, rather than
+  being accepted and dropped.
+- **Event recorder**: every supervisor event goes to the event log (kind plus JSON fields) and the log file;
+  process starts and exits keep the takeover records current; kicks count as ban hits.
+
+---
+
+## 15. Later / optional
+
+Console output capture (if S7 succeeds); hot rotation edits; clan reserved slots; custom roles; OIDC / Discord
+sign-in; Discord webhook notifications; player-facing vote-to-change-map; multi-host "agent" mode (the
+`DsHost` trait already separates the supervisor from the Windows layer, so an agent could expose it over mTLS).
+
+---
+
+## 16. Testing
+
+- **Unit** (`hd2sm-core`, any OS): start-script golden files (checked against what spectre/SM would emit for
+  the same profiles), hot-diff classification table, console tokenizer incl. injection cases (`"` in values,
+  several commands per line), game clamps, `mpmaplist.txt` parser, ban matcher (name/IP/CIDR/Any/All,
+  expiry edges with a fake clock), RBAC: an exhaustive role × permission × scope table, schedule maths.
+- **Fuzz**: query reply parser, `mpmaplist.txt` parser, console tokenizer, legacy config parser, zip validator.
+- **Integration** (Windows CI) with `tools/fake-ds`. Done for the host layer (`tools/fake-ds/tests/win_host.rs`):
+  launch with the start script, console window found and retitled, typed lines arrive, player table read
+  from process memory, status query, kick by slot, `asay`, `nextmap`, process counters, adoption (and refusal
+  of a stale record or exited process), hang detected through the window, terminate, crash exit code,
+  unknown build left unread. Supervisor: actor tests against the mock host on tokio's paused clock (start/
+  confirm/stop, crash backoff and crash loop, start timeouts, unresponsive and runaway-CPU restarts, live vs
+  restart-required profile changes, ban kicks by slot and by name with expiry, announcements, scheduled
+  restart countdown, adoption, admin commands) and `tools/fake-ds/tests/supervisor.rs` end to end (start,
+  IP-ban kick through real process memory, crash → watchdog restart, graceful stop). Still to come:
+  public next-map gating, adoption across a real hd2sm restart (store-backed), instance build (hard links,
+  overlay conflicts, read-only protection, atomic swap).
+- **Web**: route × role → expected status table for every admin route; CSRF, session expiry, login throttling;
+  public action gating and cooldowns; no IPs in any public response.
+- **Real DS acceptance**: a checklist run on a real host per phase, recorded as *verified on a real DS* vs
+  *tested against fake-ds only* — the docs never claim the former without the run.
+
+---
+
+## 17. Roadmap
+
+Sizes are rough single-developer estimates (S ≈ 1 week, M ≈ 2–3 weeks, L ≈ 4+ weeks).
+
+### Phase 0 — Verification spikes (S–M), on a real Windows host with the real DS
+
+| Spike | Question | Decides |
+|---|---|---|
+| S1 ✔ ([05](05-spikes.md)) | Does `HD2DS_SabreSquadron.exe` start, host and answer queries when launched from a Windows service (session 0)? From a scheduled task with no logged-on user? | Service vs interactive-session deployment |
+| S2 ✔ ([05](05-spikes.md)) | Which files does the DS create/modify during start, play, map change, shutdown? (Process Monitor) | Link-vs-copy list per exe profile |
+| S3 ✔ ([05](05-spikes.md)) | Does a hard-linked copy of the game folder run independently of the original path and registry? Two copies with different mods at once? | Instance design (§8) |
+| S4 ✔ ([03](03-spike-s4-player-table.md)) | SHA-256 of each DS build in use; is the player table at `0x009D6A4C + 4` (32 × 196, IP +4, name +8) correct for `HD2DS_SabreSquadron.exe` and for `HD2DS.exe`, and what is each exe's image base (→ `pointer_rva`)? (Ghidra on the DS exe; SM's `listplayers` note at `0x007A293A`) — **answered statically, see [03](03-spike-s4-player-table.md); runtime read pending** | Exe profile entries (built into `hd2sm-win`) |
+| S5 ✔ ([05](05-spikes.md)) | Which ports does one DS use (game port, `+3` query, others)? Minimum spacing between two servers? | Port reservation rule |
+| S6 ✔ ([05](05-spikes.md)) | Typed console: max line length; non-ASCII; ~~does `kickplayer <n>` use the memory slot index~~ (yes: S4 and the live check); `kickplayer <name>` with spaces/quotes (exact, case-sensitive name works; quoting untested); ~~does `nextmap` work on an empty server and advance the rotation~~ (yes, live check); ~~visible `asay` length~~ (44 characters seen, live check); do `mapname`/`removemap` work while running? | Console builder limits, hot rotation |
+| S7 ✔ ([05](05-spikes.md)) | Can console output be read (window text or the console line buffer via `ReadProcessMemory`)? | Output capture feature |
+| S8 ✔ ([05](05-spikes.md)) | Capture real query replies (empty, busy, coop, password) | Parser fixtures |
+| S9 ✔ ([05](05-spikes.md)) | What does a hung DS look like (query silence, CPU, window not responding)? | Hang detector defaults |
+
+Exit: findings written up in `docs/`, exe profile table committed, deployment mode chosen.
+
+Progress (2026-11-11): **S4 answered statically** ([03-spike-s4-player-table.md](03-spike-s4-player-table.md)).
+There are three builds on the host (Sabre Squadron, HD2DS, an LAA copy), all with the same addresses. The
+reference address is right but the table is a vector with an end pointer, a 52-byte name and an id field.
+The built-in profiles are committed in `hd2sm-win`. Left for S4: one runtime read with a game client
+connected, planned with parts of S6, S2, S7 and the real-server acceptance runs in
+[04-live-check.md](04-live-check.md).
+- **Run 1 of the live check** (Part A, no client) confirmed on the real server:
+  - the load address and the pointers;
+  - that 32 records are reserved once it hosts;
+  - that typing works and `quit` exits with code 1.
+- It also found three things:
+  - `domain local` ignores `port`, hosts on 31567 and has no status query, so hd2sm rejects it now (§8.4);
+  - the server writes `log.txt` and `XDServer_<port>.txt` (with the password) into its folder (§8.2,
+    §18);
+  - out-of-range `kickplayer` does not crash a hosting server but acts on unrelated memory.
+- **Run 2** (internet mode, publicly listed with a password, by agreement) passed the rest of Part A:
+  - hosting in 7–8 s;
+  - the build is recognised through hd2sm;
+  - API restart, kill → watchdog restart, and takeover all work;
+  - the server uses all four ports `port..port+3`, with the query on +3 (S5).
+- It exposed a start-script race in the supervisor, now fixed with a regression test.
+- **Run 3** (Part B, a player joined from this PC) confirmed the S4 record at runtime and answered part of
+  S6:
+  - `listplayers` numbering = slot;
+  - kick by slot lands in about 6 s;
+  - kick by name is exact and case-sensitive;
+  - about 44 characters of `asay` are visible;
+  - `nextmap` works on an empty server and advances the rotation.
+
+  It also showed:
+  - +0x3C marks a player as in the game (0 while loading);
+  - **a kick sent while the player is still loading does nothing and crashed the client** in the test.
+    Ban enforcement now waits for that flag (§6.4), and a retest with the client passed: deferred while
+    loading, message and kick once in, client fine, one hit.
+  - S2 data point: the server only adds `log.txt` (and `XDServer_<port>.txt` while running) to its
+    folder; it modified no existing file.
+- **S1, S2, S3, S5, S6, S7, S8, S9 answered** (2026-11-11, [05-spikes.md](05-spikes.md)):
+  - **S1:** servers crash in session 0; they need an interactive session (§14).
+  - **S2:** they write only `log.txt` and `XDServer_<port>.txt` in their folder, and read the CD key from the
+    registry.
+  - **S3:** hard-linked instances run side by side, including a modded one, and stay independent.
+  - **S5:** a block of 4 ports; a server whose ports are taken moves its query port, so replies are now
+    checked by `hostport`.
+  - **S6:** typed lines are cut at 49 characters, now enforced. Start-script lines over about 108 crash the
+    server. Negative numbers and quoted names with spaces work. `removemap` does nothing while running.
+  - **S7:** console output is readable from memory.
+  - **S8:** three real replies are parser fixtures.
+  - **S9:** a frozen server is caught by the window-hung check, back up in about 50 s.
+- Still open:
+  - a port-block check in `doctor`;
+  - using the console output;
+  - a spinning-hang test;
+  - running `HD2DS.exe`.
+
+Phase 0 exit: findings are written up (03–05), the exe profile table is committed, and the deployment mode is
+chosen (an interactive auto-logon session, §14).
+
+### Phase 1 — Headless backend with parity (L)
+
+Workspace scaffold; `hd2sm-core` types/validation/script/diff/tokenizer/mpmaplist; `hd2sm-query`;
+`hd2sm-win` launch/adopt/stop/console writer/player table/metrics; supervisor actors with the state machine,
+watchdog (crash, hang, CPU), start confirmation and retries, announcements, scheduled restarts with countdown,
+enforcement of IP bans (legacy-style, to keep parity early); SQLite store; CLI and a loopback-only JSON API for
+control; `fake-ds`.
+*Done when*: parity rows #1–14, #17, #21–22, #25 pass against fake-ds **and** start/stop/crash/restart pass on
+a real DS.
+
+Progress (2026-11-11): done — scaffold, `hd2sm-core`, `hd2sm-query`, `hd2sm-win` (+ mock), `fake-ds`,
+`hd2sm-supervisor` (actor tests on paused time, plus an end-to-end test supervisor → `WinHost` → UDP query →
+fake-ds), `hd2sm-store` (servers, profiles with sealed passwords, process records, events, bans, settings,
+backups; DPAPI sealer), and the `hd2sm` binary (§14.1): `run` with the store ↔ supervisor reconciler, event
+recorder and ban refresh, the loopback JSON API, the CLI, and rolling log files (#25). Smoke-tested by hand
+with fake-ds as the game server: start through the CLI, API commands typed into the game, takeover by a
+second `run` after the first was killed, graceful stop. Not yet exercised: the Ctrl+C path of `run` (the
+shutdown it triggers is covered by tests).
+
+**Real-server acceptance passed** (live check run 2, [04](04-live-check.md)): start, graceful stop,
+restart, crash → watchdog restart, and takeover, on the 2004-10-18 Sabre Squadron server.
+
+With a player (run 3): player IPs read, admin kicks by slot and name, and IP and name bans all work. Kicks
+during loading did nothing and crashed the test client, so ban enforcement and admin slot kicks now **wait
+until the player is in the game** (§6.4). Tested against fake-ds, which now models loading players, and
+retested with the game client (live check run 4). Left: the remaining Phase 0 spikes and parity rows not
+yet exercised on the real server.
+
+### Phase 2 — Security foundation and admin UI (L)
+
+TLS listeners, first-run bootstrap, accounts/sessions/CSRF/TOTP/throttling, RBAC + built-in roles, audit log;
+admin pages: dashboard with live metrics and charts, server overview/control, profiles and rotation editor,
+announcements, schedules/watchdog, events/logs, users & roles, settings, doctor; metric rollups.
+*Done when*: route × role tests green; a server-scoped admin cannot see or act on other servers; charts live.
+
+**Done 2026-11-12** (all three conditions hold; see the steps). Not covered by tests: the Ctrl+C path of
+`hd2sm run` (the last metric buckets are flushed there), mouse input in the browser on the configuration
+pages, and browsers other than the app's built-in one.
+
+Steps:
+
+| Step | Contents | State |
+|---|---|---|
+| 2a Accounts | Store schema 2 (users, role assignments, sessions, one-time tokens, audit log; last-admin guard). `hd2sm-web::auth`: Argon2id hashing with a length-only policy (12–128) and a timing-equal dummy check, 256-bit tokens kept as SHA-256, TOTP (RFC 6238, ±1 step, returns the step so a code works once), login throttle (5 free attempts per 15 min, then 1 min doubling to 1 h, per IP and per username). `hd2sm user create/list/roles/link/disable/enable/delete`, with roles as `ROLE[@SERVER]`, one-time set-password links (24 h) and every change audited as `host`/`cli`. | **done 2026-11-11** |
+| 2b Admin API | JSON admin API in `hd2sm-web::admin` (§12.2, §13): sign-in with password then TOTP, `__Host-` session cookie (idle 30 min, absolute 12 h, new id on each privilege change), CSRF token and `Origin` check, security headers, first-run setup token (console + `data\setup-token.txt`), set-password links, TOTP enrolment, sudo for user management, RBAC on every route with servers the user may not see answering 404 and IPs left out without `players.view_ip`, audit entries for every change. A `Backend` trait between the web layer and the daemon; the loopback control API now shares its server and ban actions (`hd2sm-web::control`). `hd2sm run` serves both on the loopback listener. Tests: a route × role matrix (all 46 route cases × 7 roles, each on a fresh installation, also checking that refused calls change and audit nothing) and 8 scenario tests; smoke-tested with `hd2sm run` and a script (setup, sign-in, TOTP enrolment, code replay refused, sudo, audit, cross-site refusal). Pages for setup and set-password come with 2d. | **done 2026-11-11** |
+| 2c Listeners | The admin site on its own HTTPS listener (§12.2): `[admin]` config (`bind`, `tls` = `self-signed` / `files` / `off`, `hostnames`, `cert`, `key`, `hsts`, `allow_ips`, `trusted_proxies`); self-signed certificate made on first run with its key sealed by DPAPI, checked hourly and swapped without a restart; `X-Forwarded-For` from trusted proxies only; IP allow-list; ports and certificate checked at start. Tests: certificate making, renewal and provided files; proxy address resolution; config validation; HTTPS end to end on a socket (trusted client over HTTP/1.1 and h2, untrusting client refused, plain HTTP gets no answer, allow-list). Smoke-tested with `hd2sm run`: TLS 1.3 with h2, served fingerprint matches the logged one, key not stored in the clear, setup, sign-in and TOTP over HTTPS, same certificate after a restart, a second instance refused on the taken port. Not tried: `files` and `off` modes in the running binary, the hourly swap, a real proxy, a browser. | **done 2026-11-11** |
+| 2d Admin pages | askama + htmx pages (§10): sign-in and TOTP step, first-run setup, set-password, own account (password, TOTP enrolment with a QR code, sessions), dashboard, server page (live status, players with kick, chat, console, events), events, bans (list, filter, ban, lift), users and roles (sudo, role grid, links, disable, reset TOTP, delete), audit log. Pages only read; forms post JSON to the API (`assets/admin.js`). htmx and uPlot vendored with the owner's agreement. Role text `ROLE@SERVER` shared by CLI, API and pages (`hd2sm-web::roles`). Fixed on the way: `restart` of an unsupervised server no longer sets it to run before refusing. Tests: pages × 7 roles (status, buttons, IPs, nav), CSP compliance of every page, escaping, pending-step redirects, assets with ETag. Tried in a browser against `hd2sm run` with fake-ds as the game server: setup, sign-in, TOTP enrolment, dashboard, next map, chat, refused console line, sudo, creating a user and setting its password through the link, the operator's restricted view, a server ban. | **done 2026-11-12** |
+| 2e Configuration pages | Configuration API (`hd2sm-web::admin::config`, `server.config`): profiles (list, create, edit, activate, duplicate, delete; rules check, errors refuse and warnings come back; rotation checked against `mpmaplist.txt`; saving or activating the profile a running server uses reports which changes went in live and which wait for a restart), game passwords never shown (empty keeps, `remove_*` clears), map catalogue, name and appeal hint, announcements, restart schedules, watchdog limits; port, exe and folder stay with the CLI. Pages: Profiles and Settings tabs, a profile editor with a map rotation editor in `admin.js` (catalogue by style, add, random without repeats, move, sort, shuffle), announcement, schedule and watchdog forms. Tests: matrix now 74 routes × 7 roles, 5 configuration scenarios, page tests per role. Tried in the browser against `hd2sm run` with fake-ds and a copy of the real `mpmaplist.txt` (47 maps): a live change reached the server (players 32 → 12), the rotation change was flagged as needing a restart, announcements, a schedule and the watchdog saved. The pane was hidden, so the editor was driven with synthetic clicks. | **done 2026-11-12** |
+| 2f Metrics | Metric series (`hd2sm-core::metrics`: an hour of 5 s points in memory, minute and quarter-hour rollups with average and maximum; store schema 3, one `metrics` table with a resolution column, kept 7 and 90 days, purged hourly); host sampler (`hd2sm-win::host_metrics`, sysinfo: CPU, memory, data-volume free space, network, hd2sm's own CPU and memory); server values from snapshots (up, players, slots, query time, CPU, memory); `hd2sm-web::live` hub fed every 5 s by `hd2sm run`, with supervisor events. Scoped event stream `GET /admin/api/stream` (metric points per `server.metrics`, server events per `server.logs`, session and roles checked again at every sample, `signed_out` when the session ends); history `…/metrics?range=1h\|24h\|7d\|90d` as columns. Pages: host tiles and charts on the dashboard, a History panel on the server page (uPlot, live on the 1-hour range), fragments refreshed by the stream with slow polling as a fallback. Doctor (`hd2sm doctor`, `GET /admin/api/doctor`, Doctor page; read-only): Windows session, DirectPlay and its IPv4 setting per exe, CD key present, GameSpy hosts entries, data folder, admin address and certificate, and per server its folder, build (by hash), map list, profile and UDP ports. Firewall rules are not checked yet (Phase 6, with `hd2sm setup`). Prometheus export not done. Tests: rollups, store, sampler, stream scoping and sign-out, history, doctor, pages per role; matrix 77 routes. Tried in the browser against `hd2sm run` with fake-ds: tiles and charts live, 24 h range from stored rollups, an event refreshing the event list within seconds, the Doctor page. | **done 2026-11-12** |
+
+### Phase 3 — Players and bans (M)
+
+Player list (slots + query), kick, chat, player history; the new ban model (global/server, name and/or IP,
+Any/All, reason, expiry, revoke, extend) with expiry timers; whitelist; clan mode; ban import; legacy config
+importers.
+*Done when*: name-only, IP-only and combined bans kick on a real DS; a 2-minute ban lifts on its own; names
+with spaces are kicked correctly.
+
+### Phase 4 — Instances and mods (M–L)
+
+Base install registry with exe profiles, instance builder (links + overlays + manifest + atomic swap + verify),
+mod library (upload, validation, versions, client packages), per-instance map catalogue, rebuild workflow and
+UI.
+*Done when*: a vanilla and a modded server run at the same time on a real host; the vanilla instance verifies
+identical to the base; removing the mod and rebuilding restores vanilla.
+
+### Phase 5 — Public site (M)
+
+Overview, server pages, public JSON, mod downloads, self-service restart and next map with all gates,
+cooldowns, limits and auditing.
+*Done when*: a busy server refuses next map, a responsive server refuses restart, an admin-stopped server
+cannot be started publicly, limits trip as configured, and no public response contains an IP.
+
+### Phase 6 — Hardening and release (M)
+
+Wait-for-empty restarts and maintenance windows, announcement placeholders, Prometheus endpoint, backups,
+service packaging and a release zip/installer, operator docs, security review and fixes.
+
+Phases 2 and 4 are independent once Phase 1 is in, and could be developed in parallel.
+
+---
+
+## 18. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| DS will not run in session 0 (**confirmed by S1**: crash within 2 s; fine as SYSTEM in an interactive session) | Service mode impossible | Run hd2sm and the servers under a dedicated auto-logon account (§14) |
+| A server whose ports are taken starts anyway and moves its query port (S5) | hd2sm would read another server's reply or none | Reserve and check the whole port block; replies are accepted only if `hostport` matches (done) |
+| Player-table address wrong for some DS builds | No IPs → no IP bans | Exe profiles + sanity checks; name bans still work via the query; `tools/spikes/s4/locate_player_table.py` profiles a new build; ask on the community for other builds |
+| `kickplayer <n>` is not bounds-checked by the DS (S4) | A slot number past the 32 reserved records makes the server act on unrelated memory (no crash seen in the live check, outcome undefined) | Kick only slots the last player read showed in use; the admin console refuses `kickplayer <number>` |
+| The DS saves its settings, **password included in plain text**, to `XDServer_<port>.txt` in its game folder while it runs; a killed or crashed DS leaves it behind (live check) | Anyone who can read the instance folder reads the join password | Instance folders readable only by the service account and admins (ACLs set by `setup`); the file is never linked; hd2sm deletes a leftover one after an unexpected exit (to do) |
+| Typed commands dropped or mangled under load | Missed kicks/messages | One writer per server, delays tuned in S6, effect checks (player gone, map changed) with retries |
+| Kick-based bans | Banned player is in the game for about 10–20 s: the server's kick takes 6–10 s to land, and it does nothing while the player is still loading. A kick sent during loading crashed the client in the live check. | Done: act only once the player is in the game (+0x3C set), with a 90 s fallback (§6.4); retested with the client; nothing better without patching the DS |
+| DS writes into hard-linked files | Base and other instances corrupted | Read-only base files, S2 copy list, `verify` |
+| Public actions used for griefing | Map cycling, restart spam | Strict gates, cooldowns, per-IP limits, per-server toggles, audit + admin events |
+| Reference code creeping in during implementation | Licence contamination (GPL-3.0) | Reimplementation rules (§3.3); review new modules against them |
+| DirectPlay removed from future Windows | DS stops working | Out of the manager's control; `doctor` reports it clearly |
+
+---
+
+## 19. Open questions for the project owner
+
+1. ~~Reuse spectre's GPL-3.0 code or reimplement? Which licence?~~ **Decided 2026-11-11: reimplement**
+   (§3.3), licensed **MIT OR Apache-2.0** (`LICENSE-MIT`, `LICENSE-APACHE`).
+2. **Hosting**: S1 ruled out a service (the servers crash in session 0). Is the host a VPS or dedicated box
+   where an auto-logon session is acceptable?
+3. **Exes**: Sabre Squadron DS only, or also the original `HD2DS.exe`?
+4. **Self-service defaults**: thresholds and cooldowns in §11.1 OK? Should "next map" ever let the visitor pick
+   a map from the rotation? Is a third-party CAPTCHA acceptable if abuse appears?
+5. **Mod hosting**: serve client downloads from the manager (bandwidth) or link to external hosting? Upload size
+   cap?
+6. **Sign-in**: local accounts only, or Discord/OIDC sign-in for clan admins later?
+7. **Privacy**: how long to keep player IP history and public-action logs (EU players → GDPR)?
+8. **Metrics retention**: 7 days at 1 min and 90 days at 15 min — enough?
+9. **Name**: keep "hd2sm" or choose another.

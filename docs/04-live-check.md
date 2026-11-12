@@ -1,0 +1,251 @@
+# Live check — the real server, with and without a player
+
+Status: **done (2026-11-11): Part A in runs 1–2, Part B and C in run 3.** The ban-enforcement finding from
+run 3 is fixed in hd2sm and passed a retest with the game client (run 4, at the end of "Run 3").
+
+## Run 3 (2026-11-11): Part B with a player, and Part C
+
+Setup:
+- the internet-mode server from run 2;
+- you joined from `H:\HD2_Unmodified\HD2_SabreSquadron.exe` on the same PC, through the server lists;
+- `dump_players.py --watch 0.5 --hex` logged every change to the table.
+
+The player's name is written `<player>` here.
+
+| Step | Result |
+|---|---|
+| B1 join | Joined over LAN from the same PC; the server saw the client at **`<LAN address>`** (the PC's own address on the LAN). |
+| B2 record | Slot 0: id `0x14F9CB1A`; the IP's four bytes, in address order; name `<player>` at +8. hd2sm's `slots` showed the same, the status query listed the name (team 2, ping 5), and hd2sm logged `player_joined` with slot and IP. **S4 confirmed at runtime.** |
+| B3 `listplayers` | Printed `0. <player>` in the server console: its number is hd2sm's slot. |
+| B4 `asay` | Of an 80-character ruler, **44 characters** were visible ("…E123"). hd2sm splits at 43, which is safe. The cut may depend on character width (the ruler was mostly digits), so 43 stays. |
+| B5 kick by slot | hd2sm refused `kick {slot: 5}` ("no player in slot 5 at the last read") and typed nothing. `kick {slot: 0}` took effect **about 6 s** after typing. The client showed "You were disconnected by admin", chat "`<player>` was disconnected by admin". Record afterwards: id 0, first name byte 0 (the rest stays in memory), IP kept, **+0xA2 = 1**, cleared about 20 s later. |
+| B6 rejoin | Slot 0 reused with a new id (`0x1499CB1A`); still 1 record. |
+| B7 kick by name | `kickplayer <player in lower case>` did nothing in 10 s (**case-sensitive**); the exact name kicked after about 8 s. A name starting with `=` is fine. The quoted form for names with spaces is untested. |
+| B8 IP ban | Kicked on join; the ban counted hits. But **you saw no ban message**: hd2sm typed it the moment the record appeared, while the client was still loading. Kick 1 (typed while loading) did nothing; kick 2 (10 s later, after the player was in the game) took effect 7 s later. **2 hits for one join.** |
+| B9 name ban (`contains "<clan tag>"`) | **Two joins, both kicked while still loading. Your client became unresponsive and crashed.** The first join: three kicks while loading, `kick_failed`, the client dropped about 2 min later. The second: three kicks, dropped after 27 s. Neither ever had +0x3C set. The ban was revoked at once. |
+| B10 `nextmap` on an empty server | Works and advances the rotation (Africa1 → Alps3 → Africa1), 1–2 s per change. The map had also rotated by itself once during the session. |
+| C stop | `quit`, exit code 1, state stopped. The watcher and hd2sm then ended; nothing left running. |
+| C2 files | Across all three runs, compared with the file list taken first: **only `log.txt` is new** (plus my `manual_lan.txt`); `XDServer_<port>.txt` exists only while the server runs. No existing file (game data, `mpmaplist.txt`, configs) was modified by starts, play, map changes, kicks, quits or kills. |
+
+**The finding: wait until the player is in the game before acting on a ban.**
+- +0x3C is 0 while a player loads and becomes non-zero once they are in the game, 7–10 s after connecting
+  in these runs.
+- `kickplayer` sent while +0x3C is 0 never took effect, and these were the joins where the client hung and
+  crashed. So hd2sm's current enforcement, which messages and kicks at the first read, can crash a banned
+  player's game, fails to remove them, and sends a ban message nobody sees.
+- Proposed change:
+  - the player layout learns a "ready" field (`+0x3C` non-zero);
+  - enforcement sends the ban message and the first kick only once the player is ready, with a long
+    fallback (for example 90 s) for a client that never gets there;
+  - a ban hit counts once per join, not once per kick attempt;
+  - kicks are retried after about 15 s, since a kick takes 6–10 s to land.
+- **Implemented after run 3:**
+  - `PlayerLayout::in_game_offset` (0x3C on the real server) and `SlotPlayer::in_game`;
+  - the ban tracker defers until in game, with a `kick_deferred` event and a 90 s fallback; a ban lifted
+    meanwhile is dropped, and retries also wait;
+  - `KICK_RETRY_AFTER` is 15 s, and ban hits count only the first kick attempt;
+  - admin kicks by slot are refused while the player loads;
+  - fake-ds models loading players (`fake_connect`, `fake_spawn`; kicks ignored meanwhile), and the
+    end-to-end test checks the wait.
+- **Retested with the client (run 4, 2026-11-11), passed.** IP ban #3 was set before you joined:
+
+  | Time | |
+  |---|---|
+  | 19:46:46 | You connect, still loading (+0x3C = 0) |
+  | 19:46:47 | `kick_deferred`, nothing typed |
+  | 19:47:02 | You're in the game (+0x3C set), after 16 s of loading |
+  | 19:47:04 | Ban message lines, then `kickplayer 0` (attempt 1), at the next enforcement read |
+  | 19:47:10 | Kick landed 6 s later; record freed |
+  | 19:47:12 | `player_left` |
+
+  You saw the ban message, then the kick, and the client stayed responsive. One attempt, **one ban hit**.
+  The ban was then revoked and everything stopped.
+
+## Run 1 (2026-11-11): what happened
+
+Setup:
+- `H:\HD2_LiveCheck`, a full copy of `H:\HD2_Unmodified` (582 files).
+- The server exe hash matched the built-in Sabre Squadron profile.
+- hd2sm with a throwaway data folder, the server on port 11101 with `domain local`, as decision 2 below
+  recommended.
+
+**`domain local` does not work with hd2sm.**
+- The server ran the whole start script but hosted DirectPlay on **31567** (on the LAN address, plus UDP
+  31568 on all addresses) instead of 11101.
+- **No port answered the GameSpy status query** (31567, 31568, 31570, 31571, 11101 and 11104 were tried).
+- The code explains it: the console's `port` command sets the port *and switches the domain to internet*.
+  With domain local, the server advertises the fixed port 0x7B4F = 31567. This is also why `port` must
+  come before `domain`.
+- hd2sm therefore never saw the server up. After 120 s it logged "start attempt 1 failed: not hosting" and
+  started attempt 2, as designed, until stopped.
+- → `check_profile` now rejects `domain local`, and plan §8.4 says why. Parts A2–A6 and B need
+  `domain internet` (see "Next").
+
+Checked without hd2sm (the server started by hand in LAN mode, typed into with the helper):
+
+| Check | Result |
+|---|---|
+| Load address | `0x400000`, as the PE header says |
+| Player table before anyone joins (A3) | start = end = a heap address (not null); capacity pointer 32 × 196 bytes further on; the reserved records read empty (id 0, empty name). [03](03-spike-s4-player-table.md) is corrected. |
+| Typing into the real console | Works: posted `WM_CHAR` + Enter reaches the window titled "Hidden & Dangerous II Console" (class `WndConsole`). |
+| `quit` | The server exits within 0.3 s with **exit code 1**. hd2sm's terminate also uses 1, but hd2sm records an exit during a stop as expected either way. |
+| hd2sm stop while starting | `quit` typed, exit within 1 s, state stopped |
+| A7 `kickplayer 0`, `31`, `255` on a fresh server | **No crash.** 0 and 31 hit reserved empty records. Past the reservation the "record" is unrelated memory: slot 32's id read 0x8B569E61, slot 255's was text. The server acts on that garbage (undefined; no crash in 3 s). The static "fault at address 0" prediction was wrong for a hosting server. |
+| Console window (S7 glimpse) | The server shows its own console window even though hd2sm starts it with `SW_HIDE`. It is custom-drawn with no child controls, so `WM_GETTEXT` returns only the title. Reading its output needs memory reads or a screenshot. |
+| Files the server wrote (S2) | `log.txt` (engine banner, CPU/OS detection; rewritten at each start) and **`XDServer_11101.txt`**, its effective settings including **the join password in plain text**. That file shows the server kept `maxfreq 50` where hd2sm typed `maxfreq 0`, as the rule check predicted. The server **deletes it on `quit` but leaves it behind when killed or crashed** (checked both ways). hd2sm removed its own `hd2sm_start.txt` on exit. |
+
+Also changed because of the run:
+- Comments and docs that claimed an address-0 fault are corrected.
+- fake-ds now reserves its array when it starts hosting, like the real server.
+- Plan §8.2 and §18 gained the password-in-a-file risk.
+
+## Run 2 (2026-11-11): Part A in internet mode
+
+You accepted a public listing for the session. Same profile, but `domain internet`, password "live" and
+port 11101.
+
+| Step | Result |
+|---|---|
+| A2 start | Running after 7–8 s. The status reply: hostname "hd2sm live check", version **1.12**, game type `Objectives`, map Alps3, 0/4 players, password and expansion flags set, extra key `hostport = 11101`. Sockets: DirectPlay on `<LAN address>:11101`, and UDP 11102, 11103 and 11104 on all addresses, with the query on 11104 (S5: the server uses the whole `port..port+3` block). |
+| A3 through hd2sm | Build recognised; `slots: []` (not unavailable); CPU, memory, handles and threads sampled. The dump agreed: 32 reserved, 0 records. |
+| A4 restart via the API | **First try failed:** the new process started without its script, never hosted and sat in "starting". **Cause, a bug in hd2sm:** the old process's exit deleted `hd2sm_start.txt` in a background task, and that deletion landed after the restart had written the new script. **Fixed:** the actor now waits for the deletion. A new actor test checks that every launch finds its script; it fails reliably on the old code. **After the fix**, three restarts in a row: `quit`, exit (code 1), relaunch, hosting again in 4–5 s each. |
+| A5 kill the server | Unexpected exit, state "crashed", watchdog restart after the 10 s backoff, hosting again 14 s after the kill. The settings file was left behind by the kill and rewritten by the new process. |
+| A6 kill hd2sm, start it again | The server kept running; the new hd2sm logged "took over the running server process 16740". One server process; status and player read working. |
+| Stop | `quit`, exit code 1, state stopped; the server deleted `XDServer_11101.txt`. hd2sm then ended, so nothing is left running. |
+
+With A2–A6 the plan's Phase 1 real-server acceptance items pass: start, stop, crash → restart, restart and
+takeover.
+
+## Part B — what is left
+
+Part B needs you at the game client, with the server listed publicly while it runs (as agreed):
+1. I start it, about 10 s.
+2. You join.
+3. I go through B2–B10, then stop it again.
+
+How the client finds an internet-mode server on the same PC is still open. Possibilities: the LAN list, the
+internet list (needs the router to loop back to your public address), or the client's join-by-address
+option if it has one.
+
+## Before run 2: the options considered
+
+The rest of Part A (A2–A6 under hd2sm: recognition through hd2sm, restart, kill → watchdog, takeover) and
+all of Part B need **`domain internet`**. The server then answers the status query on port + 3. But with
+your hosts file it also sends heartbeats to the community master at 78.47.255.224, so it would be **listed
+publicly** while it runs. Ways forward:
+
+1. **Accept the listing** for the session: a password-protected "hd2sm live check" for about 30 minutes.
+   Outward-facing, so only on your say-so.
+2. **Keep it unlisted:** you temporarily block it from the master, either with an outbound firewall rule for
+   `H:\HD2_LiveCheck\HD2DS_SabreSquadron.exe` to 78.47.255.224 or by commenting out the GameSpy lines in the
+   hosts file. That is your change to make, not mine. Unknown until tried: whether the query responder still
+   runs when the master is unreachable.
+3. **Part B in LAN mode without hd2sm:** you join the LAN server; I check your record with
+   `dump_players.py` and kick with `type_line.py`. This confirms S4 fully (id, IP, name, slot, reuse) and
+   the S6 kick questions. hd2sm's own reading and its bans would wait for 1 or 2.
+
+How the client finds an internet-mode server on the same PC is also open. Possibly the LAN list through
+DirectPlay's enumeration service, or the internet list, which needs the router to loop back to the
+public address.
+
+## What it settles
+
+| Item | Question | Part |
+|---|---|---|
+| S4 at runtime | Does a real server's record array look as [03](03-spike-s4-player-table.md) says? Expected: null until someone joins; then the id at +0, the IP at +4, the name at +8; slot 0; freed records reused. | A, B |
+| hd2sm on a real server | Does hd2sm recognise the build and read slots, IPs and names? Do its bans kick a real player? | A, B |
+| Phase 1 acceptance | Start, graceful stop, crash → watchdog restart, restart, takeover — on the real server | A |
+| S6 (part) | `kickplayer <slot>`, `kickplayer <name>` (also with a space), visible `asay` length, `nextmap` on an empty server | B |
+| S4 hazard (optional) | Does `kickplayer 0` on a server nobody has joined crash it, as the code says? | A |
+| S2 (data point) | Which files does the server write in its folder during a session? | A–C |
+| S7 (glimpse) | What does the console window print (`listplayers`, kicks, errors)? | B |
+
+## Decisions for you
+
+1. **Folder.** hd2sm writes `hd2sm_start.txt` into the server's game folder, and the files the server
+   itself writes are unknown (that is S2).
+   - **Recommended:** a full copy of `H:\HD2_Unmodified` to `H:\HD2_LiveCheck` (2.9 GB; H: has 41 GB free),
+     deleted afterwards. The client runs from `H:\HD2_Unmodified`, so client and server have the same
+     content. A file list before and after gives the S2 data point.
+   - Hard links are not used: if the server writes into a linked file, it would change the original.
+2. **Kept local.** Your hosts file points the GameSpy names at 78.47.255.224 (added by spectre), so a server
+   with `domain internet` would be listed publicly. The test profile uses `domain local`, a password, port
+   **11101** (clear of the default 11001 in case the client uses it) and `maxclients 4`. *Run 1 showed that
+   hd2sm cannot supervise `domain local`; see "Next".*
+3. **The crash test (A7, optional).** On a freshly started copy, I type `kickplayer 0` into the console
+   window directly, bypassing hd2sm, which refuses it. If the server crashes as expected, that confirms
+   the hazard and also tests crash → restart. It only touches the scratch copy. Recommended: yes.
+4. **Firewall prompt.** Windows may ask whether `HD2DS_SabreSquadron.exe` in the new folder may use the
+   network. Traffic on this PC (the client joining over loopback or the PC's own address) does not need
+   it. Cancel, or allow private networks only.
+
+## Tools
+
+- `hd2sm` from this workspace with a throwaway data folder: its own config, API on `127.0.0.1:18730`.
+- [`tools/spikes/live/dump_players.py <pid>`](../tools/spikes/live/dump_players.py) prints the raw records,
+  read-only and independent of hd2sm: begin/end pointers, then each record's id, IP, name, the flags at
+  +0xA1/+0xA2 and the join time at +0xA8. `--hex` adds bytes; `--watch 2` prints again on changes.
+- [`tools/spikes/live/show_console.py <pid>`](../tools/spikes/live/show_console.py) shows or hides a
+  server's console window. hd2sm starts it with `SW_HIDE`, but the real server shows its own window
+  anyway (run 1).
+- [`tools/spikes/live/type_line.py <pid> <line>`](../tools/spikes/live/type_line.py) types one raw line into
+  the console, as hd2sm does but without its checks. For deliberate tests on the scratch copy only.
+- [`tools/spikes/live/read_console.py <pid>`](../tools/spikes/live/read_console.py) prints the window texts
+  of the server's windows. On the real server that is only the title (run 1).
+- All four have been used on the real server in run 1, and the dump on `fake-ds` as well.
+
+## Part A — without a client (me, about 10 minutes)
+
+| Step | Action | Expected | If not |
+|---|---|---|---|
+| A1 | Copy the install to `H:\HD2_LiveCheck`; record a file list (path, size, time) | — | — |
+| A2 | Throwaway hd2sm data folder: `server add live --port 11101 --game-dir H:\HD2_LiveCheck`, a profile from the template with `domain = "local"`, a password, `maxclients = 4`, two objective maps; `hd2sm run` in the background; `server start live` | Running within seconds; the status query answers with the session name and the first map | The server log/window and `hd2sm events` say why: DirectPlay missing (Windows feature, needs you as admin), port in use, script rejected |
+| A3 | API snapshot and `dump_players.py` | Build recognised (no "unrecognised server build"); `slots: []`, not unavailable; dump: begin 0, "no record array yet" | A hash mismatch means the copy is not the profiled build; any read error is a finding for 03 |
+| A4 | `POST /api/servers/live/restart` | A new process, running again | Supervisor bug or start problem on the real server |
+| A5 | Kill the server process (`taskkill /F`) | Watchdog: crashed → restart after the backoff → running | — |
+| A6 | Kill hd2sm, start it again | The same server pid is taken over, no second process | Takeover record or adoption problem |
+| A7 | *(optional, decision 3)* Restart the server so nobody has joined; show its console; type `kickplayer 0` | The server faults (address 0); the watchdog restarts it | No crash: the read is guarded somewhere the analysis missed (write it up, keep the hd2sm guard anyway) |
+
+## Part B — with you at the client (about 20 minutes)
+
+| Step | Who | Action | Expected |
+|---|---|---|---|
+| B1 | you | Start `H:\HD2_Unmodified\HD2_SabreSquadron.exe`, Multiplayer, LAN, join "hd2sm live check" with the password; tell me your player name | You are in the game. If the server is not listed, try the client's join-by-address option with 127.0.0.1 if there is one. If neither works, a second PC is needed, so Part B stops here. |
+| B2 | me | `dump_players.py --hex`, API snapshot, status query | One record, slot 0: id non-zero and not `0xFFFFFFFF`; IP = 127.0.0.1 or this PC's LAN address; name = yours; flag +0xA2 clear; join time set. hd2sm shows the same slot, IP and name; the query lists your name. |
+| B3 | you | In the console window I show, type `listplayers` and read the line | `0. <your name>`; the number is the slot |
+| B4 | me | `asay` with a numbered 80-character ruler (sent as one console line) | You tell me the last visible character, which gives the visible `asay` length (SM assumed 43) |
+| B5 | me | `POST /kick {"slot": 0}` | You are kicked (tell me the message). Dump: the record is freed (id 0, name cleared) and stays in the array |
+| B6 | you | Join again | Slot 0 reused, with a new id |
+| B7 | me | Console `kickplayer <your name>`; if you rejoin with a name that has a space, `kickplayer "<name>"` | Kicked by exact name. The quoted form is the open S6 question. |
+| B8 | me / you | `hd2sm ban add --ip <IP from B2> --minutes 10 --reason "live check"`; you join | hd2sm's ban messages (`asay`) then a kick within a few seconds, repeated on each join; the ban's hit count goes up; after `ban revoke` you can join |
+| B9 | me / you | The same with `--name <your name>` | As B8, matched by name |
+| B10 | you, me | You leave; with the server empty I send `next-map` | The query shows the second map: `nextmap` works on an empty server and advances the rotation |
+
+## Part C — cleanup and write-up (me)
+
+1. `hd2sm server stop live`. Expected: `quit` is typed and the process exits (it turned out to exit with
+   code 1, not 0). Then remove the server from the throwaway store and stop hd2sm.
+2. A second file list of `H:\HD2_LiveCheck`. The difference from A1 is the S2 data point: new and changed
+   files, beyond `hd2sm_start.txt`.
+3. Delete `H:\HD2_LiveCheck` only after you confirm. *(Done after the retest, on your confirmation.)*
+4. Write the results into [03](03-spike-s4-player-table.md) (runtime section) and the plan's Phase 0
+   progress. Fix anything the results contradict, in code and in the docs.
+
+## Results
+
+| Step | Result | Notes |
+|---|---|---|
+| A2 | Run 1 (LAN): no status query, so never "running". Run 2 (internet): running in 7–8 s | Profiles now reject `domain local` |
+| A3 | Recognised build, base `0x400000`, 32 reserved, 0 records, by hand and through hd2sm | Runs 1 and 2 |
+| A4 | Passed after fixing a start-script race in hd2sm (3 restarts, 4–5 s each) | Run 2 |
+| A5 | Passed: crashed → 10 s backoff → hosting 14 s after the kill | Run 2 |
+| A6 | Passed: takeover of the running process | Run 2 |
+| A7 | No crash for 0, 31, 255; past 32 the server reads garbage | Run 1 |
+| B2 | Record confirmed: id, IP (the LAN address), name, slot 0; hd2sm and the query agree | Run 3 |
+| B3 | `0. <player>`: listplayers numbering = slot | Run 3 |
+| B4 | 44 characters of `asay` visible; hd2sm's 43 is safe | Run 3 |
+| B5–B6 | Kick by slot lands in about 6 s; slot guard works; slot reused after rejoin | Run 3 |
+| B7 | Kick by exact name, case-sensitive, about 8 s | Run 3; quoted form untested |
+| B8–B9 | Bans kick, but **kicks while loading do nothing and crashed the client**; ban message unseen | Run 3; enforcement change proposed |
+| B10 | `nextmap` on an empty server advances the rotation | Run 3 |
+| C2 (files written) | Only `log.txt` stays; `XDServer_<port>.txt` (password) exists while running, deleted on `quit`, left behind after a kill; nothing existing modified | Runs 1–3 |

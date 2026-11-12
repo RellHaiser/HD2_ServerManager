@@ -1,0 +1,427 @@
+//! `hd2sm doctor` and the admin site's Doctor page (`docs/02-plan.md` §14): read-only checks of what the
+//! game servers need from this host. Nothing here changes the system; `hd2sm setup` (Phase 6) will make
+//! the changes. Under `hd2sm run` the checks know which servers are running; from the command line they
+//! go by the stored process records.
+
+use std::net::UdpSocket;
+use std::sync::Arc;
+
+use hd2sm_core::doctor::{Check, Status, hosts_check};
+use hd2sm_core::maplist::parse_mpmaplist;
+use hd2sm_core::model::{ExeKind, ServerId};
+use hd2sm_core::text::decode_cp1252;
+use hd2sm_store::{ServerRecord, Store};
+use hd2sm_web::tls;
+use hd2sm_web::{Backend, BoxFuture, Doctor};
+use hd2sm_win::exe_profile::sha256_file;
+use hd2sm_win::{ExeProfiles, probes};
+use jiff::Timestamp;
+
+use crate::config::{AdminTls, Settings};
+
+const DIRECTPLAY_KEY: &str = r"SOFTWARE\WOW6432Node\Microsoft\DirectPlay8\IPAddressFamilySettings";
+const GAME_KEY: &str = r"SOFTWARE\WOW6432Node\Illusion Softworks\Hidden & Dangerous 2";
+
+pub struct HostDoctor {
+    settings: Settings,
+    store: Store,
+    profiles: ExeProfiles,
+    /// The running supervisor, under `hd2sm run`.
+    backend: Option<Arc<dyn Backend>>,
+}
+
+impl HostDoctor {
+    pub fn new(
+        settings: Settings,
+        store: Store,
+        profiles: ExeProfiles,
+        backend: Option<Arc<dyn Backend>>,
+    ) -> Self {
+        Self {
+            settings,
+            store,
+            profiles,
+            backend,
+        }
+    }
+
+    pub async fn checks(&self) -> Vec<Check> {
+        let mut checks = Vec::new();
+        checks.push(session_check());
+        checks.push(match probes::directplay_installed() {
+            Some(true) => Check::new("host", "DirectPlay", Status::Ok, "installed"),
+            Some(false) => Check::new(
+                "host",
+                "DirectPlay",
+                Status::Problem,
+                "not installed: the servers cannot host",
+            )
+            .fix("turn on DirectPlay in Windows features (Legacy Components)"),
+            None => Check::new(
+                "host",
+                "DirectPlay",
+                Status::Unknown,
+                "only checked on Windows",
+            ),
+        });
+        let servers = self.store.servers().await.unwrap_or_default();
+        let mut exes: Vec<ExeKind> = servers.iter().map(|s| s.settings.exe).collect();
+        if exes.is_empty() {
+            exes.push(ExeKind::SabreSquadron);
+        }
+        exes.sort_by_key(|e| e.exe_file_name());
+        exes.dedup();
+        for exe in exes {
+            checks.push(directplay_setting(exe));
+        }
+        checks.push(match probes::hklm_value_exists(GAME_KEY, "key") {
+            Ok(true) => Check::new(
+                "game",
+                "CD key",
+                Status::Ok,
+                "present in the registry (not read)",
+            ),
+            Ok(false) => Check::new(
+                "game",
+                "CD key",
+                Status::Problem,
+                "missing: the server reads it at start (spike S2)",
+            )
+            .fix("install the game, or import its registry key"),
+            Err(error) => Check::new("game", "CD key", Status::Unknown, error),
+        });
+        checks.push(match probes::hosts_file().map(std::fs::read) {
+            Some(Ok(bytes)) => hosts_check(&String::from_utf8_lossy(&bytes)),
+            Some(Err(error)) => Check::new(
+                "network",
+                "GameSpy names in the hosts file",
+                Status::Unknown,
+                error.to_string(),
+            ),
+            None => Check::new(
+                "network",
+                "GameSpy names in the hosts file",
+                Status::Unknown,
+                "no Windows folder",
+            ),
+        });
+        checks.push(self.data_folder_check().await);
+        checks.extend(self.admin_checks());
+        checks.push(
+            Check::new("network", "Firewall rules", Status::Unknown, "not checked yet")
+                .fix("hd2sm setup will add and check them (Phase 6); until then allow each server's UDP ports and the admin site's TCP port"),
+        );
+        for server in &servers {
+            checks.extend(self.server_checks(server).await);
+        }
+        checks
+    }
+
+    async fn data_folder_check(&self) -> Check {
+        let dir = self.settings.data_dir.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let probe = dir.join("doctor-probe.tmp");
+            std::fs::write(&probe, b"hd2sm")?;
+            std::fs::remove_file(&probe)?;
+            let free = hd2sm_win::host_metrics::HostSampler::new(&dir)
+                .ok()
+                .and_then(|mut s| s.sample().get("disk_free_gb").copied());
+            Ok::<_, std::io::Error>(free)
+        })
+        .await;
+        let shown = self.settings.data_dir.display().to_string();
+        match result {
+            Ok(Ok(Some(free))) if free < 1.0 => Check::new(
+                "hd2sm",
+                "Data folder",
+                Status::Warning,
+                format!("{shown}: only {free:.1} GiB free"),
+            )
+            .fix("free some disk space: the database, logs and backups grow"),
+            Ok(Ok(free)) => Check::new(
+                "hd2sm",
+                "Data folder",
+                Status::Ok,
+                match free {
+                    Some(free) => format!("{shown}: writable, {free:.0} GiB free"),
+                    None => format!("{shown}: writable"),
+                },
+            ),
+            Ok(Err(error)) => Check::new(
+                "hd2sm",
+                "Data folder",
+                Status::Problem,
+                format!("{shown}: {error}"),
+            )
+            .fix("let the account running hd2sm write to its data folder"),
+            Err(error) => Check::new("hd2sm", "Data folder", Status::Unknown, error.to_string()),
+        }
+    }
+
+    fn admin_checks(&self) -> Vec<Check> {
+        let admin = &self.settings.admin;
+        let mut checks = Vec::new();
+        let reach = if admin.bind.ip().is_loopback() {
+            Check::new(
+                "hd2sm",
+                "Admin site address",
+                Status::Ok,
+                format!("{}: this computer only", admin.bind),
+            )
+        } else {
+            Check::new(
+                "hd2sm",
+                "Admin site address",
+                Status::Ok,
+                format!(
+                    "{}: other machines can reach it where the firewall allows",
+                    admin.bind
+                ),
+            )
+        };
+        checks.push(reach);
+        checks.push(match &admin.tls {
+            AdminTls::SelfSigned { .. } => match tls::self_signed_info(&self.settings.tls_dir()) {
+                Some((until, _)) => {
+                    let days = until.duration_since(Timestamp::now()).as_hours() / 24;
+                    let status = if days < 30 {
+                        Status::Warning
+                    } else {
+                        Status::Ok
+                    };
+                    Check::new(
+                        "hd2sm",
+                        "Admin certificate",
+                        status,
+                        format!("self-signed, valid {days} more days (renewed 30 days before)"),
+                    )
+                }
+                None => Check::new(
+                    "hd2sm",
+                    "Admin certificate",
+                    Status::Ok,
+                    "self-signed, made at the next start of hd2sm run",
+                ),
+            },
+            AdminTls::Files { cert, key } => match tls::from_files(cert, key) {
+                Ok(identity) => Check::new(
+                    "hd2sm",
+                    "Admin certificate",
+                    Status::Ok,
+                    format!("{} (SHA-256 {})", cert.display(), identity.fingerprint),
+                ),
+                Err(error) => Check::new(
+                    "hd2sm",
+                    "Admin certificate",
+                    Status::Problem,
+                    format!("{error:#}"),
+                )
+                .fix("check admin.cert and admin.key in hd2sm.toml"),
+            },
+            AdminTls::Off => Check::new(
+                "hd2sm",
+                "Admin certificate",
+                Status::Warning,
+                "none: plain HTTP",
+            )
+            .fix("only use this behind a reverse proxy that does HTTPS"),
+        });
+        checks
+    }
+
+    /// Whether the server's process is up: from the supervisor under `hd2sm run`, else from the stored
+    /// process record.
+    async fn running(&self, id: ServerId) -> bool {
+        match &self.backend {
+            Some(backend) => backend.snapshot(id).await.is_some_and(|s| s.pid.is_some()),
+            None => matches!(self.store.process(id).await, Ok(Some(_))),
+        }
+    }
+
+    async fn server_checks(&self, server: &ServerRecord) -> Vec<Check> {
+        let area = server.settings.slug.as_str();
+        let mut checks = Vec::new();
+        let dir = server.settings.game_dir.clone();
+        if !dir.is_dir() {
+            checks.push(
+                Check::new(
+                    area,
+                    "Game folder",
+                    Status::Problem,
+                    format!("{} does not exist", dir.display()),
+                )
+                .fix(format!(
+                    "hd2sm server remove {area}, then add it again with the right --game-dir"
+                )),
+            );
+            return checks;
+        }
+        let exe = dir.join(server.settings.exe.exe_file_name());
+        let identified = {
+            let exe = exe.clone();
+            tokio::task::spawn_blocking(move || sha256_file(&exe)).await
+        };
+        checks.push(match identified {
+            Ok(Ok(hash)) => match self.profiles.identify(&hash) {
+                Some(profile) if profile.players.is_some() => Check::new(
+                    area,
+                    "Server build",
+                    Status::Ok,
+                    format!("recognised: {}", profile.name),
+                ),
+                Some(profile) => Check::new(
+                    area,
+                    "Server build",
+                    Status::Warning,
+                    format!(
+                        "{}: its player table is not known, so IPs are not read",
+                        profile.name
+                    ),
+                ),
+                None => Check::new(
+                    area,
+                    "Server build",
+                    Status::Warning,
+                    "not recognised: player IPs are not read and IP bans are not enforced",
+                )
+                .fix("add an exe profile for this build (paths.exe_profiles)"),
+            },
+            Ok(Err(error)) => Check::new(
+                area,
+                "Server build",
+                Status::Problem,
+                format!("{}: {error}", exe.display()),
+            ),
+            Err(error) => Check::new(area, "Server build", Status::Unknown, error.to_string()),
+        });
+        checks.push(match std::fs::read(dir.join("mpmaplist.txt")) {
+            Ok(bytes) => {
+                let maps = parse_mpmaplist(&decode_cp1252(&bytes)).total_maps();
+                Check::new(
+                    area,
+                    "Map list",
+                    Status::Ok,
+                    format!("mpmaplist.txt lists {maps} maps"),
+                )
+            }
+            Err(_) => Check::new(
+                area,
+                "Map list",
+                Status::Warning,
+                "no mpmaplist.txt: rotations cannot be checked",
+            ),
+        });
+        if server.active_profile.is_none() {
+            checks.push(
+                Check::new(
+                    area,
+                    "Profile",
+                    Status::Warning,
+                    "no active profile: the server is not run",
+                )
+                .fix(format!(
+                    "hd2sm profile set {area} <file.toml> --activate, or the Profiles tab"
+                )),
+            );
+        }
+        let port = server.settings.port.get();
+        let ports = port..=server.settings.port.query_port();
+        if self.running(server.id).await {
+            checks.push(Check::new(
+                area,
+                "Ports",
+                Status::Ok,
+                format!("UDP {port}–{} in use by the server", port + 3),
+            ));
+        } else {
+            let taken: Vec<u16> = ports
+                .filter(|p| UdpSocket::bind(("0.0.0.0", *p)).is_err())
+                .collect();
+            checks.push(if taken.is_empty() {
+                Check::new(
+                    area,
+                    "Ports",
+                    Status::Ok,
+                    format!("UDP {port}–{} free", port + 3),
+                )
+            } else {
+                let list: Vec<String> = taken.iter().map(u16::to_string).collect();
+                Check::new(
+                    area,
+                    "Ports",
+                    Status::Problem,
+                    format!("UDP {} in use by another program", list.join(", ")),
+                )
+                .fix("stop that program, or move the server to free ports (hd2sm server)")
+            });
+        }
+        checks
+    }
+}
+
+impl Doctor for HostDoctor {
+    fn run(&self) -> BoxFuture<'_, Vec<Check>> {
+        Box::pin(self.checks())
+    }
+}
+
+fn session_check() -> Check {
+    match probes::session_id() {
+        Some(0) => Check::new("host", "Windows session", Status::Problem, "hd2sm runs in session 0 (a service?): the game servers crash there (spike S1)")
+            .fix("run hd2sm in a signed-in desktop session, such as an auto-logon user (docs/02-plan.md §14)"),
+        Some(session) => Check::new("host", "Windows session", Status::Ok, format!("session {session}")),
+        None => Check::new("host", "Windows session", Status::Unknown, "only checked on Windows"),
+    }
+}
+
+fn directplay_setting(exe: ExeKind) -> Check {
+    let file = exe.exe_file_name();
+    let name = file.trim_end_matches(".exe");
+    let label = format!("DirectPlay IPv4 setting for {file}");
+    match probes::hklm_dword(DIRECTPLAY_KEY, name) {
+        Ok(Some(2)) => Check::new("host", &label, Status::Ok, "set (2)"),
+        Ok(Some(other)) => Check::new(
+            "host",
+            &label,
+            Status::Warning,
+            format!("set to {other}, not 2"),
+        )
+        .fix(format!("set {DIRECTPLAY_KEY}\\{name} to DWORD 2")),
+        Ok(None) => Check::new(
+            "host",
+            &label,
+            Status::Problem,
+            "missing: hosting may fail on machines with IPv6",
+        )
+        .fix(format!("add DWORD {name} = 2 under HKLM\\{DIRECTPLAY_KEY}")),
+        Err(error) => Check::new("host", &label, Status::Unknown, error),
+    }
+}
+
+/// `hd2sm doctor`: prints the checks; fails if any found a problem.
+pub async fn print(settings: Settings) -> anyhow::Result<()> {
+    let store = crate::app::open_store(&settings).await?;
+    let profiles = crate::app::exe_profiles(&settings)?;
+    let doctor = HostDoctor::new(settings, store, profiles, None);
+    let checks = doctor.checks().await;
+    for check in &checks {
+        println!(
+            "{:<12} {:<11} {:<36} {}",
+            check.area,
+            check.status.label(),
+            check.name,
+            check.detail
+        );
+        if let Some(fix) = &check.fix {
+            println!("{:<12} {:<11} {:<36} fix: {fix}", "", "", "");
+        }
+    }
+    let problems = checks
+        .iter()
+        .filter(|c| c.status == Status::Problem)
+        .count();
+    if problems > 0 {
+        anyhow::bail!("{problems} problem(s) found");
+    }
+    Ok(())
+}

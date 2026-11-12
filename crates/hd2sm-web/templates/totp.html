@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{% if replacing %}Move two-step sign-in to a new device{% else %}Set up two-step sign-in{% endif %}</h1>
+{% if required && !replacing %}<div class="notice warn">Installation admins must use two-step sign-in. Set it up to go on.</div>{% endif %}
+<div class="panel grid2">
+  <div>
+    <ol>
+      <li>Open an authenticator app (any app for "TOTP" codes).</li>
+      <li>Scan this code with it, or type the key.</li>
+      <li>Enter the 6-digit code the app shows, and your password.</li>
+    </ol>
+    {{ qr|safe }}
+    <p>Key: <span class="mono secret" id="totp-secret">{{ grouped }}</span>
+      <button class="small" type="button" data-copy="#totp-secret">Copy</button></p>
+    {% if replacing %}<p class="hint">Your old device stops working once this one is confirmed.</p>{% endif %}
+  </div>
+  <form class="stack" hx-post="/admin/api/me/totp" hx-swap="none" data-then="go:/admin/">
+    <input type="hidden" name="secret" value="{{ secret }}">
+    <label>Code from the app <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus></label>
+    <label>Your password <input name="password" type="password" autocomplete="current-password" required></label>
+    <div><button class="primary">Turn on</button></div>
+  </form>
+</div>
+{% endblock %}

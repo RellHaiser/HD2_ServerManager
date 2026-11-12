@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block head %}{% if can_metrics %}{% call m::chart_assets() %}{% endcall %}{% endif %}{% endblock %}
+{% block content %}
+<span data-live hidden></span>
+<h1>{{ page.title }} <span class="muted">· {{ live.c.slug }}</span></h1>
+{% call m::server_tabs(live.c.slug, "overview", can_config) %}{% endcall %}
+<div id="live" hx-get="/admin/f/servers/{{ live.c.slug }}/live" hx-trigger="every 30s, refresh" hx-swap="innerHTML">
+{% include "f_live.html" %}
+</div>
+{% if can_chat || can_console %}
+<section class="panel grid2">
+  {% if can_chat %}
+  <form class="stack" hx-post="/admin/api/servers/{{ live.c.slug }}/chat" hx-swap="none" data-then="reset refresh:#events" data-done="Sent.">
+    <label>Message to the players <input name="text" maxlength="300" required autocomplete="off">
+      <span class="hint">Lines in game hold 43 characters; longer messages are split.</span></label>
+    <div><button>Send</button></div>
+  </form>
+  {% endif %}
+  {% if can_console %}
+  <form class="stack" hx-post="/admin/api/servers/{{ live.c.slug }}/console" hx-swap="none" data-then="reset refresh:#events" data-done="Typed into the server console.">
+    <label>Console command <input name="line" class="mono" maxlength="49" required autocomplete="off">
+      <span class="hint">Game rules and admin commands such as <code>nextmap</code>, <code>listplayers</code>, <code>maxping 300</code>. Lines are at most 49 characters.</span></label>
+    <div><button>Send</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+{% if can_metrics %}
+{% call m::charts(metrics_url, series, "server", "History") %}{% endcall %}
+{% endif %}
+{% if can_logs %}
+<section class="panel">
+  <h2>Events</h2>
+  <div id="events" hx-get="/admin/f/servers/{{ live.c.slug }}/events" hx-trigger="every 60s, refresh" hx-swap="innerHTML">
+  {% include "f_events.html" %}
+  </div>
+</section>
+{% endif %}
+{% endblock %}

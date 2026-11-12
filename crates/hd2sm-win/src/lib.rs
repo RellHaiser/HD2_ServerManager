@@ -1,0 +1,28 @@
+//! Windows host layer (`docs/02-plan.md` §5): the only crate allowed to use `unsafe`, confined to the
+//! `win` module, where every block carries a `// SAFETY:` comment (enforced by
+//! `clippy::undocumented_unsafe_blocks`).
+//!
+//! - [`exe_profile`] — recognising server builds by SHA-256 and where their player table is (portable).
+//! - [`mock`] — an in-memory host for supervisor tests on any OS.
+//! - `WinHost` / `WinProcess` / `WinConsole` (Windows only) — the real implementation of
+//!   [`hd2sm_core::host::DsHost`]: start with `-cmd -exec`, adopt by pid + creation time + image path,
+//!   find and retitle the console window, type with posted `WM_CHAR`, read the player table with
+//!   `ReadProcessMemory` relative to the exe's load address, sample CPU/memory/handles/threads/I/O,
+//!   check the window answers, terminate.
+//! - `DpapiSealer` (Windows only) — seals stored passwords with DPAPI, machine scope.
+//!
+//! - [`host_metrics`] — host CPU, memory, disk and network samples (`sysinfo`, portable).
+//! - [`probes`] — read-only looks at the host for `doctor`: session, registry values, DirectPlay, hosts.
+//!
+//! Still to come: hard links and instance folders (§8), the changes `hd2sm setup` makes (§14).
+
+pub mod exe_profile;
+pub mod host_metrics;
+pub mod mock;
+pub mod probes;
+#[cfg(windows)]
+mod win;
+
+pub use exe_profile::{ExeProfile, ExeProfiles, PlayerLayout};
+#[cfg(windows)]
+pub use win::{DpapiSealer, WinConsole, WinHost, WinProcess};

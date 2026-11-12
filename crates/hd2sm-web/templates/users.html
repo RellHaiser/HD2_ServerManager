@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<h1>Users</h1>
+
+{% if !sudo_active %}
+<section class="panel">
+  <h2>Confirm it is you</h2>
+  <p>Changing accounts needs your password{% if sudo_needs_code %} and a code{% endif %} again; it then works for 10 minutes.</p>
+  <form class="inline" hx-post="/admin/api/sudo" hx-swap="none" data-then="reload">
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    {% if sudo_needs_code %}<label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>{% endif %}
+    <button class="primary">Confirm</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="panel">
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>User</th><th>State</th><th>Roles</th><th></th></tr></thead>
+    <tbody>
+    {% for u in users %}
+    <tr>
+      <td><strong>{{ u.username }}</strong>{% if u.is_me %} <span class="muted">(you)</span>{% endif %}{% if u.totp %} <span class="state">TOTP</span>{% endif %}</td>
+      <td><span class="state {{ u.state_class }}">{{ u.state }}</span></td>
+      <td>{% for role in u.roles %}{{ role }}<br>{% else %}<span class="muted">none</span>{% endfor %}</td>
+      <td>
+      {% if sudo_active %}
+        <details>
+          <summary>Change</summary>
+          <form class="stack" hx-put="/admin/api/users/{{ u.id }}/roles" hx-swap="none" data-then="reload">
+            {% call m::role_grid(columns, grid, admin_cell, u.values) %}{% endcall %}
+            <div><button class="primary">Save roles</button></div>
+          </form>
+          <div class="actions pager">
+            <button hx-post="/admin/api/users/{{ u.id }}/link" hx-swap="none" data-then="link:#link-{{ u.id }}" data-done="New link made; earlier links stop working.">New password link</button>
+            <button hx-post="/admin/api/users/{{ u.id }}/sign-out" hx-swap="none" data-done="Signed out.">Sign out</button>
+            {% if !u.is_me %}
+              {% if u.disabled %}
+              <button hx-post="/admin/api/users/{{ u.id }}/enable" hx-swap="none" data-then="reload">Enable</button>
+              {% else %}
+              <button class="danger" hx-post="/admin/api/users/{{ u.id }}/disable" hx-swap="none" hx-confirm="Disable {{ u.username }}? They are signed out." data-then="reload">Disable</button>
+              {% endif %}
+              {% if u.totp %}<button class="danger" hx-post="/admin/api/users/{{ u.id }}/reset-totp" hx-swap="none" hx-confirm="Remove {{ u.username }}'s TOTP (lost device)?" data-then="reload">Reset TOTP</button>{% endif %}
+              <button class="danger" hx-delete="/admin/api/users/{{ u.id }}" hx-swap="none" hx-confirm="Delete {{ u.username }}? This cannot be undone." data-then="reload">Delete</button>
+            {% endif %}
+          </div>
+          <div class="link-box" id="link-{{ u.id }}" hidden>
+            <output class="mono"></output>
+            <button class="small" type="button" data-copy="#link-{{ u.id }} output">Copy</button>
+            <span class="hint">Works once, for 24 hours.</span>
+          </div>
+        </details>
+      {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+{% if sudo_active %}
+<section class="panel">
+  <h2>New user</h2>
+  <form class="stack" hx-post="/admin/api/users" hx-swap="none" data-then="link:#new-link reset" data-done="Account created.">
+    <label>Username <input name="username" pattern="[A-Za-z0-9._\-]{1,32}" required autocomplete="off"></label>
+    {% call m::role_grid(columns, grid, admin_cell, no_values) %}{% endcall %}
+    <div><button class="primary">Create</button></div>
+  </form>
+  <div class="link-box notice ok" id="new-link" hidden>
+    Send this one-time link to the new user so they can set their password (it works once, for 24 hours):
+    <output class="mono"></output>
+    <button class="small" type="button" data-copy="#new-link output">Copy</button>
+    <a class="button small" href="/admin/users">Show in the list</a>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

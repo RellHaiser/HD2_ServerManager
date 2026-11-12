@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Your account</h1>
+{% if let Some(notice) = notice %}<div class="notice ok">{{ notice }}</div>{% endif %}
+{% for message in pending %}<div class="notice warn">{{ message }}</div>{% endfor %}
+<div class="grid2">
+  <section class="panel">
+    <h2>Password</h2>
+    <form class="stack" hx-post="/admin/api/me/password" hx-swap="none" data-then="go:/admin/account?done=password">
+      <label>Current password <input name="current" type="password" autocomplete="current-password" required></label>
+      <label>New password <input name="new" type="password" autocomplete="new-password" minlength="{{ min }}" maxlength="128" required>
+        <span class="hint">At least {{ min }} characters.</span></label>
+      <label>Repeat the new password <input type="password" autocomplete="new-password" data-same-as="new" required></label>
+      <div><button class="primary">Change password</button></div>
+    </form>
+  </section>
+  <section class="panel">
+    <h2>Two-step sign-in (TOTP)</h2>
+    {% if totp_enabled %}
+      <p>On: signing in also asks for a code from your authenticator app.</p>
+      <p><a class="button" href="/admin/account/totp">Move to a new device</a></p>
+      {% if totp_required %}
+      <p class="hint">Installation admins must keep it on.</p>
+      {% else %}
+      <form class="inline" hx-post="/admin/api/me/totp/disable" hx-swap="none" hx-confirm="Turn off two-step sign-in?" data-then="go:/admin/account?done=totp-off">
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="danger">Turn off</button>
+      </form>
+      {% endif %}
+    {% else %}
+      <p>Off.</p>
+      <p><a class="button primary" href="/admin/account/totp">Set it up</a></p>
+    {% endif %}
+    <h2>Roles</h2>
+    <ul>
+      {% for role in roles %}<li>{{ role }}</li>{% else %}<li class="muted">None yet: you can sign in, but see no servers.</li>{% endfor %}
+    </ul>
+  </section>
+</div>
+<section class="panel">
+  <h2>Sessions</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Signed in</th><th>Last seen</th><th>Address</th><th>Browser</th></tr></thead>
+    <tbody>
+    {% for s in sessions %}
+    <tr><td>{{ s.created }}{% if s.current %} <span class="state running">this one</span>{% endif %}</td><td>{{ s.last_seen }}</td><td class="mono">{{ s.ip }}</td><td class="detail">{{ s.agent }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <div class="actions pager">
+    <button hx-post="/admin/api/me/sessions/sign-out-others" hx-swap="none" data-then="reload">Sign out everywhere else</button>
+  </div>
+</section>
+{% endblock %}

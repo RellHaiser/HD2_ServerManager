@@ -1,0 +1,40 @@
+{% import "macros.html" as m %}
+<section class="panel">
+  <div><span class="state {{ live.c.state }}">{{ live.c.state_text }}</span>{% if !live.c.desired_running %} <span class="muted">set to stay stopped</span>{% endif %}</div>
+  <div class="grid2">
+    <dl class="facts">
+      <dt>Port</dt><dd>{{ live.c.port }} (query {{ live.c.port + 3 }})</dd>
+      {% if !live.c.map.is_empty() %}<dt>Map</dt><dd>{{ live.c.map }}{% if !live.c.style.is_empty() %} · {{ live.c.style }}{% endif %}</dd>{% endif %}
+      {% if !live.c.players.is_empty() %}<dt>Players</dt><dd>{{ live.c.players }}</dd>{% endif %}
+      {% if !live.c.uptime.is_empty() %}<dt>Up for</dt><dd>{{ live.c.uptime }}</dd>{% endif %}
+      {% if !live.c.cpu.is_empty() %}<dt>CPU · RAM</dt><dd>{{ live.c.cpu }} · {{ live.c.memory }}</dd>{% endif %}
+    </dl>
+    <dl class="facts">
+      {% for fact in live.facts %}<dt>{{ fact.0 }}</dt><dd>{{ fact.1 }}</dd>{% endfor %}
+    </dl>
+  </div>
+  {% if !live.c.notes.is_empty() %}<ul class="notes">{% for note in live.c.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+  {% if live.c.can_control %}{% call m::controls(live.c) %}{% endcall %}{% endif %}
+</section>
+<section class="panel">
+  <h2>Players</h2>
+  {% if !live.note.is_empty() %}<p class="hint">{{ live.note }}</p>{% endif %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th class="num">Slot</th><th>Name</th><th class="num">Team</th><th class="num">Score</th><th class="num">Deaths</th><th class="num">Ping</th>{% if live.show_ips %}<th>IP</th>{% endif %}<th></th></tr></thead>
+    <tbody>
+    {% for p in live.rows %}
+    <tr>
+      <td class="num">{{ p.slot }}</td>
+      <td>{{ p.name }}{% if p.loading %} <span class="muted">(loading)</span>{% endif %}</td>
+      <td class="num">{{ p.team }}</td><td class="num">{{ p.score }}</td><td class="num">{{ p.deaths }}</td><td class="num">{{ p.ping }}</td>
+      {% if live.show_ips %}<td class="mono">{{ p.ip }}</td>{% endif %}
+      <td>{% if let Some(slot) = p.kick %}<button class="small danger" hx-post="/admin/api/servers/{{ live.c.slug }}/players/{{ slot }}/kick" hx-swap="none" hx-confirm="Kick {{ p.name }}?" data-then="refresh:#live" data-done="Kicking {{ p.name }}.">Kick</button>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="8" class="empty">{% if live.c.up %}Nobody is playing.{% else %}The server is not running.{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>

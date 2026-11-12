@@ -1,0 +1,25 @@
+[package]
+name = "hd2sm-supervisor"
+description = "hd2sm server actors: state machine, watchdog, scheduler, announcer, enforcement, instances"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hd2sm-core.workspace = true
+hd2sm-query.workspace = true
+jiff = { workspace = true, features = ["serde"] }
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+hd2sm-win.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "test-util"] }
+
+[lints]
+workspace = true

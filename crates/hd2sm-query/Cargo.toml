@@ -1,0 +1,20 @@
+[package]
+name = "hd2sm-query"
+description = "GameSpy v2 style status query client and parser for the HD2 dedicated server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hd2sm-core.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time", "sync", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "time", "sync", "macros", "rt"] }
+
+[lints]
+workspace = true

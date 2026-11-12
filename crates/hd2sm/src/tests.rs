@@ -1,0 +1,452 @@
+//! The daemon and the API against the mock host, on tokio's paused clock.
+
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use hd2sm_core::bans::{BanDraft, BanLength, BanScope, BanSource, Combine, IpRange};
+use hd2sm_core::console::{MapName, SessionName};
+use hd2sm_core::host::{PlayerTable, SlotPlayer};
+use hd2sm_core::model::{Actor, DesiredState, GamePort, Profile, ServerId, Style};
+use hd2sm_core::secrets::PlainSealer;
+use hd2sm_query::{QueryError, QueryResult, ServerStatus};
+use hd2sm_store::{EventQuery, NewServer, Store};
+use hd2sm_supervisor::{ServerState, StatusProbe, TokioClock};
+use hd2sm_win::mock::MockHost;
+use jiff::tz::TimeZone;
+use tower::ServiceExt;
+
+use crate::api::{self, REQUEST_HEADER};
+use crate::daemon::Daemon;
+use hd2sm_web::Backend;
+
+/// Hosting whenever a mock process runs.
+struct Probe(MockHost);
+
+impl StatusProbe for Probe {
+    async fn query(&mut self, _port: GamePort) -> Result<QueryResult, QueryError> {
+        if self.0.running().is_empty() {
+            return Err(QueryError::Unreachable);
+        }
+        Ok(QueryResult {
+            status: ServerStatus {
+                hostname: "Test".into(),
+                version: "1.1".into(),
+                map: "Alps3".into(),
+                game_type: "objectives".into(),
+                ..ServerStatus::default()
+            },
+            rtt: Duration::from_millis(1),
+        })
+    }
+}
+
+struct Rig {
+    host: MockHost,
+    store: Store,
+    clock: Arc<TokioClock>,
+    _dir: tempfile::TempDir,
+    server: ServerId,
+}
+
+impl Rig {
+    async fn new() -> Self {
+        let host = MockHost::new();
+        let store = Store::open_in_memory(Arc::new(PlainSealer)).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut alpha = NewServer::new(
+            "alpha",
+            "Alpha",
+            GamePort::new(11001).unwrap(),
+            dir.path().to_path_buf(),
+        );
+        alpha.desired = DesiredState::Running;
+        let server = store.create_server(alpha).await.unwrap().id;
+        let profile = store.create_profile(server, profile()).await.unwrap();
+        store.set_active_profile(server, profile.id).await.unwrap();
+        Self {
+            host,
+            store,
+            clock: Arc::new(TokioClock::starting_at(
+                "2026-11-11T12:00:00Z".parse().unwrap(),
+            )),
+            _dir: dir,
+            server,
+        }
+    }
+
+    async fn daemon(&self) -> Arc<Daemon<MockHost, Probe>> {
+        let host = self.host.clone();
+        Daemon::start(
+            self.store.clone(),
+            Arc::new(self.host.clone()),
+            self.clock.clone(),
+            TimeZone::UTC,
+            move || Probe(host.clone()),
+        )
+        .await
+        .unwrap()
+    }
+
+    fn typed(&self) -> Vec<String> {
+        let pid = *self.host.pids().last().unwrap();
+        self.host.server(pid).unwrap().typed
+    }
+
+    async fn event_kinds(&self) -> Vec<String> {
+        self.store
+            .events(EventQuery {
+                server: Some(self.server),
+                ..EventQuery::default()
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect()
+    }
+}
+
+fn profile() -> Profile {
+    Profile::new(
+        "Main",
+        SessionName::new("Test").unwrap(),
+        Style::Objectives,
+        vec![MapName::new("Alps3").unwrap()],
+    )
+}
+
+async fn wait(seconds: u64) {
+    tokio::time::sleep(Duration::from_millis(seconds * 1000 + 500)).await;
+}
+
+async fn state(daemon: &Daemon<MockHost, Probe>, id: ServerId) -> Option<ServerState> {
+    daemon.snapshot(id).await.map(|s| s.state)
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_store_drives_the_servers() {
+    let rig = Rig::new().await;
+    let daemon = rig.daemon().await;
+    wait(1).await;
+    assert_eq!(state(&daemon, rig.server).await, Some(ServerState::Running));
+    let record = rig
+        .store
+        .process(rig.server)
+        .await
+        .unwrap()
+        .expect("recorded");
+    assert_eq!(Some(record.pid), rig.host.pids().last().copied());
+    let kinds = rig.event_kinds().await;
+    assert!(kinds.contains(&"process_started".to_owned()), "{kinds:?}");
+    assert!(kinds.contains(&"state_changed".to_owned()));
+
+    let mut edited = profile();
+    edited.max_clients = 12;
+    let active = rig
+        .store
+        .server(rig.server)
+        .await
+        .unwrap()
+        .active_profile
+        .unwrap();
+    rig.store.update_profile(active, edited).await.unwrap();
+    daemon.reconcile().await.unwrap();
+    wait(1).await;
+    assert_eq!(rig.typed(), ["maxclients 12"]);
+
+    // As the CLI does: change the store only; the worker reconciles within five seconds.
+    rig.store
+        .set_desired(rig.server, DesiredState::Stopped)
+        .await
+        .unwrap();
+    wait(5).await;
+    assert_eq!(state(&daemon, rig.server).await, Some(ServerState::Stopped));
+    assert_eq!(rig.typed().last().unwrap(), "quit");
+    assert_eq!(
+        rig.store.process(rig.server).await.unwrap(),
+        None,
+        "cleared on exit"
+    );
+
+    rig.store.delete_server(rig.server).await.unwrap();
+    daemon.reconcile().await.unwrap();
+    assert!(daemon.snapshots().await.is_empty());
+    daemon.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_daemon_takes_over_running_servers() {
+    let rig = Rig::new().await;
+    let first = rig.daemon().await;
+    wait(1).await;
+    let pid = *rig.host.pids().last().unwrap();
+    first.shutdown().await;
+    assert_eq!(
+        rig.host.running(),
+        [pid],
+        "shutting down leaves the server running"
+    );
+
+    let second = rig.daemon().await;
+    wait(1).await;
+    assert_eq!(rig.host.pids(), [pid], "no second process");
+    let snapshot = second.snapshot(rig.server).await.unwrap();
+    assert_eq!(
+        (snapshot.state, snapshot.pid),
+        (ServerState::Running, Some(pid))
+    );
+    second.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stored_bans_kick_and_count_hits() {
+    let rig = Rig::new().await;
+    let daemon = rig.daemon().await;
+    wait(1).await;
+    let pid = *rig.host.pids().last().unwrap();
+    rig.host.update(pid, |s| {
+        s.players = PlayerTable::Slots(vec![SlotPlayer {
+            slot: 3,
+            name: "Griefer".into(),
+            ip: Some(Ipv4Addr::new(198, 51, 100, 9)),
+            in_game: true,
+        }])
+    });
+    let ban = rig
+        .store
+        .create_ban(
+            BanDraft {
+                scope: BanScope::Global,
+                name: None,
+                ip: Some("198.51.100.0/24".parse::<IpRange>().unwrap()),
+                combine: Combine::Any,
+                reason: "Griefing".into(),
+                length: BanLength::Permanent,
+                source: BanSource::Manual,
+            },
+            Actor::System,
+            daemon.now(),
+        )
+        .await
+        .unwrap();
+    // Stored from elsewhere (the CLI): picked up by the 30-second refresh.
+    wait(25).await;
+    assert!(!rig.typed().iter().any(|l| l.starts_with("kickplayer")));
+    wait(8).await;
+    assert!(
+        rig.typed().contains(&"kickplayer 3".to_owned()),
+        "{:?}",
+        rig.typed()
+    );
+    assert_eq!(rig.store.ban(ban.id).await.unwrap().hits, 1);
+    // The mock player stays, so the kick is retried; retries are not new hits.
+    wait(40).await;
+    let kicks = rig.typed().iter().filter(|l| *l == "kickplayer 3").count();
+    assert_eq!(kicks, 3, "{:?}", rig.typed());
+    assert_eq!(rig.store.ban(ban.id).await.unwrap().hits, 1);
+    daemon.shutdown().await;
+}
+
+async fn call(
+    router: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+    marked: bool,
+    host: &str,
+) -> (StatusCode, serde_json::Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, host)
+        .header(header::CONTENT_TYPE, "application/json");
+    if marked {
+        request = request.header(REQUEST_HEADER, "1");
+    }
+    let body = body.map_or_else(Body::empty, |b| Body::from(b.to_string()));
+    let response = router
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+const HOST: &str = "127.0.0.1:8730";
+
+#[tokio::test(start_paused = true)]
+async fn the_api_controls_servers_and_bans() {
+    let rig = Rig::new().await;
+    let daemon = rig.daemon().await;
+    let router = api::router(daemon.clone(), 8730);
+    wait(1).await;
+
+    // Guards: the Host header and the request header on POSTs.
+    let (status, _) = call(
+        &router,
+        "GET",
+        "/api/servers",
+        None,
+        false,
+        "evil.example:8730",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/servers/alpha/stop",
+        None,
+        false,
+        HOST,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, servers) = call(&router, "GET", "/api/servers", None, false, HOST).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(servers[0]["name"], "Alpha");
+    assert_eq!(servers[0]["state"]["state"], "running");
+    let (status, _) = call(
+        &router,
+        "GET",
+        "/api/servers/nope",
+        None,
+        false,
+        "localhost:8730",
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Console lines are vetted.
+    let quit = serde_json::json!({ "line": "quit" });
+    let (status, error) = call(
+        &router,
+        "POST",
+        "/api/servers/alpha/console",
+        Some(quit),
+        true,
+        HOST,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().unwrap().contains("not allowed"));
+    let raw_kick = serde_json::json!({ "line": "kickplayer 7" });
+    let (status, error) = call(
+        &router,
+        "POST",
+        "/api/servers/alpha/console",
+        Some(raw_kick),
+        true,
+        HOST,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "slot kicks go through /kick"
+    );
+    assert!(error["error"].as_str().unwrap().contains("kick action"));
+    let ping = serde_json::json!({ "line": "maxping 300" });
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/servers/alpha/console",
+        Some(ping),
+        true,
+        HOST,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let chat = serde_json::json!({ "text": "Hello" });
+    let (status, _) = call(
+        &router,
+        "POST",
+        "/api/servers/alpha/chat",
+        Some(chat),
+        true,
+        HOST,
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    wait(1).await;
+    assert_eq!(rig.typed(), ["maxping 300", "asay Hello"]);
+
+    // Bans: create, list, revoke.
+    let request = serde_json::json!({
+        "ip": "198.51.100.0/24", "reason": "Griefing", "minutes": 60, "server": "alpha"
+    });
+    let (status, ban) = call(&router, "POST", "/api/bans", Some(request), true, HOST).await;
+    assert_eq!(status, StatusCode::CREATED, "{ban}");
+    let id = ban["id"].as_i64().unwrap();
+    let (_, active) = call(&router, "GET", "/api/bans", None, false, HOST).await;
+    assert_eq!(active[0]["id"], id);
+    assert_eq!(active[0]["status"], "active");
+    assert_eq!(active[0]["ip"], "198.51.100.0/24");
+    let bad = serde_json::json!({ "reason": "nothing to match" });
+    let (status, _) = call(&router, "POST", "/api/bans", Some(bad), true, HOST).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let revoke = serde_json::json!({ "reason": "appeal" });
+    let uri = format!("/api/bans/{id}/revoke");
+    let (status, _) = call(&router, "POST", &uri, Some(revoke), true, HOST).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, active) = call(&router, "GET", "/api/bans", None, false, HOST).await;
+    assert_eq!(active, serde_json::json!([]));
+    let (_, revoked) = call(
+        &router,
+        "GET",
+        "/api/bans?status=revoked",
+        None,
+        false,
+        HOST,
+    )
+    .await;
+    assert_eq!(revoked[0]["id"], id);
+
+    // Stop through the API is stored, then applied.
+    let (status, body) = call(&router, "POST", "/api/servers/alpha/stop", None, true, HOST).await;
+    assert_eq!(
+        (status, &body["desired"]),
+        (StatusCode::ACCEPTED, &serde_json::json!("stopped"))
+    );
+    wait(1).await;
+    assert_eq!(state(&daemon, rig.server).await, Some(ServerState::Stopped));
+    assert_eq!(
+        rig.store.server(rig.server).await.unwrap().settings.desired,
+        DesiredState::Stopped
+    );
+    // Lines typed into the game are refused, not accepted and dropped, while it is down.
+    let (status, error) = call(
+        &router,
+        "POST",
+        "/api/servers/alpha/next-map",
+        None,
+        true,
+        HOST,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"], "alpha is not running (stopped)");
+
+    let (status, events) = call(
+        &router,
+        "GET",
+        "/api/events?server=alpha&limit=5",
+        None,
+        false,
+        HOST,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(events.as_array().unwrap().len(), 5);
+    daemon.shutdown().await;
+}

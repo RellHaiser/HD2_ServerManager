@@ -1,0 +1,200 @@
+//! Which profile changes can be typed into a running server and which need a restart
+//! (`docs/02-plan.md` §6.2, ServerManager's behaviour in `docs/01-reference-analysis.md` §1.6).
+//!
+//! Differences from ServerManager:
+//!
+//! - `domain` needs a restart until spike S6 shows the change reaches an already hosted session.
+//! - Removing a password needs a restart: typing an empty `password ""` would still mark the session as
+//!   password protected, and an empty admin password is never sent.
+//! - Map rotation changes need a restart for now; `mapname`/`removemap` may make them hot after S6.
+
+use crate::console::{ConsoleCmd, Password};
+use crate::model::{Profile, ProfileField};
+
+/// The effect of replacing one profile with another on a running server.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProfileDiff {
+    /// Commands that apply the change immediately, with the field each one comes from.
+    pub hot: Vec<(ProfileField, ConsoleCmd)>,
+    /// Changes the server only picks up when it restarts.
+    pub restart_required: Vec<ProfileField>,
+    /// Changes that only matter to hd2sm (the profile's name).
+    pub manager_only: Vec<ProfileField>,
+}
+
+impl ProfileDiff {
+    pub fn is_empty(&self) -> bool {
+        self.hot.is_empty() && self.restart_required.is_empty() && self.manager_only.is_empty()
+    }
+
+    pub fn needs_restart(&self) -> bool {
+        !self.restart_required.is_empty()
+    }
+}
+
+/// Compares two versions of the profile a server is running. If a restart is required and the admin
+/// restarts, the `hot` commands are not needed: the new start script carries everything.
+pub fn diff_profiles(old: &Profile, new: &Profile) -> ProfileDiff {
+    let mut diff = ProfileDiff::default();
+
+    if old.name != new.name {
+        diff.manager_only.push(ProfileField::Name);
+    }
+
+    let restart_fields = [
+        (
+            ProfileField::SessionName,
+            old.session_name != new.session_name,
+        ),
+        (ProfileField::Domain, old.domain != new.domain),
+        (ProfileField::Style, old.style != new.style),
+        (ProfileField::VoiceChat, old.voice_chat != new.voice_chat),
+        (ProfileField::Rotation, old.rotation != new.rotation),
+    ];
+    diff.restart_required.extend(
+        restart_fields
+            .into_iter()
+            .filter(|(_, changed)| *changed)
+            .map(|(field, _)| field),
+    );
+
+    for ((field, setting, old_value), (_, _, new_value)) in old
+        .numeric_settings()
+        .into_iter()
+        .zip(new.numeric_settings())
+    {
+        if old_value != new_value {
+            diff.hot.push((field, ConsoleCmd::Set(setting, new_value)));
+        }
+    }
+
+    secret_change(
+        &mut diff,
+        ProfileField::Password,
+        &old.password,
+        &new.password,
+        ConsoleCmd::Password,
+    );
+    secret_change(
+        &mut diff,
+        ProfileField::AdminPass,
+        &old.admin_pass,
+        &new.admin_pass,
+        ConsoleCmd::AdminPass,
+    );
+
+    diff
+}
+
+fn secret_change(
+    diff: &mut ProfileDiff,
+    field: ProfileField,
+    old: &Option<Password>,
+    new: &Option<Password>,
+    command: fn(Password) -> ConsoleCmd,
+) {
+    match (old, new) {
+        (old, Some(new)) if old.as_ref() != Some(new) => {
+            diff.hot.push((field, command(new.clone())))
+        }
+        (Some(_), None) => diff.restart_required.push(field),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::console::{MapName, SessionName};
+    use crate::model::{Difficulty, Domain, Style};
+    use crate::rules::NumericSetting;
+
+    fn profile() -> Profile {
+        Profile::new(
+            "Main",
+            SessionName::new("Test").unwrap(),
+            Style::Objectives,
+            vec![MapName::new("Alps3").unwrap()],
+        )
+    }
+
+    fn lines(diff: &ProfileDiff) -> Vec<String> {
+        diff.hot
+            .iter()
+            .map(|(_, c)| c.to_line().as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn identical_profiles_have_no_diff() {
+        assert!(diff_profiles(&profile(), &profile()).is_empty());
+    }
+
+    #[test]
+    fn rules_are_hot() {
+        let old = profile();
+        let mut new = profile();
+        new.max_clients = 16;
+        new.friendly_fire = false;
+        new.coop_difficulty = Difficulty::Easy;
+        new.max_inactivity = 300;
+        let diff = diff_profiles(&old, &new);
+        assert!(!diff.needs_restart());
+        assert_eq!(
+            lines(&diff),
+            [
+                "maxclients 16",
+                "friendlyfire 0",
+                "coopdifficulty 1",
+                "maxinactivity 300"
+            ]
+        );
+        assert_eq!(
+            diff.hot[0],
+            (
+                ProfileField::MaxClients,
+                ConsoleCmd::Set(NumericSetting::MaxClients, 16)
+            )
+        );
+    }
+
+    #[test]
+    fn hosting_settings_need_a_restart() {
+        let old = profile();
+        let mut new = profile();
+        new.name = "Renamed".into();
+        new.session_name = SessionName::new("Other").unwrap();
+        new.domain = Domain::Local;
+        new.style = Style::Deathmatch;
+        new.rotation.push(MapName::new("Africa1").unwrap());
+        let diff = diff_profiles(&old, &new);
+        assert_eq!(diff.manager_only, [ProfileField::Name]);
+        assert_eq!(
+            diff.restart_required,
+            [
+                ProfileField::SessionName,
+                ProfileField::Domain,
+                ProfileField::Style,
+                ProfileField::Rotation
+            ]
+        );
+        assert!(diff.hot.is_empty());
+    }
+
+    #[test]
+    fn passwords_set_or_changed_are_hot_but_removal_needs_a_restart() {
+        let mut old = profile();
+        let mut new = profile();
+        new.password = Some(Password::new("join").unwrap());
+        new.admin_pass = Some(Password::new("boss").unwrap());
+        let diff = diff_profiles(&old, &new);
+        assert_eq!(lines(&diff), ["password \"join\"", "adminpass \"boss\""]);
+
+        old.password = new.password.clone();
+        old.admin_pass = Some(Password::new("old boss").unwrap());
+        new.password = None;
+        let diff = diff_profiles(&old, &new);
+        assert_eq!(lines(&diff), ["adminpass \"boss\""]);
+        assert_eq!(diff.restart_required, [ProfileField::Password]);
+    }
+}

@@ -1,0 +1,214 @@
+//! SQLite storage for hd2sm (`docs/02-plan.md` §4.2).
+//!
+//! One database file, opened in WAL mode with foreign keys on. The connection sits behind a mutex and every
+//! call runs on tokio's blocking pool, so callers just `await`. Schema changes are numbered migrations
+//! ([`schema`]) applied at open.
+//!
+//! - [`servers`] — servers, their profiles (passwords sealed with a [`Sealer`]), the active profile, the
+//!   resulting [`ServerSpec`](hd2sm_core::config::ServerSpec), and the running process record used to take a
+//!   server over after hd2sm restarts.
+//! - [`events`] — the per-server event log.
+//! - [`bans`] — the ban list with status queries, search and hit counts.
+//! - [`settings`] — key/value settings and online backups.
+//! - [`users`] — accounts with role assignments, login sessions and one-time tokens (Phase 2).
+//! - [`audit`] — the append-only audit log (Phase 2).
+//! - [`metrics`] — minute and quarter-hour metric rollups (Phase 2).
+//!
+//! Still to come: mods and instances (Phase 4).
+
+#![forbid(unsafe_code)]
+
+pub mod audit;
+pub mod bans;
+pub mod events;
+pub mod metrics;
+mod schema;
+pub mod servers;
+pub mod settings;
+pub mod users;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use hd2sm_core::bans::BanError;
+use hd2sm_core::secrets::{SealError, Sealer};
+use jiff::Timestamp;
+use rusqlite::{Connection, ErrorCode};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use thiserror::Error;
+
+pub use audit::{AuditQuery, AuditRecord, NewAudit};
+pub use bans::{BanQuery, BanRecord};
+pub use events::{EventQuery, EventRecord, NewEvent};
+pub use metrics::MetricRow;
+pub use servers::{NewServer, ProfileRecord, ServerRecord};
+pub use users::{NewSession, SessionRecord, SessionStage, TokenPurpose, TokenRecord, UserRecord};
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("database error: {0}")]
+    Sqlite(rusqlite::Error),
+    /// A unique value is taken (slug, port, profile name) or a port range overlaps.
+    #[error("{0}")]
+    Conflict(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0} not found")]
+    NotFound(String),
+    #[error("stored data is unreadable: {0}")]
+    Corrupt(String),
+    #[error("cannot open stored secrets: {0}")]
+    Seal(#[from] SealError),
+    #[error(transparent)]
+    Ban(#[from] BanError),
+    #[error("database schema version {found} is newer than this hd2sm understands ({known})")]
+    TooNew { found: usize, known: usize },
+    #[error("the database task stopped unexpectedly")]
+    Join,
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        if let rusqlite::Error::SqliteFailure(failure, message) = &error
+            && failure.code == ErrorCode::ConstraintViolation
+        {
+            let message = message.clone().unwrap_or_default();
+            return if message.contains("FOREIGN KEY") {
+                Self::Invalid("it refers to something that does not exist".into())
+            } else {
+                Self::Conflict(format!("already taken ({message})"))
+            };
+        }
+        Self::Sqlite(error)
+    }
+}
+
+/// The database. Cheap to clone; clones share the connection.
+#[derive(Clone)]
+pub struct Store {
+    connection: Arc<Mutex<Connection>>,
+    sealer: Arc<dyn Sealer>,
+}
+
+impl std::fmt::Debug for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Store")
+            .field("sealer", &self.sealer.scheme())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// Opens (creating if needed) the database file and brings its schema up to date.
+    pub async fn open(path: impl AsRef<Path>, sealer: Arc<dyn Sealer>) -> Result<Self, StoreError> {
+        let path = path.as_ref().to_owned();
+        let connection = tokio::task::spawn_blocking(move || {
+            let mut connection = Connection::open(&path)?;
+            configure(&connection, true)?;
+            schema::migrate(&mut connection)?;
+            Ok::<_, StoreError>(connection)
+        })
+        .await
+        .map_err(|_| StoreError::Join)??;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+            sealer,
+        })
+    }
+
+    /// A private in-memory database (tests, dry runs).
+    pub async fn open_in_memory(sealer: Arc<dyn Sealer>) -> Result<Self, StoreError> {
+        let mut connection = Connection::open_in_memory()?;
+        configure(&connection, false)?;
+        schema::migrate(&mut connection)?;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+            sealer,
+        })
+    }
+
+    /// Runs `f` with the connection on the blocking pool.
+    pub(crate) async fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Connection, &dyn Sealer) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let connection = self.connection.clone();
+        let sealer = self.sealer.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut connection = connection.lock().unwrap_or_else(PoisonError::into_inner);
+            f(&mut connection, sealer.as_ref())
+        })
+        .await
+        .map_err(|_| StoreError::Join)?
+    }
+
+    pub async fn schema_version(&self) -> Result<usize, StoreError> {
+        self.run(|c, _| {
+            let version: i64 = c.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            Ok(usize::try_from(version).unwrap_or(0))
+        })
+        .await
+    }
+
+    /// Writes a consistent copy of the database to `path` (which must not exist) while it stays in use.
+    pub async fn backup_to(&self, path: PathBuf) -> Result<(), StoreError> {
+        self.run(move |c, _| {
+            if path.exists() {
+                return Err(StoreError::Conflict(format!(
+                    "{} already exists",
+                    path.display()
+                )));
+            }
+            c.execute("VACUUM INTO ?1", [path.to_string_lossy().as_ref()])?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+fn configure(connection: &Connection, file: bool) -> Result<(), StoreError> {
+    connection.pragma_update(None, "foreign_keys", true)?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    if file {
+        let mode: String =
+            connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(StoreError::Invalid(format!(
+                "the database could not switch to WAL mode (got {mode})"
+            )));
+        }
+        connection.pragma_update(None, "synchronous", "NORMAL")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn millis(at: Timestamp) -> i64 {
+    at.as_millisecond()
+}
+
+pub(crate) fn timestamp(millis: i64) -> Result<Timestamp, StoreError> {
+    Timestamp::from_millisecond(millis).map_err(|e| StoreError::Corrupt(e.to_string()))
+}
+
+pub(crate) fn to_json<T: Serialize>(value: &T) -> Result<String, StoreError> {
+    serde_json::to_string(value).map_err(|e| StoreError::Corrupt(e.to_string()))
+}
+
+pub(crate) fn from_json<T: DeserializeOwned>(text: &str) -> Result<T, StoreError> {
+    serde_json::from_str(text).map_err(|e| StoreError::Corrupt(e.to_string()))
+}
+
+/// A unit enum as its serde name (`"sabre_squadron"`), for text columns.
+pub(crate) fn enum_text<T: Serialize>(value: &T) -> Result<String, StoreError> {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(text)) => Ok(text),
+        _ => Err(StoreError::Corrupt("expected a unit enum".into())),
+    }
+}
+
+pub(crate) fn enum_from<T: DeserializeOwned>(text: String) -> Result<T, StoreError> {
+    serde_json::from_value(serde_json::Value::String(text))
+        .map_err(|e| StoreError::Corrupt(e.to_string()))
+}

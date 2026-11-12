@@ -1,0 +1,862 @@
+//! The server actor against the mock host, on tokio's paused clock: hours of watchdog and schedule
+//! behaviour run in milliseconds and deterministically. Test times are k + 0.5 s, between actor ticks.
+
+use std::net::Ipv4Addr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hd2sm_core::bans::{
+    Ban, BanDraft, BanLength, BanScope, BanSource, Combine, IpRange, NameMatcher, NameMode,
+};
+use hd2sm_core::console::{MapName, SessionName};
+use hd2sm_core::host::{DsHost, DsProcess, ExitInfo, LaunchRequest, PlayerTable, SlotPlayer};
+use hd2sm_core::model::{
+    Actor, BanId, DesiredState, ExeKind, GamePort, Profile, ProfileField, ServerId, Style,
+};
+use hd2sm_core::schedule::{RestartSchedule, ScheduleRule};
+use hd2sm_core::script::START_SCRIPT_FILE;
+use hd2sm_query::{QueryError, QueryPlayer, QueryResult, ServerStatus};
+use hd2sm_supervisor::{
+    AnnounceMode, Announcements, Clock, Command, CpuRunaway, EventKind, RestartReason,
+    ServerHandle, ServerSpec, ServerState, StatusProbe, Supervisor, TokioClock, WatchPolicy,
+};
+use hd2sm_win::mock::MockHost;
+use jiff::SignedDuration;
+use jiff::tz::TimeZone;
+use tokio::sync::broadcast;
+use tokio::time::sleep;
+
+const SERVER: ServerId = ServerId(1);
+
+/// What the stand-in status query reports.
+#[derive(Clone, Default)]
+struct World(Arc<Mutex<WorldState>>);
+
+#[derive(Default)]
+struct WorldState {
+    silent: bool,
+    map: String,
+    players: Vec<String>,
+    /// The `hostport` the reply names (none: not sent).
+    host_port: Option<u16>,
+}
+
+impl World {
+    fn set(&self, change: impl FnOnce(&mut WorldState)) {
+        change(&mut self.0.lock().unwrap());
+    }
+}
+
+/// Answers like the server's query port: unreachable without a running process, silent when told.
+struct TestProbe {
+    host: MockHost,
+    world: World,
+}
+
+impl StatusProbe for TestProbe {
+    async fn query(&mut self, _port: GamePort) -> Result<QueryResult, QueryError> {
+        let (silent, map, players, host_port) = {
+            let world = self.world.0.lock().unwrap();
+            (
+                world.silent,
+                world.map.clone(),
+                world.players.clone(),
+                world.host_port,
+            )
+        };
+        if self.host.running().is_empty() {
+            return Err(QueryError::Unreachable);
+        }
+        if silent {
+            return Err(QueryError::Timeout(Duration::from_millis(1500)));
+        }
+        Ok(QueryResult {
+            status: ServerStatus {
+                hostname: "hd2sm test".into(),
+                version: "1.1".into(),
+                map,
+                game_type: "objectives".into(),
+                num_players: players.len() as u16,
+                max_players: 32,
+                players: players
+                    .into_iter()
+                    .map(|name| QueryPlayer {
+                        name,
+                        score: 0,
+                        deaths: 0,
+                        ping: 20,
+                        team: 0,
+                    })
+                    .collect(),
+                other: host_port
+                    .map(|port| vec![("hostport".to_owned(), port.to_string())])
+                    .unwrap_or_default(),
+                ..ServerStatus::default()
+            },
+            rtt: Duration::from_millis(1),
+        })
+    }
+}
+
+struct Rig {
+    host: MockHost,
+    world: World,
+    clock: Arc<TokioClock>,
+    supervisor: Supervisor<MockHost>,
+    events: broadcast::Receiver<hd2sm_supervisor::Event>,
+    dir: tempfile::TempDir,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let host = MockHost::new();
+        let world = World::default();
+        world.set(|w| w.map = "Alps3".into());
+        let clock = Arc::new(TokioClock::starting_at(
+            "2026-11-11T12:00:00Z".parse().unwrap(),
+        ));
+        let supervisor = Supervisor::new(Arc::new(host.clone()), clock.clone(), TimeZone::UTC);
+        let events = supervisor.events();
+        Self {
+            host,
+            world,
+            clock,
+            supervisor,
+            events,
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn spec(&self) -> ServerSpec {
+        ServerSpec {
+            id: SERVER,
+            name: "Test".into(),
+            port: GamePort::new(11001).unwrap(),
+            exe: ExeKind::SabreSquadron,
+            game_dir: self.dir.path().to_path_buf(),
+            profile: profile(),
+            desired: DesiredState::Running,
+            policy: WatchPolicy::default(),
+            announcements: Announcements::default(),
+            schedules: Vec::new(),
+            appeal_hint: None,
+        }
+    }
+
+    fn probe(&self) -> TestProbe {
+        TestProbe {
+            host: self.host.clone(),
+            world: self.world.clone(),
+        }
+    }
+
+    async fn add(&mut self, spec: ServerSpec) {
+        let probe = self.probe();
+        self.supervisor.add(spec, probe, None).unwrap();
+        settle().await;
+    }
+
+    fn handle(&self) -> &ServerHandle {
+        self.supervisor.server(SERVER).unwrap()
+    }
+
+    fn state(&self) -> ServerState {
+        self.handle().snapshot().state
+    }
+
+    fn send(&self, command: Command) {
+        assert!(self.handle().send(command));
+    }
+
+    fn launches(&self) -> usize {
+        self.host.pids().len()
+    }
+
+    fn last_pid(&self) -> u32 {
+        *self.host.pids().last().expect("a launch")
+    }
+
+    fn typed(&self, pid: u32) -> Vec<String> {
+        self.host.server(pid).unwrap().typed
+    }
+
+    fn crash(&self, code: u32) {
+        self.host.update(self.last_pid(), |s| {
+            s.exit = Some(ExitInfo { code: Some(code) })
+        });
+    }
+
+    fn events(&mut self) -> Vec<EventKind> {
+        let mut kinds = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            kinds.push(event.kind);
+        }
+        kinds
+    }
+
+    fn script(&self) -> std::path::PathBuf {
+        self.dir.path().join(START_SCRIPT_FILE)
+    }
+
+    fn ban(&self, draft: BanDraft, id: i64) -> Ban {
+        draft
+            .into_ban(BanId(id), Actor::System, self.clock.now())
+            .unwrap()
+    }
+}
+
+fn profile() -> Profile {
+    Profile::new(
+        "Main",
+        SessionName::new("hd2sm test").unwrap(),
+        Style::Objectives,
+        vec![MapName::new("Alps3").unwrap()],
+    )
+}
+
+/// Moves half a tick, so tests observe between actor ticks.
+async fn settle() {
+    sleep(Duration::from_millis(500)).await;
+}
+
+async fn run_for(seconds: u64) {
+    sleep(Duration::from_secs(seconds)).await;
+}
+
+fn transitions(events: &[EventKind]) -> Vec<(ServerState, ServerState)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EventKind::StateChanged { from, to } => Some((*from, *to)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn slot(slot: u8, name: &str, ip: [u8; 4]) -> SlotPlayer {
+    SlotPlayer {
+        slot,
+        name: name.into(),
+        ip: Some(Ipv4Addr::from(ip)),
+        in_game: true,
+    }
+}
+
+fn draft() -> BanDraft {
+    BanDraft {
+        scope: BanScope::Global,
+        name: None,
+        ip: None,
+        combine: Combine::Any,
+        reason: "Griefing".into(),
+        length: BanLength::Permanent,
+        source: BanSource::Manual,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn starts_confirms_and_stops_gracefully() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.silent = true);
+    rig.add(rig.spec()).await;
+
+    assert_eq!(rig.state(), ServerState::Starting { attempt: 1 });
+    let script = std::fs::read_to_string(rig.script()).unwrap();
+    assert!(
+        script.starts_with("sessionname \"hd2sm test\"\r\n"),
+        "{script}"
+    );
+    let request = rig.host.server(rig.last_pid()).unwrap().request;
+    assert_eq!(request.args, ["-cmd", "-exec", "hd2sm_start.txt"]);
+
+    rig.world.set(|w| w.silent = false);
+    run_for(2).await;
+    let snapshot = rig.handle().snapshot();
+    assert_eq!(snapshot.state, ServerState::Running);
+    assert_eq!(snapshot.status.unwrap().map, "Alps3");
+    assert!(
+        !rig.script().exists(),
+        "the start script holds passwords and is removed"
+    );
+
+    rig.send(Command::Stop);
+    run_for(1).await;
+    assert_eq!(rig.state(), ServerState::Stopped);
+    assert_eq!(rig.typed(rig.last_pid()), ["quit"]);
+    assert_eq!(rig.handle().snapshot().desired, DesiredState::Stopped);
+
+    let events = rig.events();
+    assert_eq!(
+        transitions(&events),
+        [
+            (ServerState::Stopped, ServerState::Starting { attempt: 1 }),
+            (ServerState::Starting { attempt: 1 }, ServerState::Running),
+            (ServerState::Running, ServerState::Stopping),
+            (ServerState::Stopping, ServerState::Stopped),
+        ]
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EventKind::ProcessStarted { .. }))
+    );
+    assert!(events.contains(&EventKind::ProcessExited {
+        code: Some(0),
+        expected: true
+    }));
+}
+
+#[tokio::test(start_paused = true)]
+async fn crashes_restart_with_backoff_until_a_crash_loop() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    assert_eq!(rig.state(), ServerState::Running);
+
+    rig.crash(3);
+    run_for(1).await;
+    assert_eq!(rig.state(), ServerState::Crashed);
+    run_for(9).await;
+    assert_eq!(rig.launches(), 1, "waits 10 s");
+    run_for(1).await;
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+
+    // Each further crash doubles the wait: 20, 40, 80 s.
+    for (wait, launches) in [(20, 3), (40, 4), (80, 5)] {
+        rig.crash(3);
+        run_for(wait).await;
+        assert_eq!(rig.launches(), launches - 1, "still waiting after {wait} s");
+        run_for(1).await;
+        assert_eq!(rig.launches(), launches);
+    }
+
+    rig.crash(3);
+    run_for(1).await;
+    assert_eq!(rig.state(), ServerState::Failed, "5 crashes in 15 minutes");
+    run_for(600).await;
+    assert_eq!(rig.launches(), 5, "a failed server stays down");
+    let events = rig.events();
+    assert!(events.iter().any(|e| matches!(e, EventKind::GaveUp { .. })));
+    let delays: Vec<u64> = events
+        .iter()
+        .filter_map(|e| match e {
+            EventKind::Restarting {
+                reason: RestartReason::Crashed,
+                delay,
+            } => Some(delay.as_secs()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delays, [10, 20, 40, 80]);
+
+    // A manual start clears the crash loop; it launches at once and confirms on the next tick.
+    rig.send(Command::Start);
+    run_for(1).await;
+    assert_eq!((rig.launches(), rig.state()), (6, ServerState::Running));
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_attempts_time_out_then_give_up() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.silent = true);
+    let mut spec = rig.spec();
+    spec.policy.start_timeout = Duration::from_secs(30);
+    rig.add(spec).await;
+
+    run_for(100).await;
+    assert_eq!(rig.state(), ServerState::Failed);
+    assert_eq!(rig.launches(), 3);
+    for pid in rig.host.pids() {
+        assert!(
+            rig.host.server(pid).unwrap().terminated,
+            "attempt {pid} was ended"
+        );
+    }
+    let events = rig.events();
+    let gave_up = events.iter().find_map(|e| match e {
+        EventKind::GaveUp { reason } => Some(reason.clone()),
+        _ => None,
+    });
+    assert!(gave_up.unwrap().starts_with("3 start attempts failed"));
+
+    // A profile change lifts the failure (ServerManager's rule).
+    rig.world.set(|w| w.silent = false);
+    let mut changed = profile();
+    changed.max_clients = 16;
+    rig.send(Command::ApplyProfile(Box::new(changed)));
+    run_for(1).await;
+    assert_eq!((rig.launches(), rig.state()), (4, ServerState::Running));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unresponsive_servers_are_restarted() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    rig.world.set(|w| w.silent = true);
+
+    run_for(61).await;
+    assert_eq!(rig.state(), ServerState::Unresponsive);
+    let first = rig.last_pid();
+
+    run_for(60).await;
+    assert!(rig.host.server(first).unwrap().terminated);
+    assert_eq!(rig.state(), ServerState::Crashed);
+
+    rig.world.set(|w| w.silent = false);
+    run_for(10).await;
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+    assert!(rig.events().iter().any(|e| matches!(
+        e,
+        EventKind::Restarting {
+            reason: RestartReason::Unresponsive,
+            ..
+        }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn runaway_cpu_is_restarted() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.policy.cpu_runaway = Some(CpuRunaway {
+        percent: 80.0,
+        lasting: Duration::from_secs(40),
+    });
+    rig.add(spec).await;
+    let first = rig.last_pid();
+    for _ in 0..70 {
+        rig.host
+            .update(first, |s| s.sample.cpu_time += Duration::from_millis(900));
+        run_for(1).await;
+    }
+    assert!(rig.host.server(first).unwrap().terminated);
+    assert!(rig.events().iter().any(|e| matches!(
+        e,
+        EventKind::Restarting {
+            reason: RestartReason::CpuRunaway,
+            ..
+        }
+    )));
+    assert_eq!(rig.launches(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn profile_changes_apply_live_or_wait_for_a_restart() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    let first = rig.last_pid();
+
+    let mut changed = profile();
+    changed.max_clients = 16;
+    changed.session_name = SessionName::new("Renamed").unwrap();
+    rig.send(Command::ApplyProfile(Box::new(changed)));
+    run_for(1).await;
+    assert_eq!(rig.typed(first), ["maxclients 16"]);
+    assert_eq!(
+        rig.handle().snapshot().restart_required,
+        [ProfileField::SessionName]
+    );
+    assert!(rig.events().contains(&EventKind::ProfileApplied {
+        hot: vec![ProfileField::MaxClients],
+        restart_required: vec![ProfileField::SessionName],
+    }));
+
+    rig.send(Command::Restart);
+    run_for(2).await;
+    assert_eq!(rig.typed(first), ["maxclients 16", "quit"]);
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+    assert!(rig.handle().snapshot().restart_required.is_empty());
+    let started_again = rig
+        .events()
+        .iter()
+        .any(|e| matches!(e, EventKind::ProcessStarted { .. }));
+    assert!(started_again, "the restart launched a new process");
+}
+
+/// Found on the real server: the old process's script deletion ran in the background and could remove the
+/// new start script before the restarted server read it.
+#[tokio::test(start_paused = true)]
+async fn every_launch_finds_its_start_script() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    for _ in 0..5 {
+        rig.send(Command::Restart);
+        run_for(2).await;
+        assert_eq!(rig.state(), ServerState::Running);
+    }
+    rig.crash(3);
+    run_for(60).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    let pids = rig.host.pids();
+    assert_eq!(pids.len(), 7);
+    for pid in pids {
+        let script = rig.host.server(pid).unwrap().script_at_launch;
+        assert!(
+            script.as_deref().is_some_and(|s| s.contains("sessionname")),
+            "launch {pid} found no start script"
+        );
+    }
+    assert!(
+        !rig.dir.path().join(START_SCRIPT_FILE).exists(),
+        "removed once hosting (it holds the passwords)"
+    );
+}
+
+/// Found on the real server (spike S5): a server whose ports are taken moves its query port, so the reply on
+/// port + 3 can come from another server. Its `hostport` gives it away.
+#[tokio::test(start_paused = true)]
+async fn replies_from_another_server_do_not_count() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.host_port = Some(11005));
+    rig.add(rig.spec()).await;
+    run_for(20).await;
+    assert!(
+        matches!(rig.state(), ServerState::Starting { .. }),
+        "{:?}",
+        rig.state()
+    );
+    let warnings: Vec<String> = rig
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            EventKind::Warning { message } => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "reported once: {warnings:?}");
+    assert!(
+        warnings[0].contains("game port 11005, not 11001"),
+        "{warnings:?}"
+    );
+
+    // Its own reply (or one without `hostport`) is accepted.
+    rig.world.set(|w| w.host_port = Some(11001));
+    run_for(3).await;
+    assert_eq!(rig.state(), ServerState::Running);
+}
+
+/// Found on the real server: a kick sent while the player is still loading does nothing, and the client
+/// hung and crashed.
+#[tokio::test(start_paused = true)]
+async fn banned_players_still_loading_are_kicked_once_in_the_game() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    let pid = rig.last_pid();
+    let mut griefer = slot(3, "Griefer", [198, 51, 100, 9]);
+    griefer.in_game = false;
+    let loading = griefer.clone();
+    rig.host
+        .update(pid, |s| s.players = PlayerTable::Slots(vec![loading]));
+    let ban = rig.ban(
+        BanDraft {
+            ip: Some("198.51.100.0/24".parse::<IpRange>().unwrap()),
+            ..draft()
+        },
+        1,
+    );
+    rig.supervisor.set_bans(vec![ban]);
+    run_for(10).await;
+    assert!(rig.typed(pid).is_empty(), "{:?}", rig.typed(pid));
+    assert!(
+        rig.events()
+            .iter()
+            .any(|e| matches!(e, EventKind::KickDeferred { name, .. } if name == "Griefer"))
+    );
+
+    // An admin kick by slot waits for the same reason.
+    rig.send(Command::Kick(3));
+    settle().await;
+    assert!(
+        rig.events().iter().any(
+            |e| matches!(e, EventKind::Warning { message } if message.contains("still loading"))
+        )
+    );
+    assert!(rig.typed(pid).is_empty());
+
+    griefer.in_game = true;
+    rig.host
+        .update(pid, |s| s.players = PlayerTable::Slots(vec![griefer]));
+    run_for(3).await;
+    let typed = rig.typed(pid);
+    assert_eq!(typed[0], "asay Griefer banned: Griefing", "{typed:?}");
+    assert_eq!(typed.last().unwrap(), "kickplayer 3");
+}
+
+#[tokio::test(start_paused = true)]
+async fn banned_players_are_kicked_until_the_ban_ends() {
+    let mut rig = Rig::new();
+    rig.host.on_line(|server, line| {
+        if let Some(slot) = line
+            .strip_prefix("kickplayer ")
+            .and_then(|s| s.parse::<u8>().ok())
+            && let PlayerTable::Slots(slots) = &mut server.players
+        {
+            slots.retain(|p| p.slot != slot);
+        }
+    });
+    rig.add(rig.spec()).await;
+    let pid = rig.last_pid();
+    let griefer = slot(3, "Griefer", [198, 51, 100, 9]);
+    rig.host.update(pid, |s| {
+        s.players = PlayerTable::Slots(vec![slot(0, "Alpha", [192, 0, 2, 10]), griefer.clone()])
+    });
+    let ban = rig.ban(
+        BanDraft {
+            ip: Some("198.51.100.0/24".parse::<IpRange>().unwrap()),
+            length: BanLength::For(SignedDuration::from_mins(2)),
+            ..draft()
+        },
+        1,
+    );
+    rig.supervisor.set_bans(vec![ban]);
+    run_for(3).await;
+
+    let typed = rig.typed(pid);
+    assert_eq!(typed[0], "asay Griefer banned: Griefing");
+    assert!(typed[1].starts_with("asay Ban ends in "), "{typed:?}");
+    assert_eq!(typed[2], "kickplayer 3");
+    let events = rig.events();
+    assert!(events.contains(&EventKind::PlayerKicked {
+        name: "Griefer".into(),
+        ip: Some(Ipv4Addr::new(198, 51, 100, 9)),
+        ban: BanId(1),
+        attempt: 1,
+    }));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EventKind::PlayerJoined { name, .. } if name == "Alpha"))
+    );
+
+    // Two minutes later the ban has lifted itself.
+    run_for(180).await;
+    rig.host.update(pid, |s| {
+        if let PlayerTable::Slots(slots) = &mut s.players {
+            slots.push(griefer.clone());
+        }
+    });
+    run_for(3).await;
+    assert_eq!(
+        rig.typed(pid)
+            .iter()
+            .filter(|l| l.starts_with("kickplayer"))
+            .count(),
+        1
+    );
+
+    // Without a readable player table, name bans still work through the status query.
+    rig.host.update(pid, |s| {
+        s.players = PlayerTable::Unavailable("unrecognised server build".into())
+    });
+    rig.world.set(|w| w.players = vec!["Bravo Two".into()]);
+    let name_ban = rig.ban(
+        BanDraft {
+            name: Some(NameMatcher::new(NameMode::Exact, "bravo two").unwrap()),
+            ..draft()
+        },
+        2,
+    );
+    rig.supervisor.set_bans(vec![name_ban]);
+    run_for(3).await;
+    assert_eq!(rig.typed(pid).last().unwrap(), "kickplayer \"Bravo Two\"");
+    assert_eq!(
+        rig.handle().snapshot().slots_unavailable.as_deref(),
+        Some("unrecognised server build")
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn announcements_rotate_while_players_are_on() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.players = vec!["Alpha".into()]);
+    let mut spec = rig.spec();
+    spec.announcements = Announcements {
+        mode: AnnounceMode::Rotate,
+        interval: Duration::from_secs(60),
+        messages: vec!["Welcome to the test server".into(), "Be nice".into()],
+        skip_when_empty: true,
+    };
+    rig.add(spec).await;
+    let pid = rig.last_pid();
+    run_for(60).await;
+    assert_eq!(rig.typed(pid), ["asay Welcome to the test server"]);
+    run_for(60).await;
+    assert_eq!(
+        rig.typed(pid),
+        ["asay Welcome to the test server", "asay Be nice"]
+    );
+
+    rig.world.set(|w| w.players.clear());
+    run_for(60).await;
+    assert_eq!(rig.typed(pid).len(), 2, "nobody to read it");
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_restarts_count_down_then_restart() {
+    let mut rig = Rig::new();
+    rig.world
+        .set(|w| w.players = vec!["Alpha".into(), "Bravo".into()]);
+    let mut spec = rig.spec();
+    spec.schedules = vec![RestartSchedule {
+        rule: ScheduleRule::Every { hours: 1 },
+        wait_for_empty_minutes: None,
+        announce: true,
+    }];
+    rig.add(spec).await;
+    let first = rig.last_pid();
+    assert_eq!(
+        rig.handle().snapshot().next_restart,
+        Some("2026-11-11T13:00:00Z".parse().unwrap())
+    );
+
+    run_for(3605).await;
+    assert_eq!(
+        rig.typed(first),
+        [
+            "asay Server restart in 5 minutes.",
+            "asay Server restart in 1 minute.",
+            "asay Server restart in 10 seconds.",
+            "asay Restarting now.",
+            "quit"
+        ]
+    );
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+    assert_eq!(
+        rig.handle().snapshot().next_restart,
+        Some("2026-11-11T14:00:01Z".parse().unwrap())
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn adopts_a_server_started_before_a_restart() {
+    let mut rig = Rig::new();
+    let request = LaunchRequest::with_start_script(
+        rig.dir.path().to_path_buf(),
+        ExeKind::SabreSquadron,
+        "Test",
+    );
+    let record = rig.host.launch(&request).unwrap().record().clone();
+    let probe = rig.probe();
+    rig.supervisor
+        .add(rig.spec(), probe, Some(record.clone()))
+        .unwrap();
+    settle().await;
+    assert_eq!(rig.launches(), 1, "no second process");
+    let snapshot = rig.handle().snapshot();
+    assert_eq!(
+        (snapshot.state, snapshot.pid),
+        (ServerState::Running, Some(record.pid))
+    );
+    assert!(
+        rig.events()
+            .iter()
+            .any(|e| matches!(e, EventKind::Warning { message } if message.contains("took over")))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stored_configuration_changes_are_applied() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.desired = DesiredState::Stopped;
+    rig.add(spec.clone()).await;
+    assert_eq!((rig.launches(), rig.state()), (0, ServerState::Stopped));
+
+    // Desired state from the store starts the server.
+    spec.desired = DesiredState::Running;
+    rig.send(Command::UpdateSpec(Box::new(spec.clone())));
+    run_for(1).await;
+    assert_eq!((rig.launches(), rig.state()), (1, ServerState::Running));
+    let pid = rig.last_pid();
+
+    // A profile edit is applied live; a port change waits for the next start.
+    spec.profile.max_clients = 12;
+    spec.port = GamePort::new(12001).unwrap();
+    spec.name = "Renamed".into();
+    rig.send(Command::UpdateSpec(Box::new(spec.clone())));
+    run_for(1).await;
+    assert_eq!(rig.typed(pid), ["maxclients 12"]);
+    let snapshot = rig.handle().snapshot();
+    assert!(snapshot.settings_need_restart);
+    assert_eq!(snapshot.name, "Renamed");
+
+    spec.desired = DesiredState::Stopped;
+    rig.send(Command::UpdateSpec(Box::new(spec.clone())));
+    run_for(1).await;
+    assert_eq!(rig.state(), ServerState::Stopped);
+    assert_eq!(rig.typed(pid).last().unwrap(), "quit");
+
+    spec.desired = DesiredState::Running;
+    rig.send(Command::UpdateSpec(Box::new(spec)));
+    run_for(1).await;
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+    assert!(!rig.handle().snapshot().settings_need_restart);
+}
+
+#[tokio::test(start_paused = true)]
+async fn kicks_by_slot_need_a_player_in_that_slot() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    let pid = rig.last_pid();
+    run_for(3).await;
+    // The table is read but slot 9 is empty: the server would read past its records.
+    rig.send(Command::Kick(9));
+    settle().await;
+    let refused = |rig: &mut Rig, text: &str| {
+        rig.events()
+            .iter()
+            .any(|e| matches!(e, EventKind::Warning { message } if message.contains(text)))
+    };
+    assert!(refused(&mut rig, "no player in slot 9"));
+
+    // Without a player table nothing says which slots exist.
+    rig.host.update(pid, |s| {
+        s.players = PlayerTable::Unavailable("unrecognised server build".into())
+    });
+    run_for(3).await;
+    rig.send(Command::Kick(0));
+    settle().await;
+    assert!(refused(&mut rig, "needs the player table"));
+    assert!(
+        !rig.typed(pid).iter().any(|l| l.starts_with("kickplayer")),
+        "{:?}",
+        rig.typed(pid)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn admin_commands_reach_the_console() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    let pid = rig.last_pid();
+    rig.host.update(pid, |s| {
+        s.players = PlayerTable::Slots(vec![slot(4, "Delta", [192, 0, 2, 4])])
+    });
+    run_for(3).await;
+    rig.send(Command::NextMap);
+    rig.send(Command::Kick(4));
+    rig.send(Command::Chat("Hello from the admins".into()));
+    rig.send(Command::Console(
+        hd2sm_core::console::vet_admin_line("maxping 300", |k| k.allowed_in_admin_console())
+            .unwrap(),
+    ));
+    run_for(1).await;
+    assert_eq!(
+        rig.typed(pid),
+        [
+            "nextmap",
+            "kickplayer 4",
+            "asay Hello from the admins",
+            "maxping 300"
+        ]
+    );
+
+    rig.send(Command::Stop);
+    run_for(1).await;
+    rig.send(Command::NextMap);
+    settle().await;
+    assert!(
+        rig.events().iter().any(
+            |e| matches!(e, EventKind::Warning { message } if message.contains("not running"))
+        )
+    );
+}

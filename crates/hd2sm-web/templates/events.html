@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<h1>Events</h1>
+<section class="panel">
+  <p class="hint">The latest 200 events of every server, newest first.</p>
+  {% call m::events_table(events, with_server) %}{% endcall %}
+</section>
+{% endblock %}

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block main %}
+<main class="narrow">
+  <h1>Set up hd2sm</h1>
+  <div class="panel">
+  {% if open %}
+    <p>Create the first installation admin. You set up two-step sign-in right after.</p>
+    <form class="stack" hx-post="/admin/api/setup" hx-swap="none" data-then="go:/admin/login?setup=done">
+      {% if token.is_empty() %}
+      <label>Setup token <input name="token" class="mono" required autocomplete="off">
+        <span class="hint">hd2sm run prints it at start and writes it to setup-token.txt in its data folder.</span></label>
+      {% else %}
+      <input type="hidden" name="token" value="{{ token }}">
+      {% endif %}
+      <label>Username <input name="username" autocomplete="username" pattern="[A-Za-z0-9._\-]{1,32}" required>
+        <span class="hint">Letters, digits, dot, dash or underscore.</span></label>
+      <label>Password <input name="password" type="password" autocomplete="new-password" minlength="{{ min }}" maxlength="128" required>
+        <span class="hint">At least {{ min }} characters. A few unrelated words make a good one.</span></label>
+      <label>Repeat the password <input type="password" autocomplete="new-password" data-same-as="password" required></label>
+      <button class="primary">Create the admin account</button>
+    </form>
+  {% else %}
+    <p>Setup is done. <a href="/admin/login">Sign in</a>.</p>
+  {% endif %}
+  </div>
+</main>
+{% endblock %}

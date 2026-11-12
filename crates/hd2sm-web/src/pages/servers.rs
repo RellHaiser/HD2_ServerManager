@@ -1,0 +1,458 @@
+//! The dashboard (a card per visible server), the server page (live status, players, chat, console,
+//! events) and the events page. Live parts are htmx fragments that refresh themselves.
+
+use std::sync::Arc;
+
+use askama::Template;
+use axum::extract::{Path, State};
+use axum::response::Response;
+use hd2sm_core::model::DesiredState;
+use hd2sm_core::rbac::{On, Permission};
+use hd2sm_store::EventQuery;
+use hd2sm_supervisor::{ServerSnapshot, ServerState};
+use jiff::Timestamp;
+
+use super::format::{bytes, detail, duration, when_exact, words};
+use super::{PageMeta, Viewer, error_page, render};
+use crate::admin::Admin;
+use crate::admin::servers::{ServerView, redact_events, server_for, view, visible_views};
+use crate::admin::session::SignedIn;
+use crate::control::{self, EventView};
+use crate::error::ApiResult;
+
+/// A server as the dashboard and the server page show it.
+pub(crate) struct Card {
+    pub slug: String,
+    pub name: String,
+    pub port: u16,
+    /// CSS class: a state name, or `unsupervised`.
+    pub state: &'static str,
+    pub state_text: String,
+    pub desired_running: bool,
+    pub up: bool,
+    pub map: String,
+    pub style: String,
+    pub players: String,
+    pub uptime: String,
+    pub cpu: String,
+    pub memory: String,
+    pub notes: Vec<String>,
+    pub can_control: bool,
+}
+
+fn state_text(state: ServerState) -> String {
+    match state {
+        ServerState::Starting { attempt } if attempt > 1 => format!("Starting (attempt {attempt})"),
+        ServerState::Unresponsive => "Not answering".into(),
+        other => {
+            let name = other.name();
+            let mut chars = name.chars();
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        }
+    }
+}
+
+fn field_names(snapshot: &ServerSnapshot) -> String {
+    snapshot
+        .restart_required
+        .iter()
+        .filter_map(|f| serde_json::to_value(f).ok())
+        .filter_map(|v| v.as_str().map(words))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn card(me: &SignedIn, server: &ServerView, now: Timestamp) -> Card {
+    let mut card = Card {
+        slug: server.slug.clone(),
+        name: server.name.clone(),
+        port: server.port,
+        state: "unsupervised",
+        state_text: "Not supervised: it has no active profile".into(),
+        desired_running: server.desired == DesiredState::Running,
+        up: false,
+        map: String::new(),
+        style: String::new(),
+        players: String::new(),
+        uptime: String::new(),
+        cpu: String::new(),
+        memory: String::new(),
+        notes: Vec::new(),
+        can_control: me.can(Permission::ServerControl, On::Server(server.id)),
+    };
+    let Some(live) = &server.live else {
+        card.can_control = false;
+        card.notes.push(format!(
+            "Give it a profile to run it: hd2sm profile set {} <file.toml>",
+            server.slug
+        ));
+        return card;
+    };
+    card.state = live.state.name();
+    card.state_text = state_text(live.state);
+    card.up = live.state.is_up();
+    if let Some(status) = live.status.as_ref().filter(|_| card.up) {
+        card.map = status.map.clone();
+        card.style = status.game_type.clone();
+        card.players = format!("{} / {}", status.num_players, status.max_players);
+    }
+    if let Some(since) = live.hosting_since.filter(|_| card.up) {
+        card.uptime = duration(now.duration_since(since));
+    }
+    if let Some(cpu) = live.cpu_percent {
+        card.cpu = format!("{cpu:.0} %");
+    }
+    if let Some(process) = &live.process {
+        card.memory = bytes(process.working_set_bytes);
+    }
+    if !live.restart_required.is_empty() {
+        card.notes
+            .push(format!("A restart applies: {}", field_names(live)));
+    }
+    if live.settings_need_restart {
+        card.notes
+            .push("Port, exe or game folder changes apply at the next start".into());
+    }
+    if live.crashes_recent > 0 {
+        card.notes
+            .push(format!("{} crash(es) recently", live.crashes_recent));
+    }
+    if let Some(error) = &live.last_error {
+        card.notes.push(error.clone());
+    }
+    if let Some(at) = live.next_restart {
+        card.notes
+            .push(format!("Scheduled restart at {}", super::format::when(at)));
+    }
+    card
+}
+
+async fn cards(admin: &Admin, me: &SignedIn) -> ApiResult<Vec<Card>> {
+    let now = admin.now();
+    Ok(visible_views(admin, me)
+        .await?
+        .iter()
+        .map(|s| card(me, s, now))
+        .collect())
+}
+
+#[derive(Template)]
+#[template(path = "dashboard.html")]
+struct Dashboard {
+    page: PageMeta,
+    cards: Vec<Card>,
+    /// The host's tiles, for users with `server.metrics` on every server.
+    host: Option<HostTiles>,
+}
+
+/// The latest host sample as text (the stream updates it).
+pub(crate) struct HostTiles {
+    pub cpu: String,
+    pub memory: String,
+    pub disk: String,
+    pub network: String,
+}
+
+impl HostTiles {
+    fn from(values: Option<&hd2sm_core::metrics::Values>) -> Self {
+        let get = |name: &str| values.and_then(|v| v.get(name).copied());
+        let dash = || "–".to_owned();
+        Self {
+            cpu: get("cpu").map_or_else(dash, |v| format!("{v:.0} %")),
+            memory: match (get("memory_used_mb"), get("memory_total_mb")) {
+                (Some(used), Some(total)) => {
+                    format!("{:.1} / {:.1} GiB", used / 1024.0, total / 1024.0)
+                }
+                _ => dash(),
+            },
+            disk: get("disk_free_gb").map_or_else(dash, |v| format!("{v:.0} GiB")),
+            network: match (get("net_rx_kbps"), get("net_tx_kbps")) {
+                (Some(rx), Some(tx)) => format!("↓ {rx:.0} ↑ {tx:.0} KiB/s"),
+                _ => dash(),
+            },
+        }
+    }
+}
+
+pub(crate) async fn dashboard(State(admin): State<Arc<Admin>>, me: Viewer) -> Response {
+    match cards(&admin, &me).await {
+        Ok(cards) => render(&Dashboard {
+            page: PageMeta::signed_in(&me, "Servers", "/admin/"),
+            cards,
+            host: me
+                .can(Permission::ServerMetrics, On::EveryServer)
+                .then(|| HostTiles::from(admin.live().latest(crate::live::HOST).as_ref())),
+        }),
+        Err(error) => error_page(Some(&me), error),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "f_cards.html")]
+struct CardsFragment {
+    cards: Vec<Card>,
+}
+
+pub(crate) async fn cards_fragment(State(admin): State<Arc<Admin>>, me: Viewer) -> Response {
+    match cards(&admin, &me).await {
+        Ok(cards) => render(&CardsFragment { cards }),
+        Err(error) => error_page(Some(&me), error),
+    }
+}
+
+pub(crate) struct PlayerRow {
+    pub slot: String,
+    pub name: String,
+    pub team: String,
+    pub score: String,
+    pub deaths: String,
+    pub ping: String,
+    pub ip: String,
+    pub loading: bool,
+    /// The slot, when the user may kick and the player is in the game.
+    pub kick: Option<u8>,
+}
+
+/// The live part of the server page.
+pub(crate) struct Live {
+    pub c: Card,
+    pub rows: Vec<PlayerRow>,
+    pub show_ips: bool,
+    pub note: String,
+    pub facts: Vec<(String, String)>,
+}
+
+fn live(me: &SignedIn, server: &ServerView, now: Timestamp) -> Live {
+    let c = card(me, server, now);
+    let show_ips = me.can(Permission::PlayersViewIp, On::Server(server.id));
+    let can_kick = me.can(Permission::PlayersKick, On::Server(server.id));
+    let mut out = Live {
+        c,
+        rows: Vec::new(),
+        show_ips,
+        note: String::new(),
+        facts: Vec::new(),
+    };
+    let Some(snapshot) = server.live.as_ref() else {
+        return out;
+    };
+    let status = snapshot.status.as_ref().filter(|_| out.c.up);
+    if let Some(status) = status {
+        out.facts = vec![
+            ("Session".into(), status.hostname.clone()),
+            ("Version".into(), status.version.clone()),
+            (
+                "Password".into(),
+                if status.password { "yes" } else { "no" }.into(),
+            ),
+        ];
+        for team in &status.teams {
+            out.facts
+                .push((format!("Team {}", team.name), team.score.to_string()));
+        }
+        if let Some(rtt) = snapshot.rtt {
+            out.facts
+                .push(("Query time".into(), format!("{} ms", rtt.as_millis())));
+        }
+    }
+    let queried = |name: &str| status.and_then(|s| s.players.iter().find(|p| p.name == name));
+    match (&snapshot.slots, status) {
+        (Some(slots), _) => {
+            for slot in slots {
+                let query = queried(&slot.name);
+                out.rows.push(PlayerRow {
+                    slot: slot.slot.to_string(),
+                    name: slot.name.clone(),
+                    team: query.map(|p| p.team.to_string()).unwrap_or_default(),
+                    score: query.map(|p| p.score.to_string()).unwrap_or_default(),
+                    deaths: query.map(|p| p.deaths.to_string()).unwrap_or_default(),
+                    ping: query.map(|p| p.ping.to_string()).unwrap_or_default(),
+                    ip: slot.ip.map(|ip| ip.to_string()).unwrap_or_default(),
+                    loading: !slot.in_game,
+                    kick: (can_kick && slot.in_game).then_some(slot.slot),
+                });
+            }
+        }
+        (None, Some(status)) => {
+            out.note = snapshot
+                .slots_unavailable
+                .clone()
+                .unwrap_or_else(|| "Slots and IPs are not known for this server build".into());
+            for player in &status.players {
+                out.rows.push(PlayerRow {
+                    slot: String::new(),
+                    name: player.name.clone(),
+                    team: player.team.to_string(),
+                    score: player.score.to_string(),
+                    deaths: player.deaths.to_string(),
+                    ping: player.ping.to_string(),
+                    ip: String::new(),
+                    loading: false,
+                    kick: None,
+                });
+            }
+        }
+        (None, None) => {}
+    }
+    out
+}
+
+pub(crate) struct EventRow {
+    pub at: String,
+    pub server: String,
+    pub kind: String,
+    pub detail: String,
+}
+
+async fn event_rows(admin: &Admin, me: &SignedIn, query: EventQuery) -> ApiResult<Vec<EventRow>> {
+    let slugs = crate::roles::server_slugs(admin.store()).await?;
+    let events: Vec<EventView> = redact_events(me, control::events(admin.backend(), query).await?);
+    Ok(events
+        .into_iter()
+        .map(|e| EventRow {
+            at: when_exact(e.at),
+            server: e
+                .server
+                .and_then(|id| slugs.get(&id).cloned())
+                .unwrap_or_default(),
+            kind: words(&e.kind),
+            detail: detail(&e.data),
+        })
+        .collect())
+}
+
+#[derive(Template)]
+#[template(path = "server.html")]
+struct ServerPage {
+    page: PageMeta,
+    live: Live,
+    can_chat: bool,
+    can_console: bool,
+    can_logs: bool,
+    can_config: bool,
+    can_metrics: bool,
+    /// The server's metric series (`server:<id>`) and history route.
+    series: String,
+    metrics_url: String,
+    events: Vec<EventRow>,
+}
+
+async fn server_view(admin: &Admin, me: &SignedIn, slug: &str) -> ApiResult<ServerView> {
+    let record = server_for(admin, me, slug, Permission::ServerView).await?;
+    let snapshot = admin.backend().snapshot(record.id).await;
+    Ok(view(me, &record, snapshot))
+}
+
+pub(crate) async fn server(
+    State(admin): State<Arc<Admin>>,
+    me: Viewer,
+    Path(slug): Path<String>,
+) -> Response {
+    let server = match server_view(&admin, &me, &slug).await {
+        Ok(server) => server,
+        Err(error) => return error_page(Some(&me), error),
+    };
+    let on = On::Server(server.id);
+    let can_logs = me.can(Permission::ServerLogs, on);
+    let events = if can_logs {
+        let query = EventQuery {
+            server: Some(server.id),
+            limit: 30,
+            ..EventQuery::default()
+        };
+        match event_rows(&admin, &me, query).await {
+            Ok(rows) => rows,
+            Err(error) => return error_page(Some(&me), error),
+        }
+    } else {
+        Vec::new()
+    };
+    render(&ServerPage {
+        page: PageMeta::signed_in(&me, &server.name, "/admin/"),
+        can_chat: me.can(Permission::ServerChat, on),
+        can_console: me.can(Permission::ServerConsole, on),
+        can_config: me.can(Permission::ServerConfig, on),
+        can_metrics: me.can(Permission::ServerMetrics, on),
+        series: crate::live::server_series(server.id),
+        metrics_url: format!("/admin/api/servers/{}/metrics", server.slug),
+        can_logs,
+        events,
+        live: live(&me, &server, admin.now()),
+    })
+}
+
+#[derive(Template)]
+#[template(path = "f_live.html")]
+struct LiveFragment {
+    live: Live,
+}
+
+pub(crate) async fn live_fragment(
+    State(admin): State<Arc<Admin>>,
+    me: Viewer,
+    Path(slug): Path<String>,
+) -> Response {
+    match server_view(&admin, &me, &slug).await {
+        Ok(server) => render(&LiveFragment {
+            live: live(&me, &server, admin.now()),
+        }),
+        Err(error) => error_page(Some(&me), error),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "f_events.html")]
+struct EventsFragment {
+    events: Vec<EventRow>,
+}
+
+pub(crate) async fn events_fragment(
+    State(admin): State<Arc<Admin>>,
+    me: Viewer,
+    Path(slug): Path<String>,
+) -> Response {
+    let rows = async {
+        let record = server_for(&admin, &me, &slug, Permission::ServerLogs).await?;
+        let query = EventQuery {
+            server: Some(record.id),
+            limit: 30,
+            ..EventQuery::default()
+        };
+        event_rows(&admin, &me, query).await
+    };
+    match rows.await {
+        Ok(events) => render(&EventsFragment { events }),
+        Err(error) => error_page(Some(&me), error),
+    }
+}
+
+#[derive(Template)]
+#[template(path = "events.html")]
+struct EventsPage {
+    page: PageMeta,
+    events: Vec<EventRow>,
+    with_server: bool,
+}
+
+/// Every server's events: needs `server.logs` on every server.
+pub(crate) async fn events_page(State(admin): State<Arc<Admin>>, me: Viewer) -> Response {
+    let rows = async {
+        me.require(Permission::ServerLogs, On::EveryServer)?;
+        let query = EventQuery {
+            limit: 200,
+            ..EventQuery::default()
+        };
+        event_rows(&admin, &me, query).await
+    };
+    match rows.await {
+        Ok(events) => render(&EventsPage {
+            page: PageMeta::signed_in(&me, "Events", "/admin/events"),
+            events,
+            with_server: true,
+        }),
+        Err(error) => error_page(Some(&me), error),
+    }
+}

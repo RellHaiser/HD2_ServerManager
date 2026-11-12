@@ -1,0 +1,169 @@
+//! Schema and migrations. Each entry of [`MIGRATIONS`] moves the database one version up
+//! (`PRAGMA user_version`); entries are never edited once released, only added.
+
+use rusqlite::Connection;
+
+use crate::StoreError;
+
+pub(crate) const MIGRATIONS: &[&str] = &[
+    // 1: servers, profiles, process records, events, bans, settings.
+    r#"
+    CREATE TABLE settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE servers (
+        id                INTEGER PRIMARY KEY,
+        slug              TEXT NOT NULL UNIQUE,
+        name              TEXT NOT NULL,
+        port              INTEGER NOT NULL UNIQUE,
+        exe               TEXT NOT NULL,
+        game_dir          TEXT NOT NULL,
+        desired           TEXT NOT NULL,
+        active_profile_id INTEGER REFERENCES profiles (id) ON DELETE SET NULL,
+        policy            TEXT NOT NULL,
+        announcements     TEXT NOT NULL,
+        schedules         TEXT NOT NULL,
+        appeal_hint       TEXT,
+        created_at        INTEGER NOT NULL,
+        updated_at        INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE profiles (
+        id             INTEGER PRIMARY KEY,
+        server_id      INTEGER NOT NULL REFERENCES servers (id) ON DELETE CASCADE,
+        name           TEXT NOT NULL,
+        rules          TEXT NOT NULL,
+        secrets        BLOB,
+        secrets_scheme TEXT,
+        created_at     INTEGER NOT NULL,
+        updated_at     INTEGER NOT NULL,
+        UNIQUE (server_id, name)
+    ) STRICT;
+
+    CREATE TABLE process_records (
+        server_id     INTEGER PRIMARY KEY REFERENCES servers (id) ON DELETE CASCADE,
+        pid           INTEGER NOT NULL,
+        creation_time INTEGER NOT NULL,
+        exe_path      TEXT NOT NULL,
+        recorded_at   INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE events (
+        id        INTEGER PRIMARY KEY,
+        server_id INTEGER REFERENCES servers (id) ON DELETE CASCADE,
+        at        INTEGER NOT NULL,
+        kind      TEXT NOT NULL,
+        data      TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX events_by_server ON events (server_id, id);
+    CREATE INDEX events_by_time ON events (at);
+
+    CREATE TABLE bans (
+        id              INTEGER PRIMARY KEY,
+        server_id       INTEGER REFERENCES servers (id) ON DELETE CASCADE,
+        data            TEXT NOT NULL,
+        reason          TEXT NOT NULL,
+        name_value      TEXT,
+        ip_value        TEXT,
+        created_at      INTEGER NOT NULL,
+        expires_at      INTEGER,
+        revoked_at      INTEGER,
+        hits            INTEGER NOT NULL DEFAULT 0,
+        last_hit_at     INTEGER,
+        last_hit_server INTEGER
+    ) STRICT;
+    CREATE INDEX bans_by_state ON bans (revoked_at, expires_at);
+    "#,
+    // 2: accounts (Phase 2): users, role assignments, sessions, one-time tokens, audit log.
+    r#"
+    CREATE TABLE users (
+        id                   INTEGER PRIMARY KEY,
+        username             TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash        TEXT,
+        totp_secret          BLOB,
+        totp_scheme          TEXT,
+        totp_last_step       INTEGER,
+        disabled             INTEGER NOT NULL DEFAULT 0,
+        must_change_password INTEGER NOT NULL DEFAULT 0,
+        created_at           INTEGER NOT NULL,
+        updated_at           INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE role_assignments (
+        id        INTEGER PRIMARY KEY,
+        user_id   INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        role      TEXT NOT NULL,
+        scope     TEXT NOT NULL,
+        server_id INTEGER REFERENCES servers (id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE UNIQUE INDEX role_assignments_unique
+        ON role_assignments (user_id, role, scope, IFNULL(server_id, 0));
+
+    CREATE TABLE sessions (
+        id_hash      BLOB PRIMARY KEY,
+        user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+        stage        TEXT NOT NULL,
+        csrf_token   TEXT NOT NULL,
+        created_at   INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        expires_at   INTEGER NOT NULL,
+        sudo_until   INTEGER,
+        ip           TEXT,
+        user_agent   TEXT
+    ) STRICT;
+    CREATE INDEX sessions_by_user ON sessions (user_id);
+
+    CREATE TABLE user_tokens (
+        token_hash BLOB PRIMARY KEY,
+        purpose    TEXT NOT NULL,
+        user_id    INTEGER REFERENCES users (id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at    INTEGER
+    ) STRICT;
+
+    CREATE TABLE audit_log (
+        id         INTEGER PRIMARY KEY,
+        at         INTEGER NOT NULL,
+        actor      TEXT NOT NULL,
+        actor_name TEXT,
+        source     TEXT,
+        action     TEXT NOT NULL,
+        target     TEXT,
+        detail     TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX audit_by_time ON audit_log (at);
+    "#,
+    // 3: metric rollups (Phase 2): one row per series and bucket, values as {"name": [avg, max]}.
+    r#"
+    CREATE TABLE metrics (
+        resolution TEXT NOT NULL,
+        series     TEXT NOT NULL,
+        at         INTEGER NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (resolution, series, at)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX metrics_by_age ON metrics (resolution, at);
+    "#,
+];
+
+pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
+    let current: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let current = usize::try_from(current).unwrap_or(0);
+    if current > MIGRATIONS.len() {
+        return Err(StoreError::TooNew {
+            found: current,
+            known: MIGRATIONS.len(),
+        });
+    }
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+        let transaction = connection.transaction()?;
+        transaction.execute_batch(sql)?;
+        let version = i64::try_from(index + 1).unwrap_or(i64::MAX);
+        transaction.pragma_update(None, "user_version", version)?;
+        transaction.commit()?;
+    }
+    Ok(())
+}

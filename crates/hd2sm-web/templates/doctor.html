@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Doctor</h1>
+{% if !available %}
+<div class="notice warn">The checks are only available while hd2sm run is serving this site.</div>
+{% else %}
+<div class="notice {% if problems > 0 %}bad{% else if warnings > 0 %}warn{% else %}ok{% endif %}">
+  {% if problems > 0 %}{{ problems }} problem(s) and {{ warnings }} warning(s).{% else if warnings > 0 %}No problems; {{ warnings }} warning(s).{% else %}Everything checked is in order.{% endif %}
+  These checks only read; <code>hd2sm doctor</code> runs the same on the host.
+</div>
+<section class="panel">
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Where</th><th>Check</th><th>Result</th><th>Details</th></tr></thead>
+    <tbody>
+    {% for c in checks %}
+    <tr>
+      <td>{{ c.area }}</td>
+      <td>{{ c.name }}</td>
+      <td><span class="state {{ c.status }}">{{ c.label }}</span></td>
+      <td>{{ c.detail }}{% if !c.fix.is_empty() %}<br><span class="hint">Fix: {{ c.fix }}</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="pager"><a class="button" href="/admin/doctor">Check again</a></p>
+</section>
+{% endif %}
+{% endblock %}

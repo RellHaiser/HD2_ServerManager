@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<h1>{% if id.is_some() %}{{ name }}{% else %}New profile{% endif %}{% if active %} <span class="state running">active</span>{% endif %}</h1>
+{% call m::server_tabs(slug, "profiles", true) %}{% endcall %}
+{% for issue in issues %}<div class="notice warn">{{ issue.field }}: {{ issue.message }}</div>{% endfor %}
+<form class="stack"
+  {% if let Some(id) = id %}hx-put="/admin/api/servers/{{ slug }}/profiles/{{ id }}" data-then="effect reload"{% else %}hx-post="/admin/api/servers/{{ slug }}/profiles" data-then="effect go:/admin/servers/{{ slug }}/profiles/{id}"{% endif %}
+  hx-swap="none">
+  <section class="panel">
+    <h2>Session</h2>
+    <div class="fields">
+      <label>Profile name <input name="name" value="{{ name }}" maxlength="64" required autocomplete="off">
+        <span class="hint">Only shown in hd2sm.</span></label>
+      <label>Session name <input name="session_name" value="{{ session_name }}" maxlength="{{ session_max }}" required autocomplete="off">
+        <span class="hint">The name players see in the server list.</span></label>
+      <label>Style <select name="style" data-style-select>{% call m::choice_options(styles) %}{% endcall %}</select></label>
+      <label>Listing <select name="domain">{% call m::choice_options(domains) %}{% endcall %}</select></label>
+      <div>
+        <label>Join password <input name="password" type="password" maxlength="{{ password_max }}" autocomplete="new-password" placeholder="{% if has_password %}unchanged{% else %}none{% endif %}"></label>
+        {% if has_password %}<label class="check"><input type="checkbox" name="remove_password"> Remove it</label>{% endif %}
+      </div>
+      <div>
+        <label>Admin password (in game) <input name="admin_pass" type="password" maxlength="{{ password_max }}" autocomplete="new-password" placeholder="{% if has_admin_pass %}unchanged{% else %}none{% endif %}"></label>
+        {% if has_admin_pass %}<label class="check"><input type="checkbox" name="remove_admin_pass"> Remove it</label>{% endif %}
+      </div>
+    </div>
+    <p class="hint">Passwords are never shown again. Leave a field empty to keep it as it is.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Rules</h2>
+    {% call m::number_fields(numbers) %}{% endcall %}
+    <div class="checks">
+      {% for f in flags %}<label class="check"><input type="checkbox" name="{{ f.key }}" data-bool{% if f.checked %} checked{% endif %}> {{ f.label }}</label>{% endfor %}
+    </div>
+  </section>
+
+  <div class="grid2">
+    <section class="panel">
+      <h2>Cooperative</h2>
+      <div class="fields">
+        <label>Difficulty <select name="coop_difficulty">{% call m::choice_options(difficulties) %}{% endcall %}</select></label>
+      </div>
+      {% call m::number_fields(coop_numbers) %}{% endcall %}
+    </section>
+    <section class="panel">
+      <h2>Limits and voice</h2>
+      {% call m::number_fields(limits) %}{% endcall %}
+      <div class="fields">
+        <label>Voice chat <select name="voice_chat">{% call m::choice_options(codecs) %}{% endcall %}</select></label>
+      </div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Map rotation</h2>
+    <div class="grid2" data-rotation>
+      <div>
+        <ol class="rotation" data-array-name="rotation">
+          {% for map in rotation %}{% call m::rotation_item(map) %}{% endcall %}{% endfor %}
+        </ol>
+        <div class="actions pager">
+          <button type="button" class="small" data-rot="shuffle">Shuffle</button>
+          <button type="button" class="small" data-rot="sort">Sort A–Z</button>
+          <button type="button" class="small danger" data-rot="clear">Clear</button>
+        </div>
+        <template data-rot-item>{% call m::rotation_item("") %}{% endcall %}</template>
+      </div>
+      <div>
+        <h3>Maps for this style</h3>
+        {% if catalog_found %}
+        <ul class="catalog">
+          {% for e in catalog %}<li data-style="{{ e.style }}"><button type="button" class="small" data-rot="add" data-map="{{ e.name }}">+ {{ e.name }}</button></li>{% endfor %}
+        </ul>
+        <p class="hint" data-catalog-empty hidden>mpmaplist.txt lists no maps for this style.</p>
+        <div class="inline-row">
+          <label>Add at random <input type="number" min="1" max="50" value="5" data-rot-count></label>
+          <button type="button" class="small" data-rot="random">Add</button>
+        </div>
+        {% else %}
+        <p class="hint">The game folder has no mpmaplist.txt, so the maps cannot be listed: type their names.</p>
+        {% endif %}
+        <div class="inline-row">
+          <input data-rot-name placeholder="Map name" maxlength="40" autocomplete="off" aria-label="Map name">
+          <button type="button" class="small" data-rot="add-typed">Add</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="actions">
+    <button class="primary">Save</button>
+    <a class="button" href="/admin/servers/{{ slug }}/profiles">Back to the profiles</a>
+  </div>
+</form>
+{% endblock %}

@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<h1>{{ page.title }} <span class="muted">· {{ slug }}</span></h1>
+{% call m::server_tabs(slug, "profiles", true) %}{% endcall %}
+<section class="panel">
+  <p class="hint">A profile is a set of game settings and a map rotation. The server runs the active one. Changes to it that the game takes while running are typed in at once; the others wait for a restart.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Profile</th><th>Style</th><th class="num">Maps</th><th class="num">Players</th><th>Password</th><th></th></tr></thead>
+    <tbody>
+    {% for p in rows %}
+    <tr>
+      <td><a href="/admin/servers/{{ slug }}/profiles/{{ p.id }}">{{ p.name }}</a>{% if p.active %} <span class="state running">active</span>{% endif %}</td>
+      <td>{{ p.style }}</td>
+      <td class="num">{{ p.maps }}</td>
+      <td class="num">{{ p.max_clients }}</td>
+      <td>{% if p.password %}yes{% else %}no{% endif %}</td>
+      <td><div class="actions">
+        {% if !p.active %}<button class="small" hx-post="/admin/api/servers/{{ slug }}/profiles/{{ p.id }}/activate" hx-swap="none" hx-confirm="Make {{ p.name }} the active profile?" data-then="effect reload">Activate</button>{% endif %}
+        <button class="small" hx-post="/admin/api/servers/{{ slug }}/profiles/{{ p.id }}/duplicate" hx-swap="none" data-done="Copied." data-then="reload">Duplicate</button>
+        {% if !p.active %}<button class="small danger" hx-delete="/admin/api/servers/{{ slug }}/profiles/{{ p.id }}" hx-swap="none" hx-confirm="Delete the profile {{ p.name }}?" data-done="Deleted." data-then="reload">Delete</button>{% endif %}
+      </div></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="empty">No profiles yet: the server cannot run without one.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="pager"><a class="button primary" href="/admin/servers/{{ slug }}/profiles/new">New profile</a></p>
+</section>
+{% endblock %}

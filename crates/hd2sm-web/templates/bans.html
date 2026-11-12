@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Bans</h1>
+{% if !targets.is_empty() %}
+<section class="panel">
+  <h2>Ban someone</h2>
+  <form class="stack" hx-post="/admin/api/bans" hx-swap="none" data-then="reload" data-done="Banned.">
+    <div class="grid2">
+      <label>Player name <input name="name" maxlength="64" autocomplete="off">
+        <span class="hint">The whole name, ignoring case and extra spaces.</span></label>
+      <label>IP address or range <input name="ip" class="mono" maxlength="18" autocomplete="off" placeholder="198.51.100.7, 198.51.100.0/24 or 198.51.100.*">
+        <span class="hint">Needs a server build whose player table hd2sm can read.</span></label>
+    </div>
+    <div class="actions">
+      <label class="check"><input type="checkbox" name="contains"> Any name containing it (a clan tag; at least 3 characters)</label>
+      <label class="check"><input type="checkbox" name="match_all"> With both a name and an IP: only when both match</label>
+    </div>
+    <div class="grid2">
+      <label>Reason <input name="reason" maxlength="200" required autocomplete="off">
+        <span class="hint">Shown to the player in game (cut to 43 characters).</span></label>
+      <div class="grid2">
+        <label>Where <select name="server">{% for t in targets %}<option value="{{ t.0 }}">{{ t.1 }}</option>{% endfor %}</select></label>
+        <label>For <select name="minutes" data-number>
+          <option value="60">1 hour</option>
+          <option value="1440">1 day</option>
+          <option value="10080" selected>7 days</option>
+          <option value="43200">30 days</option>
+          <option value="">ever</option>
+        </select></label>
+      </div>
+    </div>
+    <div><button class="primary">Ban</button></div>
+  </form>
+</section>
+{% endif %}
+<section class="panel">
+  <form class="inline" method="get" action="/admin/bans">
+    <label>Status <select name="status">
+      {% for s in statuses %}<option value="{{ s }}"{% if self.status_is(s) %} selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select></label>
+    <label>Server <select name="server">
+      <option value="">all I can see</option>
+      {% for s in servers %}<option value="{{ s.0 }}"{% if server == s.0 %} selected{% endif %}>{{ s.1 }}</option>{% endfor %}
+    </select></label>
+    <label>Search <input name="search" value="{{ search }}" placeholder="name, IP or reason"></label>
+    <button>Show</button>
+  </form>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th class="num">#</th><th>Name</th><th>IP</th><th>Where</th><th>Reason</th><th>By</th><th>Since</th><th>Ends</th><th class="num">Kicks</th><th></th></tr></thead>
+    <tbody>
+    {% for b in rows %}
+    <tr>
+      <td class="num">{{ b.id }}</td>
+      <td>{{ b.name }}{% if b.both %} <span class="muted">and</span>{% endif %}</td>
+      <td class="mono">{% if b.ip_hidden %}<span class="muted">hidden</span>{% else %}{{ b.ip }}{% endif %}</td>
+      <td>{{ b.scope }}</td>
+      <td>{{ b.reason }}</td>
+      <td>{{ b.by }}</td>
+      <td>{{ b.created }}</td>
+      <td>{% if b.status != "active" %}<span class="state">{{ b.status }}</span> {% endif %}{{ b.ends }}</td>
+      <td class="num">{{ b.hits }}{% if !b.last_hit.is_empty() %} <span class="detail">last {{ b.last_hit }}</span>{% endif %}</td>
+      <td>{% if b.revocable %}<button class="small" hx-post="/admin/api/bans/{{ b.id }}/revoke" hx-vals='{"reason": "lifted from the admin site"}' hx-swap="none" hx-confirm="Lift ban #{{ b.id }}?" data-then="reload">Lift</button>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="10" class="empty">No bans match.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,21 @@
+{% import "macros.html" as m %}
+{% if cards.is_empty() %}
+<div class="panel empty">There are no servers you can see. Servers are added with <code>hd2sm server add</code>; an installation admin gives access to them.</div>
+{% endif %}
+<div class="cards">
+{% for c in cards %}
+<article class="panel card">
+  <h2><a href="/admin/servers/{{ c.slug }}">{{ c.name }}</a></h2>
+  <div><span class="state {{ c.state }}">{{ c.state_text }}</span>{% if !c.desired_running %} <span class="muted">set to stay stopped</span>{% endif %}</div>
+  <dl class="facts">
+    <dt>Port</dt><dd>{{ c.port }}</dd>
+    {% if !c.map.is_empty() %}<dt>Map</dt><dd>{{ c.map }}{% if !c.style.is_empty() %} · {{ c.style }}{% endif %}</dd>{% endif %}
+    {% if !c.players.is_empty() %}<dt>Players</dt><dd>{{ c.players }}</dd>{% endif %}
+    {% if !c.uptime.is_empty() %}<dt>Up for</dt><dd>{{ c.uptime }}</dd>{% endif %}
+    {% if !c.cpu.is_empty() %}<dt>CPU · RAM</dt><dd>{{ c.cpu }} · {{ c.memory }}</dd>{% endif %}
+  </dl>
+  {% if !c.notes.is_empty() %}<ul class="notes">{% for note in c.notes %}<li>{{ note }}</li>{% endfor %}</ul>{% endif %}
+  {% if c.can_control %}{% call m::controls(c) %}{% endcall %}{% endif %}
+</article>
+{% endfor %}
+</div>

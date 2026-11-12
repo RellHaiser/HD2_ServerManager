@@ -1,0 +1,106 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/hd2sm-core",
+    "crates/hd2sm-query",
+    "crates/hd2sm-win",
+    "crates/hd2sm-store",
+    "crates/hd2sm-supervisor",
+    "crates/hd2sm-web",
+    "crates/hd2sm",
+    "tools/fake-ds",
+]
+default-members = ["crates/hd2sm"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Versions pinned when the workspace was scaffolded (2026-11-11). Crates inherit these with
+# `name = { workspace = true }` and pick their own features when they start using them.
+[workspace.dependencies]
+# internal
+hd2sm-core = { path = "crates/hd2sm-core" }
+hd2sm-query = { path = "crates/hd2sm-query" }
+hd2sm-win = { path = "crates/hd2sm-win" }
+hd2sm-store = { path = "crates/hd2sm-store" }
+hd2sm-supervisor = { path = "crates/hd2sm-supervisor" }
+hd2sm-web = { path = "crates/hd2sm-web" }
+
+# runtime and web
+tokio = "1.54"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+axum = "0.8"
+axum-extra = "0.12"
+tower = "0.5"
+tower-http = "0.7"
+tower_governor = "0.8"
+rustls = "0.23"
+tokio-rustls = "0.26"
+axum-server = "0.9"
+rcgen = "0.14"
+rustls-acme = "0.15"
+askama = "0.16"
+# QR codes for TOTP enrolment (rendered as SVG)
+qrcodegen = "1.8"
+rust-embed = "8.14"
+
+# data: SQLite compiled in; synchronous, driven from tokio's blocking pool (lighter than sqlx, which also
+# runs SQLite on worker threads)
+rusqlite = { version = "0.42", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+# time zones with DST (restart schedules); replaces `time`, which has fixed offsets only
+jiff = "0.2"
+
+# security
+argon2 = "0.6"
+totp-rs = "6.0"
+rand = "0.10"
+sha2 = "0.11"
+hmac = "0.13"
+subtle = "2.6"
+ammonia = "4.2"
+pulldown-cmark = "0.13"
+zip = "9.5"
+ipnet = "2.12"
+
+# Windows host layer: raw Win32 bindings (light to compile, plain C signatures)
+windows-sys = "0.61"
+windows-service = "0.8"
+sysinfo = "0.40"
+
+# tests
+tempfile = "3.27"
+
+# observability, CLI, errors
+tracing = "0.1"
+tracing-subscriber = "0.3"
+tracing-appender = "0.2"
+clap = { version = "4.6", features = ["derive"] }
+thiserror = "2.0"
+anyhow = "1.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+
+[profile.release]
+lto = "thin"
+debug = "line-tables-only"
+
+# Argon2 is unusably slow unoptimised (a single hash takes seconds); tests sign in for real.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
