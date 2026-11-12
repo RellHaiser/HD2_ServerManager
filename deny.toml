@@ -6,6 +6,11 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # basic-toml is unmaintained (repository archived 2025-03). askama_derive 0.16 uses it at build time
+    # only, to read askama.toml; no askama release drops it yet. Remove this once one does.
+    { id = "RUSTSEC-2026-0374", reason = "build-time only, via askama_derive 0.16; no maintained replacement in askama yet" },
+]
 
 [licenses]
 version = 2
