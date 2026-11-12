@@ -3,7 +3,8 @@
 A planned replacement for the Pascal **ServerManager** and the Rust **spectre** server utility
 (both in `..\references`), written in Rust, managed through a secure web UI, with a public site for players.
 
-**Status: Phases 0, 1 and 2 are done.** Phase 2 built the admin site in steps 2a–2f:
+**Status: Phases 0 to 5 are done; Phase 6, hardening and release, is next.** Phase 2 built the admin
+site in steps 2a–2f:
 
 - **Step 2a, accounts:** the store has accounts, role assignments, sessions, one-time tokens and an audit
   log. `hd2sm user …` manages accounts from the host.
@@ -60,7 +61,7 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   lifting on its own, a name with a space, and clan mode on both sides all worked
   (`docs/04-live-check.md`, run 5).
 
-**Phase 5, the public site, has started** (steps in `docs/02-plan.md`, Phase 5):
+**Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 
 - **Step 5a, public settings:** each server's *Public page* tab says whether the public site lists it
   (listed, unlisted: page by link only, or hidden, the default), its description, and whether visitors
@@ -81,8 +82,10 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   again when the button is pressed (next map takes a fresh status query), with cooldowns per server and
   a few actions per visitor an hour; a disabled button says why. Each action is in the audit log; visitor
   addresses are only kept as a hash whose key changes daily.
-- **Next:** 5e, acceptance: the done-when list on the real server (needs a player for the busy-server
-  check).
+- **Step 5e, checked on a real server** with a game client: restart refused while the server answered,
+  next map refused while a player was in and done from a browser once they left, the per-visitor limit
+  tripping, no public restart of a server an admin stopped, and no player address in any public page or
+  JSON (`docs/04-live-check.md`, run 9). Restarting a hung or crashed server was only tried with fake-ds.
 
 **Phase 4, instances and mods, is done** (steps in `docs/02-plan.md`, Phase 4):
 

@@ -6,6 +6,33 @@ run 3 is fixed in hd2sm and passed a retest with the game client (run 4, at the 
 space, and clan mode sides. All passed. **Run 6** (no client) tried Phase 4b's instances on the real server
 and found DirectPlay's helper holding a game folder open. **Run 7** (no client) tried Phase 4d's mods on an
 instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
+**Run 9** is the Phase 5 acceptance (5e): the public site's self-service on the real server with a player;
+passed.
+
+## Run 9 (2026-11-12): Phase 5 acceptance (5e), self-service on the real server
+
+Setup:
+- the scratch install from run 8 (the read-only base and the instances on `H:`), hd2sm at commit `c2ab321`;
+- the public site on 127.0.0.1:18080 only;
+- `live`: port 11101, session "hd2sm 4e vanilla", vanilla, `domain internet` with a password, listed
+  publicly with your consent while it ran (15:36–15:39 local time);
+- its public page listed, both actions on: restart after 60 s unresponsive with a 15 min cooldown, next map
+  after the map has run 60 s with a 1 min cooldown, and **1 action an hour per address** so that the
+  limit could trip within the run.
+
+| Check | What happened | Result |
+|---|---|---|
+| A responsive server refuses restart | Hosting Alps3 2 s after the start. The button was disabled ("The server is answering, so it does not need a restart."); the restart posted anyway was refused with `answering`. | Pass |
+| A busy server refuses next map | You joined; the page showed 1/4 and "Someone is playing.", and next map posted was refused with `players` (1). | Pass |
+| No IP in any public response | With you in the player table (your LAN address read from the server's memory, as the admin event log shows), none of `/`, `/s/live`, `/s/live?result=players&n=1`, `/api/public/servers` and `/api/public/servers/live` held an IPv4 address. | Pass |
+| Next map on the empty server, from a browser | After you left, "Load next map" pressed in the browser pane (Chromium: a real form post, so the same-site check met a browser's headers). `nextmap` went in, the map changed Alps3 → Africa1 0.8 s later, and the request saw it: "The next map is loading."; the rotation showed Africa1 now, Alps3 next. | Pass |
+| The limit trips | When the map had run 60 s and the cooldown had passed, the button was on again; pressed by the same address: refused with `limit`, "try again in 59 minutes". The map stayed. | Pass |
+| An admin-stopped server is not started | `hd2sm server stop live`; a public restart posted while it was stopping was refused with `stopped_by_admin` (the store already said stopped), and the server stopped and stayed stopped: no game process afterwards. | Pass |
+| What was kept | `public_actions`: 5 rows (answering, players, done "from Alps3", limit, stopped_by_admin), all with the same 32-character hash and no address; one audit entry `public.next_map` (actor `public`, the hash, no address). | Pass |
+
+Not covered on the real server: a public restart of a hung or crashed server, which needs the server to
+hang or crash. fake-ds covered it: a hung fake-ds restarted from the page in 5d's try, and a crashed one in
+the 5e test (`tools/fake-ds/tests/public_site.rs`).
 
 ## Run 8 (2026-11-12): Phase 4 acceptance (4e), vanilla and modded side by side
 
