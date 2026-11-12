@@ -46,6 +46,26 @@
 </section>
 </div>
 
+{% if !p.mods.is_empty() %}
+<section>
+  <h2>Mods</h2>
+  <p class="hint">This server runs with these mods, in this order. Install the ones players need before joining.</p>
+  <table>
+    <thead><tr><th>Mod</th><th>Version</th><th>For players</th><th class="num">Size</th></tr></thead>
+    <tbody>
+    {% for m in p.mods %}
+    <tr>
+      <td>{% if let Some(home) = m.homepage %}<a href="{{ home }}" rel="nofollow noopener noreferrer">{{ m.name }}</a>{% else %}{{ m.name }}{% endif %}{% if !m.notes.is_empty() %}<div class="detail">{{ m.notes }}</div>{% endif %}</td>
+      <td class="mono">{{ m.version }}</td>
+      <td>{% match m.get %}{% when Some with (get) %}{% if m.players_need == "download" %}<a href="{{ get }}" download>Download</a>{% if let Some(sha) = m.sha256 %}<div class="detail mono sha" title="SHA-256">SHA-256 {{ sha }}</div>{% endif %}{% else %}<a href="{{ get }}" rel="nofollow noopener noreferrer">Get it here</a>{% endif %}{% when None %}<span class="muted">nothing (server only)</span>{% endmatch %}</td>
+      <td class="num">{% if let Some(size) = m.size %}{{ "{:.1}"|format(size.clone() as f64 / 1048576.0) }} MB{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+
 {% if let Some(c) = chart %}
 <section>
   <h2>Players, last 24 hours</h2>

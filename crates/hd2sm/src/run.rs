@@ -345,6 +345,8 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
                 trusted_proxies: public.trusted_proxies,
                 requests_per_minute: public.requests_per_minute,
                 title: public.title,
+                mods_dir: Some(settings.mods_dir.clone()),
+                downloads_per_hour: public.downloads_per_hour,
             },
         );
         let stop = until_stopped(stopped.clone());

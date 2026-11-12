@@ -71,7 +71,11 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   rotation, rules, description, the last 24 hours) and the same as JSON for community sites at
   `/api/public/servers`. It never shows a player's address, runs no scripts, and limits each visitor to
   120 requests a minute.
-- **Next:** 5c, mod downloads for players.
+- **Step 5c, mod downloads:** a server's page lists the mods it runs with and what players need of each;
+  packages stored in the library download from `/mods/<mod>/<version>/download` (resumable, with the
+  SHA-256 shown), packages hosted elsewhere are links. Only mods a listed or unlisted server uses are
+  offered, and each visitor may start 30 downloads an hour (`[public] downloads_per_hour`).
+- **Next:** 5d, the self-service actions (restart a hung server, next map on an empty one).
 
 **Phase 4, instances and mods, is done** (steps in `docs/02-plan.md`, Phase 4):
 

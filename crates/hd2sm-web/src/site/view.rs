@@ -6,8 +6,9 @@
 use hd2sm_core::access::Side;
 use hd2sm_core::metrics::Resolution;
 use hd2sm_core::model::{Profile, ServerId};
+use hd2sm_core::mods::ClientPackage;
 use hd2sm_core::public::{Listing, Paragraph, PublicSettings, paragraphs};
-use hd2sm_store::{ServerRecord, StoreError};
+use hd2sm_store::{ModRecord, ModVersionRecord, ServerRecord, StoreError};
 use hd2sm_supervisor::{ServerSnapshot, ServerState};
 use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
@@ -109,6 +110,52 @@ pub struct HistoryPoint {
     pub players: u16,
 }
 
+/// A mod a server runs with, and what players need of it.
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicMod {
+    pub slug: String,
+    pub name: String,
+    pub version: String,
+    /// `download` (from this site), `link` (hosted elsewhere) or `none` (the server only).
+    pub players_need: &'static str,
+    /// Where players get it: this site's download path, or the external link.
+    pub get: Option<String>,
+    pub size: Option<u64>,
+    pub sha256: Option<String>,
+    pub homepage: Option<String>,
+    /// The version's notes.
+    pub notes: String,
+}
+
+/// The download path of a mod version on this site.
+pub fn download_path(slug: &str, version: &str) -> String {
+    format!("/mods/{slug}/{version}/download")
+}
+
+fn public_mod(record: &ModRecord, version: &ModVersionRecord) -> PublicMod {
+    let (players_need, get, size, sha256) = match &version.client {
+        ClientPackage::None => ("none", None, None, None),
+        ClientPackage::Url { url } => ("link", Some(url.clone()), None, None),
+        ClientPackage::Server { size, sha256 } | ClientPackage::Zip { size, sha256 } => (
+            "download",
+            Some(download_path(&record.slug, &version.version)),
+            Some(*size),
+            Some(sha256.clone()),
+        ),
+    };
+    PublicMod {
+        slug: record.slug.clone(),
+        name: record.info.name.clone(),
+        version: version.version.clone(),
+        players_need,
+        get,
+        size,
+        sha256,
+        homepage: record.info.homepage.clone(),
+        notes: version.notes.clone(),
+    }
+}
+
 /// A server's own page.
 #[derive(Debug, Clone, Serialize)]
 pub struct PublicServerPage {
@@ -120,6 +167,8 @@ pub struct PublicServerPage {
     pub teams: Vec<PublicTeam>,
     pub rules: Vec<Rule>,
     pub history: Vec<HistoryPoint>,
+    /// The mods its game folder was built with, in order.
+    pub mods: Vec<PublicMod>,
 }
 
 fn yes_no(value: bool) -> String {
@@ -266,6 +315,48 @@ impl Context<'_> {
         })
     }
 
+    /// The mods a server's built instance has, with their library records.
+    async fn instance_mods(
+        &self,
+        server: ServerId,
+    ) -> Result<Vec<(ModRecord, ModVersionRecord)>, StoreError> {
+        let store = self.backend.store();
+        let Some(instance) = store.instance(server).await? else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for used in instance.mods {
+            let record = store.mod_by_slug(used.slug.clone()).await?;
+            let version = store.mod_version(used.mod_id, used.version.clone()).await?;
+            out.push((record, version));
+        }
+        Ok(out)
+    }
+
+    /// A mod version, if a listed or unlisted server runs with it (the public site offers nothing else
+    /// of the library).
+    pub async fn public_mod(
+        &self,
+        slug: &str,
+        version: &str,
+    ) -> Result<Option<(ModRecord, ModVersionRecord)>, StoreError> {
+        let store = self.backend.store();
+        for (id, settings) in store.all_public_settings().await? {
+            if !settings.listing.has_page() {
+                continue;
+            }
+            if let Some(found) = self
+                .instance_mods(id)
+                .await?
+                .into_iter()
+                .find(|(m, v)| m.slug == slug && v.version.eq_ignore_ascii_case(version))
+            {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
+    }
+
     /// The listed servers, by name.
     pub async fn overview(&self) -> Result<Vec<PublicServer>, StoreError> {
         let store = self.backend.store();
@@ -355,7 +446,14 @@ impl Context<'_> {
                 })
             })
             .collect();
+        let mods = self
+            .instance_mods(server.id)
+            .await?
+            .iter()
+            .map(|(record, version)| public_mod(record, version))
+            .collect();
         Ok(Some(PublicServerPage {
+            mods,
             description: paragraphs(&settings.description),
             rotation: profile
                 .as_ref()

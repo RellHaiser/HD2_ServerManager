@@ -6,17 +6,19 @@
 //! | `GET /` | the listed servers; reloads itself every 10 s (no script) |
 //! | `GET /s/{slug}` | a listed or unlisted server's page; hidden and unknown servers are 404 |
 //! | `GET /api/public/servers` · `GET /api/public/servers/{slug}` | the same as JSON, open to other sites (CORS) |
+//! | `GET /mods/{mod}/{version}/download` | a mod a listed or unlisted server runs with: its players' package (`server.zip` or `client.zip`), with `ETag` and `Range`; a package hosted elsewhere redirects there |
 //! | `GET /assets/site.css` | the stylesheet |
 //!
 //! Pages are built from snapshots and the store only, never by asking a game server, and kept for
 //! [`CACHE_FOR`], so a flood of visitors costs little. Each address gets [`PublicConfig::requests_per_minute`]
-//! requests a minute. No page or JSON carries an IP address: players come from the status query, never
-//! from the player table.
+//! requests a minute, and [`PublicConfig::downloads_per_hour`] downloads an hour. No page or JSON carries an
+//! IP address: players come from the status query, never from the player table.
 
 mod view;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,7 +32,7 @@ use axum::routing::get;
 use ipnet::IpNet;
 use jiff::Timestamp;
 
-pub use view::{PublicServer, PublicServerPage, PublicStatus};
+pub use view::{PublicMod, PublicServer, PublicServerPage, PublicStatus, download_path};
 
 use crate::backend::Backend;
 use view::Context;
@@ -49,6 +51,10 @@ pub struct PublicConfig {
     pub requests_per_minute: u32,
     /// The site's title.
     pub title: String,
+    /// The mod library, for downloads; without it there are none.
+    pub mods_dir: Option<PathBuf>,
+    /// Mod downloads one address may start per hour.
+    pub downloads_per_hour: u32,
 }
 
 impl Default for PublicConfig {
@@ -58,9 +64,15 @@ impl Default for PublicConfig {
             trusted_proxies: Vec::new(),
             requests_per_minute: 120,
             title: "Hidden & Dangerous 2 servers".into(),
+            mods_dir: None,
+            downloads_per_hour: 30,
         }
     }
 }
+
+/// The visitor's address, as the limit middleware worked it out.
+#[derive(Debug, Clone, Copy)]
+struct Visitor(Option<IpAddr>);
 
 /// Per-address token buckets.
 #[derive(Debug, Default)]
@@ -69,10 +81,22 @@ struct Limiter {
 }
 
 impl Limiter {
-    /// Takes one request from the address's bucket; `Err` with the seconds to wait when it is empty.
+    /// Takes one request from the address's bucket (`per_minute` a minute); `Err` with the seconds to wait
+    /// when it is empty.
     fn take(&self, ip: IpAddr, per_minute: u32, now: Instant) -> Result<(), u64> {
-        let capacity = f64::from(per_minute.max(1));
-        let per_second = capacity / 60.0;
+        self.take_within(ip, per_minute, Duration::from_secs(60), now)
+    }
+
+    /// The same for `count` per `window`.
+    fn take_within(
+        &self,
+        ip: IpAddr,
+        count: u32,
+        window: Duration,
+        now: Instant,
+    ) -> Result<(), u64> {
+        let capacity = f64::from(count.max(1));
+        let per_second = capacity / window.as_secs_f64().max(1.0);
         let mut buckets = self
             .buckets
             .lock()
@@ -103,6 +127,7 @@ pub struct Public {
     backend: Arc<dyn Backend>,
     config: PublicConfig,
     limiter: Limiter,
+    downloads: Limiter,
     cache: Mutex<Cache>,
 }
 
@@ -112,6 +137,7 @@ impl Public {
             backend,
             config,
             limiter: Limiter::default(),
+            downloads: Limiter::default(),
             cache: Mutex::new(Cache::default()),
         })
     }
@@ -189,6 +215,7 @@ pub fn router(public: Arc<Public>) -> Router {
         .route("/s/{slug}", get(server_page))
         .route("/api/public/servers", get(overview_json))
         .route("/api/public/servers/{slug}", get(server_json))
+        .route("/mods/{slug}/{version}/download", get(download))
         .route("/assets/site.css", get(stylesheet))
         .fallback(missing)
         .layer(middleware::from_fn_with_state(public.clone(), limit))
@@ -196,7 +223,7 @@ pub fn router(public: Arc<Public>) -> Router {
         .with_state(public)
 }
 
-async fn limit(State(public): State<Arc<Public>>, request: Request, next: Next) -> Response {
+async fn limit(State(public): State<Arc<Public>>, mut request: Request, next: Next) -> Response {
     let peer = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -219,7 +246,201 @@ async fn limit(State(public): State<Arc<Public>>, request: Request, next: Next) 
         }
         return response;
     }
+    request.extensions_mut().insert(Visitor(ip));
     next.run(request).await
+}
+
+fn too_many(wait: u64, what: &'static str) -> Response {
+    let mut response = (StatusCode::TOO_MANY_REQUESTS, what).into_response();
+    if let Ok(value) = HeaderValue::from_str(&wait.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
+}
+
+/// One byte range of a file of `len` bytes, from a `Range` header: `Ok(None)` for the whole file (no
+/// header, or a form this does not serve, such as several ranges), `Err` when the range cannot be served.
+fn byte_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()> {
+    let Some(spec) = header.and_then(|h| h.trim().strip_prefix("bytes=")) else {
+        return Ok(None);
+    };
+    if spec.contains(',') {
+        return Ok(None);
+    }
+    let (start, end) = spec.split_once('-').ok_or(())?;
+    let (start, end) = (start.trim(), end.trim());
+    let range = if start.is_empty() {
+        let suffix: u64 = end.parse().map_err(|_| ())?;
+        if suffix == 0 {
+            return Err(());
+        }
+        (len.saturating_sub(suffix), len.checked_sub(1).ok_or(())?)
+    } else {
+        let start: u64 = start.parse().map_err(|_| ())?;
+        let end = if end.is_empty() {
+            len.checked_sub(1).ok_or(())?
+        } else {
+            end.parse::<u64>()
+                .map_err(|_| ())?
+                .min(len.saturating_sub(1))
+        };
+        (start, end)
+    };
+    if range.0 > range.1 || range.0 >= len {
+        return Err(());
+    }
+    Ok(Some(range))
+}
+
+async fn download(
+    State(public): State<Arc<Public>>,
+    Path((slug, version)): Path<(String, String)>,
+    axum::Extension(visitor): axum::Extension<Visitor>,
+    request_headers: HeaderMap,
+) -> Response {
+    let found = match public.context().public_mod(&slug, &version).await {
+        Ok(found) => found,
+        Err(error) => {
+            tracing::error!("public download {slug} {version}: {error}");
+            return unavailable();
+        }
+    };
+    let (Some((record, version)), Some(library)) = (found, public.config.mods_dir.as_ref()) else {
+        return missing_page(&public);
+    };
+    let (file, sha256) = match &version.client {
+        hd2sm_core::mods::ClientPackage::Url { url } => {
+            return (
+                StatusCode::FOUND,
+                [(header::LOCATION, url.clone())],
+                "Hosted elsewhere.",
+            )
+                .into_response();
+        }
+        hd2sm_core::mods::ClientPackage::Server { sha256, .. } => {
+            (hd2sm_core::mods::SERVER_ZIP, sha256.clone())
+        }
+        hd2sm_core::mods::ClientPackage::Zip { sha256, .. } => {
+            (hd2sm_core::mods::CLIENT_ZIP, sha256.clone())
+        }
+        hd2sm_core::mods::ClientPackage::None => return missing_page(&public),
+    };
+    let etag = format!("\"{sha256}\"");
+    if request_headers
+        .get(header::IF_NONE_MATCH)
+        .is_some_and(|v| v.as_bytes() == etag.as_bytes())
+    {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+    }
+    if let Visitor(Some(ip)) = visitor
+        && let Err(wait) = public.downloads.take_within(
+            ip,
+            public.config.downloads_per_hour,
+            Duration::from_secs(3600),
+            Instant::now(),
+        )
+    {
+        return too_many(
+            wait,
+            "Too many downloads from your address: please try again later.",
+        );
+    }
+    let path = library.join(&record.slug).join(&version.version).join(file);
+    serve_file(
+        &path,
+        &format!("{}-{}.zip", record.slug, version.version),
+        etag,
+        &request_headers,
+    )
+    .await
+}
+
+async fn serve_file(
+    path: &std::path::Path,
+    filename: &str,
+    etag: String,
+    request_headers: &HeaderMap,
+) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    let mut file = match tokio::fs::File::open(path).await {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::error!("public download {}: {error}", path.display());
+            return unavailable();
+        }
+    };
+    let len = match file.metadata().await {
+        Ok(metadata) => metadata.len(),
+        Err(_) => return unavailable(),
+    };
+    // A range is only for the same file: If-Range must name it.
+    let same = request_headers
+        .get(header::IF_RANGE)
+        .is_none_or(|v| v.as_bytes() == etag.as_bytes());
+    let range = if same {
+        byte_range(
+            request_headers
+                .get(header::RANGE)
+                .and_then(|v| v.to_str().ok()),
+            len,
+        )
+    } else {
+        Ok(None)
+    };
+    let (status, start, end) = match range {
+        Ok(Some((start, end))) => (StatusCode::PARTIAL_CONTENT, start, end),
+        Ok(None) => (StatusCode::OK, 0, len.saturating_sub(1)),
+        Err(()) => {
+            return (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{len}"))],
+            )
+                .into_response();
+        }
+    };
+    let count = if len == 0 { 0 } else { end - start + 1 };
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return unavailable();
+    }
+    let stream = futures_util::stream::unfold((file, count), |(mut file, left)| async move {
+        if left == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u8; left.min(64 * 1024) as usize];
+        match file.read(&mut buffer).await {
+            Ok(0) => None,
+            Ok(read) => {
+                buffer.truncate(read);
+                Some((
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(buffer)),
+                    (file, left - read as u64),
+                ))
+            }
+            Err(error) => Some((Err(error), (file, 0))),
+        }
+    });
+    let mut response = Response::new(axum::body::Body::from_stream(stream));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    let mut set = |name, value: String| {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    };
+    set(header::CONTENT_TYPE, "application/zip".into());
+    set(header::CONTENT_LENGTH, count.to_string());
+    set(
+        header::CONTENT_DISPOSITION,
+        format!("attachment; filename=\"{filename}\""),
+    );
+    set(header::ETAG, etag);
+    set(header::ACCEPT_RANGES, "bytes".into());
+    set(header::CACHE_CONTROL, "public, max-age=86400".into());
+    if status == StatusCode::PARTIAL_CONTENT {
+        set(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+    }
+    response
 }
 
 /// No scripts at all, styles from the site only, never framed.
@@ -444,6 +665,30 @@ mod tests {
         assert!(limiter.take(ip, 3, start + Duration::from_secs(20)).is_ok());
         let other: IpAddr = "203.0.113.10".parse().unwrap();
         assert!(limiter.take(other, 3, start).is_ok(), "per address");
+    }
+
+    #[test]
+    fn byte_ranges() {
+        assert_eq!(byte_range(None, 100), Ok(None));
+        assert_eq!(byte_range(Some("bytes=0-9"), 100), Ok(Some((0, 9))));
+        assert_eq!(byte_range(Some("bytes=90-"), 100), Ok(Some((90, 99))));
+        assert_eq!(byte_range(Some("bytes=-5"), 100), Ok(Some((95, 99))));
+        assert_eq!(byte_range(Some("bytes=50-500"), 100), Ok(Some((50, 99))));
+        assert_eq!(
+            byte_range(Some("bytes=0-1,5-6"), 100),
+            Ok(None),
+            "several: the whole file"
+        );
+        assert_eq!(byte_range(Some("items=0-1"), 100), Ok(None));
+        for bad in [
+            "bytes=100-",
+            "bytes=9-3",
+            "bytes=-0",
+            "bytes=x-1",
+            "bytes=5",
+        ] {
+            assert_eq!(byte_range(Some(bad), 100), Err(()), "{bad}");
+        }
     }
 
     #[test]

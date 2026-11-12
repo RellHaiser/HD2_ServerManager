@@ -36,6 +36,7 @@
 //! key = "tls/public.key"
 //! trusted_proxies = []               # reverse proxies whose X-Forwarded-For is believed
 //! requests_per_minute = 120          # per visitor address
+//! downloads_per_hour = 30            # mod downloads per visitor address
 //!
 //! [mods]
 //! max_upload_mb = 1024               # the largest mod upload through the admin site (1–16384); larger
@@ -74,6 +75,7 @@ struct PublicSection {
     key: Option<PathBuf>,
     trusted_proxies: Vec<String>,
     requests_per_minute: u32,
+    downloads_per_hour: u32,
 }
 
 impl Default for PublicSection {
@@ -87,6 +89,7 @@ impl Default for PublicSection {
             key: None,
             trusted_proxies: Vec::new(),
             requests_per_minute: 120,
+            downloads_per_hour: 30,
         }
     }
 }
@@ -101,6 +104,7 @@ pub struct PublicSiteSettings {
     pub tls: Option<(PathBuf, PathBuf)>,
     pub trusted_proxies: Vec<IpNet>,
     pub requests_per_minute: u32,
+    pub downloads_per_hour: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -320,6 +324,9 @@ impl Settings {
         if !(10..=6000).contains(&section.requests_per_minute) {
             bail!("public.requests_per_minute must be 10–6000");
         }
+        if !(1..=1000).contains(&section.downloads_per_hour) {
+            bail!("public.downloads_per_hour must be 1–1000");
+        }
         let address = section
             .address
             .map(|a| a.trim().to_owned())
@@ -351,6 +358,7 @@ impl Settings {
             tls,
             trusted_proxies: nets("public.trusted_proxies", &section.trusted_proxies)?,
             requests_per_minute: section.requests_per_minute,
+            downloads_per_hour: section.downloads_per_hour,
         }))
     }
 
