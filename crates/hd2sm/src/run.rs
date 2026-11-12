@@ -107,7 +107,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
     use std::sync::Arc;
 
     use hd2sm_supervisor::{SystemClock, UdpProbe};
-    use hd2sm_web::admin::{self, Admin, AdminConfig};
+    use hd2sm_web::admin::{self, Admin, AdminConfig, players};
     use hd2sm_web::listener::{self, RustlsConfig, Transport};
     use hd2sm_web::live::{self, SAMPLE_EVERY};
     use hd2sm_win::WinHost;
@@ -238,6 +238,11 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
                         Ok(0) => {}
                         Ok(deleted) => tracing::debug!("deleted {deleted} old metric rollups"),
                         Err(error) => tracing::error!("deleting old metrics failed: {error}"),
+                    }
+                    match players::purge(&store, Timestamp::now()).await {
+                        Ok(0) => {}
+                        Ok(deleted) => tracing::debug!("deleted {deleted} old player visits"),
+                        Err(error) => tracing::error!("deleting old player visits failed: {error}"),
                     }
                 }
             }

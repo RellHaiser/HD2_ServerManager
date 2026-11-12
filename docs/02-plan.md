@@ -186,7 +186,7 @@ line limit). Map names are typed bare, so they also may not contain spaces or st
 | `base_installs`, `exe_profiles` | registered pristine installs; known exe hashes → addresses |
 | `mods`, `mod_versions` | metadata, server overlay zip, client package (file or https URL), hashes, sizes |
 | `instances`, `instance_mods`, `map_catalog` | per-server game folder, mod order, parsed `mpmaplist.txt` |
-| `player_sessions` | server, name, IP, slot, joined/left, kick reason (retention configurable) |
+| `player_sessions` | server, name, IP, slot, joined/left, kick reason (retention configurable). As built (3a): also the name's ban-style key, how the visit ended (`left`, `kicked`, `server_stopped`, `unknown`) and the ban it was kicked for; kept 90 days (a constant for now) |
 | `events` | per-server event log (state changes, crashes, kicks, map changes …) |
 | `audit_log` | who (user / public / system), from where, action, target, before/after JSON |
 | `public_actions` | server, action, hashed IP, result (for cooldowns and abuse review) |
@@ -474,7 +474,9 @@ core type.
 - Durations offered in the UI: 1 h, 1 day, 7 days, 30 days, custom date/time, permanent; "extend" and "make
   permanent" actions on existing bans.
 - **Ban from the live player list** pre-fills name, IP, server scope and a reason picker; **player history**
-  (search by name or IP) shows every name/IP pair seen, to catch alias changes.
+  (search by name or IP) shows every name/IP pair seen, to catch alias changes. As built (3a): name, IP
+  and server are pre-filled from the live list, the history and the alias list; the reason picker comes
+  with 3b.
 - In-game message: `<name> banned: <reason>` cut to 43 chars, optional second line with the expiry ("until
   12 Nov 18:00" / "permanent") and a configurable appeal hint ("Appeal: discord.gg/…").
 - Limitation (stated in the UI): the DS has no native ban command, so a banned player is kicked within ~2 s of
@@ -747,8 +749,12 @@ loopback API. Chat is `…/chat` (not `/asay`). Step 2e added the configuration 
 settings, `PATCH` of name and appeal hint, announcements, watchdog and schedules (table at the top of
 `crates/hd2sm-web/src/admin/config.rs`).
 
-Not yet: the SSE stream, metrics and doctor (2f). Creating and deleting servers, and changing their port,
-exe or folder, stay with the CLI until instances. Mods, base installs and instances come in Phase 4.
+Step 2f added the event stream, metrics and doctor routes; step 3a the player history
+(`GET /admin/api/players`, `GET /admin/api/players/aliases`; table at the top of
+`crates/hd2sm-web/src/admin/players.rs`).
+
+Not yet: creating and deleting servers, and changing their port, exe or folder, stay with the CLI until
+instances. Mods, base installs and instances come in Phase 4.
 
 The sketch:
 
@@ -991,6 +997,16 @@ Any/All, reason, expiry, revoke, extend) with expiry timers; whitelist; clan mod
 importers.
 *Done when*: name-only, IP-only and combined bans kick on a real DS; a 2-minute ban lifts on its own; names
 with spaces are kicked correctly.
+
+Steps:
+
+| Step | Contents | State |
+|---|---|---|
+| 3a Player history | Store schema 4: `player_sessions` (one row per visit: server, name and its ban-style key, IP, slot, joined, left, how it ended, the ban it was kicked for), indexed by name, IP, time and open visits; search by part of a name or a whole IP, paging, aliases (the names and IPs linked to a name through the IPs it used), purge of visits that ended over 90 days ago (hourly, in `hd2sm run`). The recorder in `hd2sm run` opens a visit on a join (a repeated join keeps the open one), marks it on the first kick (the visit ends when the player is gone, since a kick can fail), ends it on a leave, closes every open visit of a server when its process exits, and closes visits left open by a previous run when hd2sm starts (as "unknown"). API: `GET /admin/api/players?search=&server=&before=&limit=` (visits on the servers the user can see; IPs only with `players.view_ip`; an IP search only looks where the user sees IPs) and `GET /admin/api/players/aliases?name=` (`players.view_ip`, on those servers). Pages: Players (search, server filter, older visits, "other names", how each visit ended); a Ban… link on the live player list, the history and the alias list opens the bans page with the form filled in (name, the IP where the user sees it, the server); `/admin/bans?ban_name=&ban_ip=&ban_server=`. Tests: store, recorder against the mock host (joins, leaves, kick then leave, server stop, restart), API scoping, pages per role; matrix 84 routes. Tried in the browser against `hd2sm run` with fake-ds and an exe profile for it: visits with slots and IPs, the restart closing an open visit, aliases through a shared IP, a ban from the pre-filled form kicking the player and the visit ending "kicked (ban #2)", a server stop ending the last visit. | **done 2026-11-12** |
+| 3b Ban workflow | Extend and make permanent, expiring-soon filter, reason picker, a `ban_expired` event when a ban lifts. | next |
+| 3c Whitelist and clan mode | Per-server whitelist and clan mode (SM's auto-kick). How clan mode maps to the game's sides needs a live check. | planned |
+| 3d Importers | SM and spectre ban lists, `hd2sm import servermanager` / `spectre` with `--dry-run`. Tests use hand-written fixtures only (the reference configs hold real player data). | planned |
+| 3e Real-server acceptance | With a game client: name-only, IP-only and combined bans, a 2-minute ban lifting on its own, a name with spaces, clan mode. Needs the user and a client. | planned |
 
 ### Phase 4 — Instances and mods (M–L)
 

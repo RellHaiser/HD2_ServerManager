@@ -215,6 +215,14 @@ async fn pages_follow_the_roles() {
                 403,
             ),
             ("/admin/bans", manages_some_bans, 403),
+            ("/admin/players", true, 403),
+            (
+                "/admin/players?aliases=Player1",
+                [rig.alpha, rig.bravo]
+                    .into_iter()
+                    .any(|s| visible.includes(s) && allowed(P::PlayersViewIp, On::Server(s))),
+                403,
+            ),
             (
                 "/admin/users",
                 allowed(P::InstallUsers, On::Installation),
@@ -279,6 +287,11 @@ async fn pages_follow_the_roles() {
             dashboard.contains("href=\"/admin/bans\""),
             manages_some_bans,
             "bans link as {name}"
+        );
+        assert_eq!(
+            dashboard.contains("href=\"/admin/players\""),
+            visible.includes(rig.alpha) || visible.includes(rig.bravo),
+            "players link as {name}"
         );
         assert_eq!(
             dashboard.contains("data-host-tiles"),

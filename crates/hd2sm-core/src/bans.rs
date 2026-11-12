@@ -122,7 +122,8 @@ impl From<NameMatcher> for NameMatcherFields {
     }
 }
 
-fn normalize_name(name: &str) -> String {
+/// A player name as bans and the player history compare it: whitespace collapsed, lower case.
+pub fn normalize_name(name: &str) -> String {
     name.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")

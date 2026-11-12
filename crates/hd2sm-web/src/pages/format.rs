@@ -108,6 +108,42 @@ fn scalar(value: &serde_json::Value) -> String {
     }
 }
 
+/// `path?key=value&…`, values percent-encoded, empty values left out.
+pub fn link(path: &str, params: &[(&str, &str)]) -> String {
+    let query: Vec<String> = params
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(key, value)| format!("{key}={}", encode(value)))
+        .collect();
+    if query.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{}", query.join("&"))
+    }
+}
+
+/// Percent-encodes everything but unreserved characters (RFC 3986).
+fn encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The bans page with its form filled in: a name, an IP (empty when unknown or hidden) and the server's
+/// URL name (empty: let the user choose).
+pub fn ban_link(name: &str, ip: &str, server: &str) -> String {
+    link(
+        "/admin/bans",
+        &[("ban_name", name), ("ban_ip", ip), ("ban_server", server)],
+    )
+}
+
 /// `player_kicked` → "player kicked".
 pub fn words(snake: &str) -> String {
     snake.replace(['_', '.'], " ")
@@ -151,6 +187,11 @@ mod tests {
             "name: Player1, slot: 3"
         );
         assert_eq!(words("player_kicked"), "player kicked");
+        assert_eq!(
+            ban_link("[TAG] Ace & co", "192.0.2.1", "alpha"),
+            "/admin/bans?ban_name=%5BTAG%5D%20Ace%20%26%20co&ban_ip=192.0.2.1&ban_server=alpha"
+        );
+        assert_eq!(link("/admin/players", &[("search", "")]), "/admin/players");
         assert_eq!(
             detail(&serde_json::json!({
                 "from": { "state": "stopped" },

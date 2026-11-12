@@ -21,6 +21,8 @@
 //! | `POST …/players/{slot}/kick` | `players.kick` |
 //! | `GET …/events` · `GET /admin/api/events` | `server.logs` (on every server for the latter) |
 //! | `GET /admin/api/bans` · `POST /admin/api/bans` · `POST /admin/api/bans/{id}/revoke` | `bans.view` / `bans.global.manage` / `bans.server.manage` by scope |
+//! | `GET /admin/api/players?search=&server=&before=&limit=` (player history) | `server.view` per server (IPs and IP searches: `players.view_ip`) |
+//! | `GET /admin/api/players/aliases?name=` | `players.view_ip`, on the servers where the user has it |
 //! | `GET/POST …/servers/{slug}/profiles` · `GET/PUT/DELETE …/profiles/{id}` · `POST …/activate` · `…/duplicate` | `server.config` |
 //! | `GET …/maps` · `GET …/settings` · `PATCH /admin/api/servers/{slug}` · `PUT …/announcements` · `PUT …/watchdog` · `POST/DELETE …/schedules` | `server.config` |
 //! | `GET /admin/api/users[/{id}]` | `install.users` |
@@ -34,6 +36,7 @@ pub mod account;
 pub(crate) mod bans;
 pub(crate) mod config;
 mod monitor;
+pub mod players;
 pub(crate) mod servers;
 pub mod session;
 mod users;
@@ -317,6 +320,8 @@ pub fn router(admin: Arc<Admin>) -> Router {
         .route("/admin/api/events", get(servers::all_events))
         .route("/admin/api/bans", get(bans::list).post(bans::create))
         .route("/admin/api/bans/{id}/revoke", post(bans::revoke))
+        .route("/admin/api/players", get(players::list))
+        .route("/admin/api/players/aliases", get(players::aliases))
         .route("/admin/api/users", get(users::list).post(users::create))
         .route(
             "/admin/api/users/{id}",

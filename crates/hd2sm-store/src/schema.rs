@@ -147,6 +147,25 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX metrics_by_age ON metrics (resolution, at);
     "#,
+    // 4: player history (Phase 3): one row per visit of a player to a server.
+    r#"
+    CREATE TABLE player_sessions (
+        id         INTEGER PRIMARY KEY,
+        server_id  INTEGER NOT NULL REFERENCES servers (id) ON DELETE CASCADE,
+        name       TEXT NOT NULL,
+        name_key   TEXT NOT NULL,
+        ip         TEXT,
+        slot       INTEGER,
+        joined_at  INTEGER NOT NULL,
+        left_at    INTEGER,
+        ended      TEXT,
+        kicked_ban INTEGER
+    ) STRICT;
+    CREATE INDEX player_sessions_by_name ON player_sessions (name_key);
+    CREATE INDEX player_sessions_by_ip ON player_sessions (ip);
+    CREATE INDEX player_sessions_by_time ON player_sessions (joined_at);
+    CREATE INDEX player_sessions_open ON player_sessions (server_id, left_at);
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

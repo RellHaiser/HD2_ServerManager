@@ -6,9 +6,9 @@
   <h2>Ban someone</h2>
   <form class="stack" hx-post="/admin/api/bans" hx-swap="none" data-then="reload" data-done="Banned.">
     <div class="grid2">
-      <label>Player name <input name="name" maxlength="64" autocomplete="off">
+      <label>Player name <input name="name" maxlength="64" autocomplete="off" value="{{ prefill.name }}">
         <span class="hint">The whole name, ignoring case and extra spaces.</span></label>
-      <label>IP address or range <input name="ip" class="mono" maxlength="18" autocomplete="off" placeholder="198.51.100.7, 198.51.100.0/24 or 198.51.100.*">
+      <label>IP address or range <input name="ip" class="mono" maxlength="18" autocomplete="off" placeholder="198.51.100.7, 198.51.100.0/24 or 198.51.100.*" value="{{ prefill.ip }}">
         <span class="hint">Needs a server build whose player table hd2sm can read.</span></label>
     </div>
     <div class="actions">
@@ -16,10 +16,10 @@
       <label class="check"><input type="checkbox" name="match_all"> With both a name and an IP: only when both match</label>
     </div>
     <div class="grid2">
-      <label>Reason <input name="reason" maxlength="200" required autocomplete="off">
+      <label>Reason <input name="reason" maxlength="200" required autocomplete="off"{% if prefill.is_set() %} autofocus{% endif %}>
         <span class="hint">Shown to the player in game (cut to 43 characters).</span></label>
       <div class="grid2">
-        <label>Where <select name="server">{% for t in targets %}<option value="{{ t.0 }}">{{ t.1 }}</option>{% endfor %}</select></label>
+        <label>Where <select name="server">{% for t in targets %}<option value="{{ t.0 }}"{% if prefill.is_set() && prefill.server == t.0 %} selected{% endif %}>{{ t.1 }}</option>{% endfor %}</select></label>
         <label>For <select name="minutes" data-number>
           <option value="60">1 hour</option>
           <option value="1440">1 day</option>

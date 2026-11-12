@@ -13,7 +13,7 @@ use hd2sm_core::host::{PlayerTable, SlotPlayer};
 use hd2sm_core::model::{Actor, DesiredState, GamePort, Profile, ServerId, Style};
 use hd2sm_core::secrets::PlainSealer;
 use hd2sm_query::{QueryError, QueryResult, ServerStatus};
-use hd2sm_store::{EventQuery, NewServer, Store};
+use hd2sm_store::{EventQuery, NewServer, PlayerQuery, PlayerSession, Store, VisitEnd};
 use hd2sm_supervisor::{ServerState, StatusProbe, TokioClock};
 use hd2sm_win::mock::MockHost;
 use jiff::tz::TimeZone;
@@ -94,6 +94,32 @@ impl Rig {
     fn typed(&self) -> Vec<String> {
         let pid = *self.host.pids().last().unwrap();
         self.host.server(pid).unwrap().typed
+    }
+
+    /// Player visits, oldest first.
+    async fn visits(&self) -> Vec<PlayerSession> {
+        let mut visits = self
+            .store
+            .player_sessions(PlayerQuery::default())
+            .await
+            .unwrap();
+        visits.reverse();
+        visits
+    }
+
+    fn set_players(&self, players: &[(u8, &str, [u8; 4])]) {
+        let pid = *self.host.pids().last().unwrap();
+        let players = players
+            .iter()
+            .map(|(slot, name, ip)| SlotPlayer {
+                slot: *slot,
+                name: (*name).into(),
+                ip: Some(Ipv4Addr::from(*ip)),
+                in_game: true,
+            })
+            .collect();
+        self.host
+            .update(pid, |s| s.players = PlayerTable::Slots(players));
     }
 
     async fn event_kinds(&self) -> Vec<String> {
@@ -248,7 +274,70 @@ async fn stored_bans_kick_and_count_hits() {
     let kicks = rig.typed().iter().filter(|l| *l == "kickplayer 3").count();
     assert_eq!(kicks, 3, "{:?}", rig.typed());
     assert_eq!(rig.store.ban(ban.id).await.unwrap().hits, 1);
+    // The visit is marked by the kick and ends as kicked once the player is gone.
+    let visits = rig.visits().await;
+    assert_eq!(visits.len(), 1);
+    assert_eq!(
+        (visits[0].kicked_ban, visits[0].left_at),
+        (Some(ban.id), None)
+    );
+    rig.set_players(&[]);
+    wait(6).await;
+    let visits = rig.visits().await;
+    assert_eq!(visits[0].ended, Some(VisitEnd::Kicked));
+    assert!(visits[0].left_at.is_some());
     daemon.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn player_history_follows_joins_leaves_stops_and_restarts() {
+    let rig = Rig::new().await;
+    let first = rig.daemon().await;
+    wait(1).await;
+    rig.set_players(&[
+        (0, "Alpha One", [192, 0, 2, 1]),
+        (1, "Bravo", [192, 0, 2, 2]),
+    ]);
+    wait(6).await;
+    rig.set_players(&[(0, "Alpha One", [192, 0, 2, 1])]);
+    wait(6).await;
+    let visits = rig.visits().await;
+    let summary: Vec<_> = visits
+        .iter()
+        .map(|v| (v.name.as_str(), v.slot, v.ended))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("Alpha One", Some(0), None),
+            ("Bravo", Some(1), Some(VisitEnd::Left))
+        ]
+    );
+    assert_eq!(visits[0].ip, Some(Ipv4Addr::new(192, 0, 2, 1)));
+
+    // hd2sm restarts while the server keeps running: the open visit is closed as unknown and a new one
+    // opens when the player is seen again.
+    first.shutdown().await;
+    let second = rig.daemon().await;
+    wait(6).await;
+    let visits = rig.visits().await;
+    assert_eq!(visits.len(), 3, "{visits:?}");
+    assert_eq!(visits[0].ended, Some(VisitEnd::Unknown));
+    assert_eq!(
+        (visits[2].name.as_str(), visits[2].ended),
+        ("Alpha One", None)
+    );
+
+    // The server stops with the player on it.
+    rig.store
+        .set_desired(rig.server, DesiredState::Stopped)
+        .await
+        .unwrap();
+    wait(5).await;
+    assert_eq!(state(&second, rig.server).await, Some(ServerState::Stopped));
+    let visits = rig.visits().await;
+    assert_eq!(visits[2].ended, Some(VisitEnd::ServerStopped));
+    second.shutdown().await;
 }
 
 async fn call(

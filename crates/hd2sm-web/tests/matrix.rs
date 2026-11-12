@@ -34,6 +34,8 @@ enum Needs {
     /// Creating or revoking a server's ban: visible, and `bans.server.manage` on it or
     /// `bans.global.manage`.
     ServerBanManage(Target),
+    /// Searching player history by IP, or aliases: `players.view_ip` on some server the user can see.
+    ViewIpSomewhere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -151,6 +153,19 @@ fn cases(w: &World) -> Vec<Case> {
             Perm(P::ServerLogs, EveryServer),
         ),
         case("GET", "/admin/api/bans", None, BanList),
+        case("GET", "/admin/api/players", None, Anyone),
+        case(
+            "GET",
+            "/admin/api/players?search=198.51.100.7",
+            None,
+            ViewIpSomewhere,
+        ),
+        case(
+            "GET",
+            "/admin/api/players/aliases?name=Player1",
+            None,
+            ViewIpSomewhere,
+        ),
         case(
             "POST",
             "/admin/api/bans",
@@ -294,6 +309,18 @@ fn cases(w: &World) -> Vec<Case> {
             ),
             case(
                 "GET",
+                format!("/admin/api/players?server={slug}"),
+                None,
+                Perm(P::ServerView, target),
+            ),
+            case(
+                "GET",
+                format!("/admin/api/players?server={slug}&search=198.51.100.7"),
+                None,
+                Perm(P::PlayersViewIp, target),
+            ),
+            case(
+                "GET",
                 format!("{server}/events"),
                 None,
                 Perm(P::ServerLogs, target),
@@ -368,6 +395,11 @@ fn expect(assignments: &[Assignment], needs: Needs, w: &World) -> Outcome {
     };
     match needs {
         Needs::Anyone => Outcome::Allowed,
+        Needs::ViewIpSomewhere => verdict(
+            [w.rig.alpha, w.rig.bravo]
+                .into_iter()
+                .any(|s| visible.includes(s) && allowed(P::PlayersViewIp, On::Server(s))),
+        ),
         Needs::BanList => verdict(
             allowed(P::BansView, On::Installation)
                 || [w.rig.alpha, w.rig.bravo].into_iter().any(manages),

@@ -214,6 +214,8 @@ pub(crate) struct PlayerRow {
     pub loading: bool,
     /// The slot, when the user may kick and the player is in the game.
     pub kick: Option<u8>,
+    /// The bans page filled in for this player, when the user may ban on this server.
+    pub ban: Option<String>,
 }
 
 /// The live part of the server page.
@@ -229,6 +231,9 @@ fn live(me: &SignedIn, server: &ServerView, now: Timestamp) -> Live {
     let c = card(me, server, now);
     let show_ips = me.can(Permission::PlayersViewIp, On::Server(server.id));
     let can_kick = me.can(Permission::PlayersKick, On::Server(server.id));
+    let can_ban = crate::admin::bans::manages(me, server.id);
+    let ban =
+        |name: &str, ip: &str| can_ban.then(|| super::format::ban_link(name, ip, &server.slug));
     let mut out = Live {
         c,
         rows: Vec::new(),
@@ -273,6 +278,14 @@ fn live(me: &SignedIn, server: &ServerView, now: Timestamp) -> Live {
                     ip: slot.ip.map(|ip| ip.to_string()).unwrap_or_default(),
                     loading: !slot.in_game,
                     kick: (can_kick && slot.in_game).then_some(slot.slot),
+                    ban: ban(
+                        &slot.name,
+                        &slot
+                            .ip
+                            .filter(|_| show_ips)
+                            .map(|ip| ip.to_string())
+                            .unwrap_or_default(),
+                    ),
                 });
             }
         }
@@ -292,6 +305,7 @@ fn live(me: &SignedIn, server: &ServerView, now: Timestamp) -> Live {
                     ip: String::new(),
                     loading: false,
                     kick: None,
+                    ban: ban(&player.name, ""),
                 });
             }
         }

@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 3);
+        assert_eq!(store.schema_version().await.unwrap(), 4);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 3);
+    assert_eq!(store.schema_version().await.unwrap(), 4);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 3
+            known: 4
         })
     ));
 }
@@ -717,4 +717,242 @@ async fn metric_rollups_are_stored_queried_and_purged() {
         .await
         .unwrap();
     assert_eq!(quarter.len(), 1, "other resolutions are kept");
+}
+
+#[tokio::test]
+async fn player_visits_open_close_and_search() {
+    use hd2sm_store::{PlayerQuery, VisitEnd};
+    use std::net::Ipv4Addr;
+
+    let store = memory().await;
+    let alpha = store
+        .create_server(server("alpha", 11001))
+        .await
+        .unwrap()
+        .id;
+    let bravo = store
+        .create_server(server("bravo", 12001))
+        .await
+        .unwrap()
+        .id;
+    let ip1 = Some(Ipv4Addr::new(192, 0, 2, 10));
+    let ip2 = Some(Ipv4Addr::new(198, 51, 100, 7));
+
+    let first = store
+        .player_joined(alpha, "Ace  Pilot".into(), ip1, Some(0), t(0))
+        .await
+        .unwrap();
+    let again = store
+        .player_joined(alpha, "ace pilot".into(), ip1, Some(0), t(5))
+        .await
+        .unwrap();
+    assert_eq!(first, again, "a repeated join keeps the open visit");
+    store
+        .player_joined(bravo, "Ace Pilot".into(), ip1, Some(3), t(10))
+        .await
+        .unwrap();
+    store
+        .player_joined(alpha, "Rook_1".into(), ip2, None, t(20))
+        .await
+        .unwrap();
+    store
+        .player_joined(alpha, "NoIp".into(), None, None, t(25))
+        .await
+        .unwrap();
+
+    assert!(
+        store
+            .player_left(alpha, "ACE PILOT".into(), ip1, t(30))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !store
+            .player_left(alpha, "Ace Pilot".into(), ip1, t(31))
+            .await
+            .unwrap(),
+        "no open visit left"
+    );
+    // A kick marks the visit; leaving ends it as kicked.
+    assert!(
+        store
+            .player_kicked(alpha, "Rook_1".into(), ip2, BanId(7))
+            .await
+            .unwrap()
+    );
+    store
+        .player_kicked(alpha, "Rook_1".into(), ip2, BanId(8))
+        .await
+        .unwrap();
+    store
+        .player_left(alpha, "Rook_1".into(), ip2, t(40))
+        .await
+        .unwrap();
+    // The server stops with players on it.
+    assert_eq!(
+        store
+            .close_visits(Some(alpha), t(50), VisitEnd::ServerStopped)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let all = store.player_sessions(PlayerQuery::default()).await.unwrap();
+    let summary: Vec<_> = all
+        .iter()
+        .map(|v| (v.name.as_str(), v.server, v.ended, v.kicked_ban))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("NoIp", alpha, Some(VisitEnd::ServerStopped), None),
+            ("Rook_1", alpha, Some(VisitEnd::Kicked), Some(BanId(7))),
+            ("Ace Pilot", bravo, None, None),
+            ("Ace  Pilot", alpha, Some(VisitEnd::Left), None),
+        ]
+    );
+    assert_eq!(all[3].left_at, Some(t(30)));
+    assert_eq!(all[3].slot, Some(0));
+
+    let search = |text: &str, servers: Option<Vec<ServerId>>| {
+        let store = store.clone();
+        let text = text.to_owned();
+        async move {
+            store
+                .player_sessions(PlayerQuery {
+                    search: Some(text),
+                    servers,
+                    ..PlayerQuery::default()
+                })
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|v| v.name)
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(search("  pilot ", None).await, ["Ace Pilot", "Ace  Pilot"]);
+    assert_eq!(search("ace pilot", Some(vec![alpha])).await, ["Ace  Pilot"]);
+    assert_eq!(search("rook_", None).await, ["Rook_1"]);
+    assert!(search("_", None).await.contains(&"Rook_1".to_owned()));
+    assert_eq!(
+        search("%", None).await,
+        Vec::<String>::new(),
+        "LIKE wildcards are literal"
+    );
+    assert_eq!(search("198.51.100.7", None).await, ["Rook_1"]);
+    assert_eq!(
+        search("198.51.100", None).await,
+        Vec::<String>::new(),
+        "IPs match whole"
+    );
+    assert!(search("pilot", Some(vec![])).await.is_empty());
+
+    let page = store
+        .player_sessions(PlayerQuery {
+            before_id: Some(all[1].id),
+            limit: 1,
+            ..PlayerQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].id, all[2].id);
+
+    // hd2sm restarted: what is still open closes as unknown.
+    assert_eq!(
+        store
+            .close_visits(None, t(60), VisitEnd::Unknown)
+            .await
+            .unwrap(),
+        1
+    );
+    // Old visits go; deleting a server takes its visits with it.
+    assert_eq!(store.purge_player_sessions(t(35)).await.unwrap(), 1);
+    store.delete_server(bravo).await.unwrap();
+    assert_eq!(
+        store
+            .player_sessions(PlayerQuery::default())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn player_aliases_link_names_through_ips() {
+    use std::net::Ipv4Addr;
+
+    let store = memory().await;
+    let alpha = store
+        .create_server(server("alpha", 11001))
+        .await
+        .unwrap()
+        .id;
+    let bravo = store
+        .create_server(server("bravo", 12001))
+        .await
+        .unwrap()
+        .id;
+    let ip1 = Some(Ipv4Addr::new(192, 0, 2, 10));
+    let ip2 = Some(Ipv4Addr::new(192, 0, 2, 11));
+    let ip3 = Some(Ipv4Addr::new(203, 0, 113, 5));
+    let visit = |server, name: &str, ip, at| {
+        let store = store.clone();
+        let name = name.to_owned();
+        async move {
+            store
+                .player_joined(server, name.clone(), ip, None, t(at))
+                .await
+                .unwrap();
+            store
+                .player_left(server, name, ip, t(at + 1))
+                .await
+                .unwrap();
+        }
+    };
+    visit(alpha, "Ghost", ip1, 0).await;
+    visit(alpha, "Ghost", ip1, 10).await;
+    visit(alpha, "Spectre", ip1, 20).await;
+    visit(bravo, "ghost", ip2, 30).await;
+    visit(bravo, "Wraith", ip2, 40).await;
+    visit(alpha, "Stranger", ip3, 50).await;
+    visit(alpha, "NoIp", None, 60).await;
+
+    let aliases = store.player_aliases("GHOST".into(), None).await.unwrap();
+    let pairs: Vec<_> = aliases
+        .iter()
+        .map(|a| (a.name.as_str(), a.ip.to_string(), a.visits))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("Wraith", "192.0.2.11".to_owned(), 1),
+            ("ghost", "192.0.2.11".to_owned(), 1),
+            ("Spectre", "192.0.2.10".to_owned(), 1),
+            ("Ghost", "192.0.2.10".to_owned(), 2),
+        ]
+    );
+    assert_eq!(aliases[3].last_seen, t(10));
+
+    let scoped = store
+        .player_aliases("ghost".into(), Some(vec![alpha]))
+        .await
+        .unwrap();
+    assert_eq!(scoped.len(), 2, "only what the given servers saw");
+    assert!(
+        store
+            .player_aliases("NoIp".into(), None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .player_aliases("ghost".into(), Some(vec![]))
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

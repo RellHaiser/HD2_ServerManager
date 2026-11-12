@@ -39,8 +39,15 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   - Pages update live through a per-user event stream.
   - `hd2sm doctor` (also a Doctor page) checks DirectPlay, the CD key, the GameSpy hosts entries, the
     session, certificates, server builds and ports, without changing anything.
-- **Next:** Phase 3, players and bans (player history, whitelist, clan mode, ban and config import), or
-  Phase 4, instances and mods. Both build on Phase 1 and can come in either order.
+
+**Phase 3, players and bans, is under way** (steps in `docs/02-plan.md`, Phase 3):
+
+- **Step 3a, player history:** `hd2sm run` records every visit (name, IP, slot, when, and how it ended:
+  left, kicked by a ban, server stopped). The Players page searches it by name or IP and shows the other
+  names seen from a player's IPs. IPs and IP searches need `players.view_ip`. Visits are kept 90 days.
+  A Ban… button on the live player list and in the history opens the ban form already filled in.
+- **Next:** 3b, the ban workflow (extend, make permanent, expiring soon, reason picker). Then the
+  whitelist and clan mode, importers, and a real-server check with a game client.
 
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and

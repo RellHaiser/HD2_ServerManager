@@ -6,7 +6,9 @@
 //!   five seconds (picking up CLI changes) and right after the API changes something, so the CLI and
 //!   the API both work by editing the store.
 //! - The **recorder** writes supervisor events to the store's event log, keeps the process records used
-//!   for takeover current, and counts ban hits.
+//!   for takeover current, counts ban hits, and keeps the player history (visits open on a join, are
+//!   marked by a kick, and close when the player leaves or the server stops; visits left open by a
+//!   previous run close when hd2sm starts, since what happened meanwhile is unknown).
 //! - Bans in force are reloaded on a timer and after every ban change.
 
 use std::collections::{HashMap, HashSet};
@@ -16,7 +18,7 @@ use std::time::Duration;
 use hd2sm_core::config::ServerSpec;
 use hd2sm_core::host::DsHost;
 use hd2sm_core::model::ServerId;
-use hd2sm_store::{NewEvent, Store, StoreError};
+use hd2sm_store::{NewEvent, Store, StoreError, VisitEnd};
 use hd2sm_supervisor::{
     Clock, Command, Event, EventKind, ServerSnapshot, StatusProbe, Supervisor, SupervisorError,
 };
@@ -57,6 +59,12 @@ impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
         time_zone: TimeZone,
         probes: impl Fn() -> P + Send + Sync + 'static,
     ) -> anyhow::Result<Arc<Self>> {
+        let closed = store
+            .close_visits(None, clock.now(), VisitEnd::Unknown)
+            .await?;
+        if closed > 0 {
+            tracing::info!("closed {closed} player visits left open by the previous run");
+        }
         let supervisor = Supervisor::new(host, clock.clone(), time_zone);
         let recorder = tokio::spawn(record(store.clone(), supervisor.events()));
         let daemon = Arc::new(Self {
@@ -313,13 +321,44 @@ async fn apply(store: &Store, event: &Event) {
         }
         EventKind::ProcessExited { .. } => {
             tracing::info!(server = server.0, "{detail}");
-            store.clear_process(server).await
+            match store.clear_process(server).await {
+                Ok(()) => store
+                    .close_visits(Some(server), event.at, VisitEnd::ServerStopped)
+                    .await
+                    .map(drop),
+                Err(error) => Err(error),
+            }
+        }
+        EventKind::PlayerJoined { slot, name, ip } => {
+            tracing::info!(server = server.0, "{detail}");
+            store
+                .player_joined(server, name.clone(), *ip, *slot, event.at)
+                .await
+                .map(drop)
+        }
+        EventKind::PlayerLeft { name, ip } => {
+            tracing::info!(server = server.0, "{detail}");
+            store
+                .player_left(server, name.clone(), *ip, event.at)
+                .await
+                .map(drop)
         }
         // One hit per visit: retries of the same kick are not new hits.
-        EventKind::PlayerKicked { ban, attempt, .. } => {
+        EventKind::PlayerKicked {
+            name,
+            ip,
+            ban,
+            attempt,
+        } => {
             tracing::info!(server = server.0, "{detail}");
             if *attempt == 1 {
-                store.record_ban_hit(*ban, server, event.at).await
+                match store.record_ban_hit(*ban, server, event.at).await {
+                    Ok(()) => store
+                        .player_kicked(server, name.clone(), *ip, *ban)
+                        .await
+                        .map(drop),
+                    Err(error) => Err(error),
+                }
             } else {
                 Ok(())
             }

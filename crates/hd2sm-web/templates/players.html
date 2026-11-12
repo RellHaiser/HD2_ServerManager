@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Players</h1>
+{% if !aliases_for.is_empty() %}
+<section class="panel">
+  <h2>Names and IPs linked to {{ aliases_for }}</h2>
+  <p class="hint">Every name seen from an IP address that {{ aliases_for }} used, on the servers where you may see IPs. Several people can share an address (a household, a provider's NAT), so treat a match as a lead, not proof.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Name</th><th>IP</th><th class="num">Visits</th><th>Last seen</th><th></th></tr></thead>
+    <tbody>
+    {% for a in aliases %}
+    <tr>
+      <td><a href="{{ a.name_link }}">{{ a.name }}</a></td>
+      <td class="mono"><a href="{{ a.ip_link }}">{{ a.ip }}</a></td>
+      <td class="num">{{ a.visits }}</td>
+      <td>{{ a.last_seen }}</td>
+      <td>{% if let Some(href) = a.ban %}<a class="button small" href="{{ href }}">Ban…</a>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="empty">No visit of {{ aliases_for }} with a known IP address.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+<section class="panel">
+  <form class="inline" method="get" action="/admin/players">
+    <label>Server <select name="server">
+      <option value="">all I can see</option>
+      {% for s in servers %}<option value="{{ s.0 }}"{% if server == s.0 %} selected{% endif %}>{{ s.1 }}</option>{% endfor %}
+    </select></label>
+    <label>Search <input name="search" value="{{ search }}" placeholder="{% if show_ips %}part of a name, or an IP address{% else %}part of a name{% endif %}"></label>
+    <button>Show</button>
+  </form>
+  <p class="hint">Every visit, newest first, kept for {{ keep_days }} days. Names match ignoring case and extra spaces.{% if show_ips %} An IP address matches whole.{% endif %}</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Name</th>{% if show_ips %}<th>IP</th>{% endif %}<th>Server</th><th class="num">Slot</th><th>Joined</th><th>For</th><th>Ended</th><th></th></tr></thead>
+    <tbody>
+    {% for v in rows %}
+    <tr>
+      <td><a href="{{ v.name_link }}">{{ v.name }}</a>{% if let Some(href) = v.aliases_link %} <a class="detail" href="{{ href }}">other names</a>{% endif %}</td>
+      {% if show_ips %}<td class="mono">{% if v.ip_hidden %}<span class="muted">hidden</span>{% else %}{{ v.ip }}{% endif %}</td>{% endif %}
+      <td><a href="{{ v.server_link }}">{{ v.server }}</a></td>
+      <td class="num">{{ v.slot }}</td>
+      <td>{{ v.joined }}</td>
+      <td>{{ v.length }}</td>
+      <td>{% if v.on_now %}<span class="state running">{{ v.ended }}</span>{% else %}{{ v.ended }}{% endif %}</td>
+      <td>{% if let Some(href) = v.ban %}<a class="button small" href="{{ href }}">Ban…</a>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="8" class="empty">{% if search.is_empty() %}No visits recorded yet.{% else %}No visits match.{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if let Some(href) = older %}<p class="pager"><a href="{{ href }}">Older visits</a></p>{% endif %}
+</section>
+{% endblock %}

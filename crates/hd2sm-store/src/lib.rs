@@ -13,6 +13,7 @@
 //! - [`users`] — accounts with role assignments, login sessions and one-time tokens (Phase 2).
 //! - [`audit`] — the append-only audit log (Phase 2).
 //! - [`metrics`] — minute and quarter-hour metric rollups (Phase 2).
+//! - [`players`] — player history: visits with name, IP and how they ended; aliases (Phase 3).
 //!
 //! Still to come: mods and instances (Phase 4).
 
@@ -22,6 +23,7 @@ pub mod audit;
 pub mod bans;
 pub mod events;
 pub mod metrics;
+pub mod players;
 mod schema;
 pub mod servers;
 pub mod settings;
@@ -43,6 +45,7 @@ pub use audit::{AuditQuery, AuditRecord, NewAudit};
 pub use bans::{BanQuery, BanRecord};
 pub use events::{EventQuery, EventRecord, NewEvent};
 pub use metrics::MetricRow;
+pub use players::{Alias, PlayerQuery, PlayerSession, VisitEnd};
 pub use servers::{NewServer, ProfileRecord, ServerRecord};
 pub use users::{NewSession, SessionRecord, SessionStage, TokenPurpose, TokenRecord, UserRecord};
 

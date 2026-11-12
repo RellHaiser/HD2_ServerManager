@@ -137,7 +137,7 @@ button, .button {
 button:hover, .button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 button.danger { color: var(--bad); }
-button.small { padding: 0.15rem 0.5rem; font-size: 0.85rem; }
+button.small, .button.small { padding: 0.15rem 0.5rem; font-size: 0.85rem; }
 button.htmx-request { opacity: 0.6; cursor: progress; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 

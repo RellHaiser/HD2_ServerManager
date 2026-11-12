@@ -17,6 +17,7 @@ pub(crate) mod assets;
 mod config;
 mod format;
 mod manage;
+mod players;
 mod servers;
 
 use std::ops::Deref;
@@ -57,6 +58,7 @@ pub(crate) fn routes() -> Router<Arc<Admin>> {
             get(servers::events_fragment),
         )
         .route("/admin/bans", get(manage::bans))
+        .route("/admin/players", get(players::players))
         .route("/admin/users", get(manage::users))
         .route("/admin/audit", get(manage::audit))
         .route("/admin/doctor", get(manage::doctor))
@@ -92,6 +94,9 @@ impl PageMeta {
 
     pub fn signed_in(me: &SignedIn, title: &str, current: &str) -> Self {
         let mut links = vec![("/admin/", "Servers")];
+        if sees_any_server(me) {
+            links.push(("/admin/players", "Players"));
+        }
         if can_list_bans(me) {
             links.push(("/admin/bans", "Bans"));
         }
@@ -135,6 +140,14 @@ pub(crate) async fn server_names(
         .into_iter()
         .map(|s| (s.id, s.settings.name))
         .collect())
+}
+
+/// Whether the user can see at least one server (all of them, or some).
+pub(crate) fn sees_any_server(me: &SignedIn) -> bool {
+    match me.visibility() {
+        hd2sm_core::rbac::Visibility::All => true,
+        hd2sm_core::rbac::Visibility::Only(servers) => !servers.is_empty(),
+    }
 }
 
 /// Whether the user may list any bans (all of them, or those of a server they manage).

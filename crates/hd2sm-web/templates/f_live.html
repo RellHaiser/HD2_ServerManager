@@ -29,7 +29,7 @@
       <td>{{ p.name }}{% if p.loading %} <span class="muted">(loading)</span>{% endif %}</td>
       <td class="num">{{ p.team }}</td><td class="num">{{ p.score }}</td><td class="num">{{ p.deaths }}</td><td class="num">{{ p.ping }}</td>
       {% if live.show_ips %}<td class="mono">{{ p.ip }}</td>{% endif %}
-      <td>{% if let Some(slot) = p.kick %}<button class="small danger" hx-post="/admin/api/servers/{{ live.c.slug }}/players/{{ slot }}/kick" hx-swap="none" hx-confirm="Kick {{ p.name }}?" data-then="refresh:#live" data-done="Kicking {{ p.name }}.">Kick</button>{% endif %}</td>
+      <td>{% if let Some(slot) = p.kick %}<button class="small danger" hx-post="/admin/api/servers/{{ live.c.slug }}/players/{{ slot }}/kick" hx-swap="none" hx-confirm="Kick {{ p.name }}?" data-then="refresh:#live" data-done="Kicking {{ p.name }}.">Kick</button>{% endif %}{% if let Some(href) = p.ban %} <a class="button small" href="{{ href }}">Ban…</a>{% endif %}</td>
     </tr>
     {% else %}
     <tr><td colspan="8" class="empty">{% if live.c.up %}Nobody is playing.{% else %}The server is not running.{% endif %}</td></tr>

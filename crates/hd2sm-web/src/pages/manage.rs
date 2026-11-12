@@ -62,12 +62,40 @@ struct BansPage {
     /// Where the user may ban: ("", "Every server") for global bans, then servers.
     targets: Vec<(String, String)>,
     statuses: [&'static str; 4],
+    /// The ban form filled in from a player list (`ban_name`, `ban_ip`, `ban_server`).
+    prefill: Prefill,
 }
 
 impl BansPage {
     fn status_is(&self, status: &str) -> bool {
         self.status == status
     }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct Prefill {
+    #[serde(default, rename = "ban_name")]
+    pub name: String,
+    #[serde(default, rename = "ban_ip")]
+    pub ip: String,
+    #[serde(default, rename = "ban_server")]
+    pub server: String,
+}
+
+impl Prefill {
+    pub fn is_set(&self) -> bool {
+        !self.name.is_empty() || !self.ip.is_empty()
+    }
+}
+
+/// The bans page's address: the list filter and the ban form's pre-fill.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct BansPageQuery {
+    status: Option<String>,
+    search: Option<String>,
+    server: Option<String>,
+    #[serde(flatten)]
+    prefill: Prefill,
 }
 
 fn blank_to_none(value: Option<String>) -> Option<String> {
@@ -77,21 +105,31 @@ fn blank_to_none(value: Option<String>) -> Option<String> {
 pub(crate) async fn bans(
     State(admin): State<Arc<Admin>>,
     me: Viewer,
-    Query(query): Query<BansQuery>,
+    Query(query): Query<BansPageQuery>,
 ) -> Response {
+    let prefill = Prefill {
+        name: query.prefill.name.trim().to_owned(),
+        ip: query.prefill.ip.trim().to_owned(),
+        server: query.prefill.server.trim().to_owned(),
+    };
     let query = BansQuery {
         status: blank_to_none(query.status),
         search: blank_to_none(query.search),
         server: blank_to_none(query.server),
         limit: Some(200),
     };
-    match bans_page(&admin, &me, &query).await {
+    match bans_page(&admin, &me, &query, prefill).await {
         Ok(page) => render(&page),
         Err(error) => error_page(Some(&me), error),
     }
 }
 
-async fn bans_page(admin: &Admin, me: &SignedIn, query: &BansQuery) -> ApiResult<BansPage> {
+async fn bans_page(
+    admin: &Admin,
+    me: &SignedIn,
+    query: &BansQuery,
+    prefill: Prefill,
+) -> ApiResult<BansPage> {
     let bans = visible_bans(admin, me, query).await?;
     let names = user_names(admin).await?;
     let server_names = server_names(admin.store()).await?;
@@ -167,6 +205,7 @@ async fn bans_page(admin: &Admin, me: &SignedIn, query: &BansQuery) -> ApiResult
             .collect(),
         targets,
         statuses: ["active", "expired", "revoked", "all"],
+        prefill,
     })
 }
 
