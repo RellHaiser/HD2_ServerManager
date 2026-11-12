@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 6);
+        assert_eq!(store.schema_version().await.unwrap(), 7);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 6);
+    assert_eq!(store.schema_version().await.unwrap(), 7);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 6
+            known: 7
         })
     ));
 }
@@ -1119,4 +1119,95 @@ async fn whitelists_belong_to_their_server_and_reach_the_spec() {
     assert_eq!(store.whitelist(alpha).await.unwrap(), [second]);
     store.delete_server(alpha).await.unwrap();
     assert!(store.whitelist(alpha).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn base_installs_keep_their_manifest() {
+    use hd2sm_core::instance::{ExeFound, FileEntry};
+    use hd2sm_core::model::ExeKind;
+
+    let store = memory().await;
+    let file = |path: &str, size: u64| FileEntry {
+        path: path.into(),
+        size,
+        sha256: format!("{size:064x}"),
+    };
+    let exe = ExeFound {
+        kind: ExeKind::SabreSquadron,
+        file: "HD2DS_SabreSquadron.exe".into(),
+        sha256: "ab".repeat(32),
+        build: Some("2004-10-18".into()),
+    };
+    let files = vec![
+        file("HD2DS_SabreSquadron.exe", 100),
+        file("maps/Alps3.dta", 50),
+    ];
+    let base = store
+        .add_base_install(
+            " Vanilla ".into(),
+            PathBuf::from("D:/HD2/Vanilla"),
+            vec![exe.clone()],
+            files.clone(),
+            true,
+            t(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(base.name, "Vanilla");
+    assert_eq!((base.files, base.bytes, base.protected), (2, 150, true));
+    assert_eq!(store.base_files(base.id).await.unwrap(), files);
+    assert_eq!(store.base_install("vanilla".into()).await.unwrap(), base);
+
+    for (name, path) in [("VANILLA", "D:/HD2/Other"), ("Other", "d:/hd2/vanilla")] {
+        assert!(
+            matches!(
+                store
+                    .add_base_install(
+                        name.into(),
+                        PathBuf::from(path),
+                        vec![],
+                        vec![],
+                        false,
+                        t(1)
+                    )
+                    .await,
+                Err(StoreError::Conflict(_))
+            ),
+            "{name} {path}"
+        );
+    }
+    assert!(matches!(
+        store
+            .add_base_install(
+                "  ".into(),
+                PathBuf::from("E:/x"),
+                vec![],
+                vec![],
+                false,
+                t(1)
+            )
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+
+    let rescanned = store
+        .rescan_base_install(
+            base.id,
+            vec![exe],
+            vec![file("HD2DS_SabreSquadron.exe", 100)],
+            false,
+            t(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!((rescanned.files, rescanned.protected), (1, false));
+    assert_eq!(rescanned.scanned_at, t(5));
+    assert_eq!(rescanned.created_at, t(0));
+    assert_eq!(store.base_installs().await.unwrap().len(), 1);
+    store.delete_base_install(base.id).await.unwrap();
+    assert!(store.base_files(base.id).await.unwrap().is_empty());
+    assert!(matches!(
+        store.delete_base_install(base.id).await,
+        Err(StoreError::NotFound(_))
+    ));
 }

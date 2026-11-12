@@ -32,10 +32,12 @@
 //! | `GET /admin/api/stream` (server-sent events: metric points, server events) | what the user may see: `server.metrics` per series, `server.logs` per server |
 //! | `GET /admin/api/servers/{slug}/metrics?range=1h\|24h\|7d\|90d` · `GET /admin/api/host/metrics?range=` | `server.metrics` (every server for the host) |
 //! | `GET /admin/api/doctor` | `install.settings` |
+//! | `GET /admin/api/base-installs` (registering them is `hd2sm base` on the host) | `install.base_installs` |
 
 pub(crate) mod access;
 pub mod account;
 pub(crate) mod bans;
+mod base;
 pub(crate) mod config;
 mod monitor;
 pub mod players;
@@ -353,6 +355,7 @@ pub fn router(admin: Arc<Admin>) -> Router {
             get(monitor::server_metrics),
         )
         .route("/admin/api/doctor", get(monitor::doctor))
+        .route("/admin/api/base-installs", get(base::list))
         .merge(crate::pages::routes())
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(

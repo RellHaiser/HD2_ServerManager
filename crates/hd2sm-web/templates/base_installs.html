@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Base installs</h1>
+<section class="panel">
+  <p class="hint">Pristine game folders that server instances are built from. Register, check and remove them on the host with <span class="mono">hd2sm base add|verify|rescan|remove</span>: a scan reads every file of the folder.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Name</th><th>Folder</th><th class="num">Files</th><th class="num">Size</th><th>Servers in it</th><th>Read-only</th><th>Scanned</th></tr></thead>
+    <tbody>
+    {% for b in rows %}
+    <tr>
+      <td>{{ b.name }}</td>
+      <td class="mono">{{ b.path }}</td>
+      <td class="num">{{ b.files }}</td>
+      <td class="num">{{ b.size }}</td>
+      <td>{% for e in b.exes %}<div>{{ e.0 }} <span class="detail">{{ e.1 }}</span></div>{% endfor %}</td>
+      <td>{% if b.protected %}yes{% else %}<span class="muted">no</span>{% endif %}</td>
+      <td>{{ b.scanned }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="7" class="empty">None yet. On the host: <span class="mono">hd2sm base add &lt;name&gt; &lt;folder&gt;</span></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

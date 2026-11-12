@@ -268,6 +268,12 @@ fn cases(w: &World) -> Vec<Case> {
             None,
             Perm(P::InstallSettings, Installation),
         ),
+        case(
+            "GET",
+            "/admin/api/base-installs",
+            None,
+            Perm(P::InstallBaseInstalls, Installation),
+        ),
     ];
     for action in ["disable", "enable", "link", "reset-totp", "sign-out"] {
         cases.push(case(

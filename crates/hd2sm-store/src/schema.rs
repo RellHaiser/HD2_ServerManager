@@ -186,6 +186,24 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     ALTER TABLE player_sessions ADD COLUMN kick_rule TEXT;
     UPDATE player_sessions SET kick_rule = 'ban' WHERE kicked_ban IS NOT NULL;
     "#,
+    // 7: base installs (Phase 4a): registered pristine game folders and every file in them.
+    r#"
+    CREATE TABLE base_installs (
+        id         INTEGER PRIMARY KEY,
+        name       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        path       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        data       TEXT NOT NULL,
+        scanned_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE base_files (
+        base_id INTEGER NOT NULL REFERENCES base_installs (id) ON DELETE CASCADE,
+        path    TEXT NOT NULL,
+        size    INTEGER NOT NULL,
+        sha256  TEXT NOT NULL,
+        PRIMARY KEY (base_id, path)
+    ) STRICT, WITHOUT ROWID;
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

@@ -4,6 +4,7 @@
 
 mod api;
 mod app;
+mod base_commands;
 mod cli;
 mod commands;
 mod config;

@@ -217,6 +217,11 @@ async fn pages_follow_the_roles() {
             ("/admin/bans", manages_some_bans, 403),
             ("/admin/players", true, 403),
             (
+                "/admin/base-installs",
+                allowed(P::InstallBaseInstalls, On::Installation),
+                403,
+            ),
+            (
                 "/admin/players?aliases=Player1",
                 [rig.alpha, rig.bravo]
                     .into_iter()
@@ -276,6 +281,11 @@ async fn pages_follow_the_roles() {
             ("href=\"/admin/users\"", P::InstallUsers, On::Installation),
             ("href=\"/admin/audit\"", P::InstallAudit, On::Installation),
             ("href=\"/admin/events\"", P::ServerLogs, On::EveryServer),
+            (
+                "href=\"/admin/base-installs\"",
+                P::InstallBaseInstalls,
+                On::Installation,
+            ),
         ] {
             assert_eq!(
                 dashboard.contains(link),

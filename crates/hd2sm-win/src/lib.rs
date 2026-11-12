@@ -3,6 +3,7 @@
 //! `clippy::undocumented_unsafe_blocks`).
 //!
 //! - [`exe_profile`] — recognising server builds by SHA-256 and where their player table is (portable).
+//! - [`files`] — listing and hashing a game folder, the read-only protection of base installs (portable).
 //! - [`mock`] — an in-memory host for supervisor tests on any OS.
 //! - `WinHost` / `WinProcess` / `WinConsole` (Windows only) — the real implementation of
 //!   [`hd2sm_core::host::DsHost`]: start with `-cmd -exec`, adopt by pid + creation time + image path,
@@ -14,9 +15,10 @@
 //! - [`host_metrics`] — host CPU, memory, disk and network samples (`sysinfo`, portable).
 //! - [`probes`] — read-only looks at the host for `doctor`: session, registry values, DirectPlay, hosts.
 //!
-//! Still to come: hard links and instance folders (§8), the changes `hd2sm setup` makes (§14).
+//! Still to come: hard links and instance folders (§8, Phase 4b), the changes `hd2sm setup` makes (§14).
 
 pub mod exe_profile;
+pub mod files;
 pub mod host_metrics;
 pub mod mock;
 pub mod probes;

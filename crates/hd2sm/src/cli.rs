@@ -64,6 +64,37 @@ pub enum Command {
     /// Import configuration from ServerManager or spectre.
     #[command(subcommand)]
     Import(ImportCommand),
+    /// Register and check base installs: pristine game folders that instances are built from.
+    #[command(subcommand)]
+    Base(BaseCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BaseCommand {
+    /// Register a game folder: every file is listed and hashed, and set read-only.
+    Add {
+        name: String,
+        folder: PathBuf,
+        /// Leave the files' read-only attribute as it is.
+        #[arg(long)]
+        no_protect: bool,
+    },
+    List,
+    /// Compare the folder with its manifest (changes nothing).
+    Verify {
+        name: String,
+    },
+    /// Record the folder as it is now.
+    Rescan {
+        name: String,
+    },
+    /// Forget a base install (its folder is left on disk).
+    Remove {
+        name: String,
+        /// Clear the read-only attribute hd2sm set on its files.
+        #[arg(long)]
+        unprotect: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

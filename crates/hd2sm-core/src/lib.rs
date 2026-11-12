@@ -16,6 +16,7 @@
 //! - [`bans`] — global and per-server bans by name and/or IP with expiry, the matcher, kick messages,
 //!   legacy ban list entries (§7).
 //! - [`access`] — the whitelist and clan mode, what enforces them besides bans (§6.4, §7).
+//! - [`instance`] — base installs, file manifests and drift (§8).
 //! - [`legacy`] — reading ServerManager and spectre configurations and planning their import (§14).
 //! - [`rbac`] — permissions, built-in roles, scoped assignments, visibility, granting rules (§9).
 //! - [`schedule`] — restart schedules, the restart countdown, maintenance windows (§6.3).
@@ -37,6 +38,7 @@ pub mod console;
 pub mod diff;
 pub mod doctor;
 pub mod host;
+pub mod instance;
 pub mod legacy;
 pub mod maplist;
 pub mod metrics;

@@ -14,14 +14,16 @@
 //! - [`audit`] — the append-only audit log (Phase 2).
 //! - [`metrics`] — minute and quarter-hour metric rollups (Phase 2).
 //! - [`players`] — player history: visits with name, IP and how they ended; aliases (Phase 3).
+//! - [`base`] — base installs and their file manifests (Phase 4).
 //! - [`whitelist`] — each server's whitelist entries (Phase 3).
 //!
-//! Still to come: mods and instances (Phase 4).
+//! Still to come: instances and mods (Phase 4b–4d).
 
 #![forbid(unsafe_code)]
 
 pub mod audit;
 pub mod bans;
+pub mod base;
 pub mod events;
 pub mod metrics;
 pub mod players;

@@ -60,6 +60,14 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
 - **Left in Phase 3:** 3e, the check on a real server with a game client (bans by name, IP and both, a
   2-minute ban lifting, a name with spaces, clan mode sides).
 
+**Phase 4, instances and mods, has started** (steps in `docs/02-plan.md`, Phase 4):
+
+- **Step 4a, base installs:** `hd2sm base add <name> <folder>` registers a pristine game folder: every
+  file is listed with its SHA-256, the server exes and their builds are recorded, and the files are set
+  read-only. `hd2sm base verify` shows what changed since; `rescan` and `remove` do the rest. The admin
+  site lists them (Base installs page).
+- **Next:** 4b, building each server's own instance folder from a base install with hard links.
+
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and
 permissions, restart schedules and the host interface, all unit-tested. `hd2sm-query` has the status query
