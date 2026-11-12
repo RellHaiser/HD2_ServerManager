@@ -169,8 +169,8 @@ What hd2sm now does (implemented with this spike):
 ## Still open
 
 - ~~Runtime confirmation~~: done in the live check, Part B ([04](04-live-check.md)).
-- `kickplayer "<name with spaces>"` (the quoted form) is untested; it needs a player whose name has a
-  space.
+- ~~`kickplayer "<name with spaces>"`~~: the quoted form works, checked with a player named `hd2sm test`
+  ([04](04-live-check.md), run 5).
 - Admin console lines no longer accept `kickplayer <number>` (`VetError::KickBySlot`): slot kicks go through
   the kick action, which checks the slot. `kickplayer <name>` is still accepted.
 - **Other builds.** Any other build gets no memory reads until it is profiled. `locate_player_table.py`

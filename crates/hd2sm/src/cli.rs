@@ -33,7 +33,7 @@ pub enum Command {
     /// Manage the ban list.
     #[command(subcommand)]
     Ban(BanCommand),
-    /// Show the event log, newest first.
+    /// Show the latest events of the event log, oldest first (the newest is printed last).
     Events {
         /// Only this server (its URL name).
         server: Option<String>,

@@ -1,7 +1,57 @@
 # Live check — the real server, with and without a player
 
 Status: **done (2026-11-11): Part A in runs 1–2, Part B and C in run 3.** The ban-enforcement finding from
-run 3 is fixed in hd2sm and passed a retest with the game client (run 4, at the end of "Run 3").
+run 3 is fixed in hd2sm and passed a retest with the game client (run 4, at the end of "Run 3"). **Run 5
+(2026-11-12)** is the Phase 3 acceptance (3e): bans by name, IP and both, a 2-minute ban, a name with a
+space, and clan mode sides. All passed.
+
+## Run 5 (2026-11-12): Phase 3 acceptance (3e)
+
+Setup:
+- a fresh full copy of `H:\HD2_Unmodified` at `H:\HD2_LiveCheck` (585 files, 2.8 GB);
+- hd2sm from this workspace (commit `a4431fa`) with a throwaway data folder: server `live` on port 11101,
+  an objectives profile (Alps3, Africa1, password, 4 players, `auto_team_balance` off), `domain internet`,
+  so it was listed publicly, with your consent, while it ran (09:38–09:59 local time);
+- you joined from `H:\HD2_Unmodified\HD2_SabreSquadron.exe` on the same PC, seen at `<LAN address>`;
+- a script polled the status query every 0.5 s and logged each change of the player rows.
+
+Bans were added with the CLI, which hd2sm picks up within 30 s. Times are from hd2sm's event log.
+
+| Check | What happened | Result |
+|---|---|---|
+| Sides | On Axis the status query gave **`team_` 0**. Switching to Allied counted as a death (score −1), then **`team_` 1**. On every join, `team_` was **2** for 7–13 s while you chose a side. | hd2sm's reading (an index into the team table: 0 Axis, 1 Allied) is right; 2 means "no side yet", which never counts as either side |
+| Clan mode, wrong side | Clan mode turned on (Allied for tag `ZZ`, 30 s) while you were on Allied without the tag: profile applied 09:43:56, `clan_warned` 09:43:57 (you saw the warning), `player_kicked` rule `clan` 09:44:27, gone 7 s later. | Pass. You did not switch: the objectives game has no respawns, so switching would have cost your life and ended the round again |
+| Clan mode, other side | Rejoined and chose Axis: `team_` 2 for 7 s, then 0; no warning. | Pass |
+| IP-only ban (#1) | Added 09:47:19 while you were in the game; message and kick 09:47:47; gone 8 s later. | Pass |
+| Name-only ban (#2, exact name) | Added before you joined. Joined 09:48:48 → `kick_deferred` while loading → message and kick 09:48:56 once in the game; gone 9 s later. | Pass |
+| Combined, both required, other IP (#3: your name + 203.0.113.7) | Joined 09:50:17 and played; nothing happened, 0 hits. | Pass: no false match |
+| Combined, both required (#4: your name + your address) | Added 09:51:32 while you were in the game; kick 09:51:49; gone 8 s later. | Pass |
+| 2-minute ban (#5, name) | Added 09:52:18, ends 09:54:18. Joined 09:53:01 → deferred → kicked 09:53:09. `ban_expired` logged at **09:54:18**. Joined again 09:54:50 and stayed. | Pass |
+| Name with a space (`hd2sm test`) | The memory read, the status query and the `player_joined` event all gave `hd2sm test` exactly, and the side lookup by name worked (`team_` 2 → 1). | Pass |
+| `kickplayer "hd2sm test"` (typed through the admin console) | Sent 09:57:21; you were gone 7 s later. | Pass: **the quoted form works**, the S6 question left open in run 3 |
+| Ban written `HD2SM  Test` (#6: capitals, two spaces) | Joined 09:58:32 → deferred → kicked 09:58:38; gone 8 s later. | Pass: names match ignoring case and extra spaces |
+| Hits | #1, #2, #4, #5 and #6 one hit each; #3 none. | One hit per join, as designed |
+| Stop | `quit` 09:59:08, exit code 1, stopped. The only new file in the copy is `log.txt`. | As in runs 1–4 |
+
+You reported the ban message before the kick for bans #1, #2, #4 and #6 (for #5 you only reported the kick),
+and you rejoined without trouble after all seven kicks.
+
+Changed because of the run:
+- No behaviour change was needed. The comments that called the side mapping unchecked now give the
+  confirmed values. A test now also covers 1 → Allied and 2 → no side.
+- The clan mode hint in the profile editor says players are checked once they have chosen a side, and that
+  in games without respawns switching sides costs the player their life for the round.
+- The ServerManager importer's clan note asks you to check that the side is the one the clan plays.
+  ServerManager stored axis as 0 and allied as 1, the same numbers as the server, but how its code compared
+  them is still unclear ([06](06-legacy-formats.md), open question 6).
+- `hd2sm events --help` said "newest first", but it prints the latest events oldest first. The help now
+  says so.
+
+Not checked here:
+- warned on the clan's side, then switching in time and staying: covered by the tracker tests only;
+- the whitelist on a real server: it kicks through the same path as bans;
+- bans added in the admin site, which reach the server at once instead of within 30 s.
+
 
 ## Run 3 (2026-11-11): Part B with a player, and Part C
 
@@ -20,7 +70,7 @@ The player's name is written `<player>` here.
 | B4 `asay` | Of an 80-character ruler, **44 characters** were visible ("…E123"). hd2sm splits at 43, which is safe. The cut may depend on character width (the ruler was mostly digits), so 43 stays. |
 | B5 kick by slot | hd2sm refused `kick {slot: 5}` ("no player in slot 5 at the last read") and typed nothing. `kick {slot: 0}` took effect **about 6 s** after typing. The client showed "You were disconnected by admin", chat "`<player>` was disconnected by admin". Record afterwards: id 0, first name byte 0 (the rest stays in memory), IP kept, **+0xA2 = 1**, cleared about 20 s later. |
 | B6 rejoin | Slot 0 reused with a new id (`0x1499CB1A`); still 1 record. |
-| B7 kick by name | `kickplayer <player in lower case>` did nothing in 10 s (**case-sensitive**); the exact name kicked after about 8 s. A name starting with `=` is fine. The quoted form for names with spaces is untested. |
+| B7 kick by name | `kickplayer <player in lower case>` did nothing in 10 s (**case-sensitive**); the exact name kicked after about 8 s. A name starting with `=` is fine. The quoted form for names with spaces works (run 5). |
 | B8 IP ban | Kicked on join; the ban counted hits. But **you saw no ban message**: hd2sm typed it the moment the record appeared, while the client was still loading. Kick 1 (typed while loading) did nothing; kick 2 (10 s later, after the player was in the game) took effect 7 s later. **2 hits for one join.** |
 | B9 name ban (`contains "<clan tag>"`) | **Two joins, both kicked while still loading. Your client became unresponsive and crashed.** The first join: three kicks while loading, `kick_failed`, the client dropped about 2 min later. The second: three kicks, dropped after 27 s. Neither ever had +0x3C set. The ban was revoked at once. |
 | B10 `nextmap` on an empty server | Works and advances the rotation (Africa1 → Alps3 → Africa1), 1–2 s per change. The map had also rotated by itself once during the session. |
@@ -245,7 +295,7 @@ public address.
 | B3 | `0. <player>`: listplayers numbering = slot | Run 3 |
 | B4 | 44 characters of `asay` visible; hd2sm's 43 is safe | Run 3 |
 | B5–B6 | Kick by slot lands in about 6 s; slot guard works; slot reused after rejoin | Run 3 |
-| B7 | Kick by exact name, case-sensitive, about 8 s | Run 3; quoted form untested |
+| B7 | Kick by exact name, case-sensitive, about 8 s; `kickplayer "<name with a space>"` works | Runs 3 and 5 |
 | B8–B9 | Bans kick, but **kicks while loading do nothing and crashed the client**; ban message unseen | Run 3; enforcement change proposed |
 | B10 | `nextmap` on an empty server advances the rotation | Run 3 |
 | C2 (files written) | Only `log.txt` stays; `XDServer_<port>.txt` (password) exists while running, deleted on `quit`, left behind after a kill; nothing existing modified | Runs 1–3 |

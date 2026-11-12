@@ -40,7 +40,7 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   - `hd2sm doctor` (also a Doctor page) checks DirectPlay, the CD key, the GameSpy hosts entries, the
     session, certificates, server builds and ports, without changing anything.
 
-**Phase 3, players and bans, is under way** (steps in `docs/02-plan.md`, Phase 3):
+**Phase 3, players and bans, is done** (steps in `docs/02-plan.md`, Phase 3):
 
 - **Step 3a, player history:** `hd2sm run` records every visit (name, IP, slot, when, and how it ended:
   left, kicked by a ban, server stopped). The Players page searches it by name or IP and shows the other
@@ -51,14 +51,14 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   ones in use. When a timed ban ends, an event records it.
 - **Step 3c, whitelist and clan mode:** each server has a whitelist (names, clan tags, IP ranges). A
   profile can let only whitelisted players in, and can turn on clan mode: a player without the clan tag
-  on the clan's side is warned, then kicked. Which team number is which side still needs checking on a
-  real server.
+  on the clan's side is warned, then kicked.
 - **Step 3d, importers:** `hd2sm import servermanager <config.txt>` and `hd2sm import spectre
   <hd2_server_config.json>` (try `--dry-run` first) bring over servers, profiles, announcements, bans,
   whitelists and accounts, and say what they changed or left out. Old passwords are never imported:
   each account gets a one-time link to set one.
-- **Left in Phase 3:** 3e, the check on a real server with a game client (bans by name, IP and both, a
-  2-minute ban lifting, a name with spaces, clan mode sides).
+- **Step 3e, checked on a real server** with a game client: bans by name, IP and both, a 2-minute ban
+  lifting on its own, a name with a space, and clan mode on both sides all worked
+  (`docs/04-live-check.md`, run 5).
 
 **Phase 4, instances and mods, has started** (steps in `docs/02-plan.md`, Phase 4):
 

@@ -1,6 +1,7 @@
 //! What a reply says about the server, with the keys ServerManager reads (`docs/01-reference-analysis.md`
-//! §1.7). Values whose meaning is not confirmed yet (`gamemode`, `voicechat`, the team numbers) are kept
-//! as sent; spike S8 captures will pin them down.
+//! §1.7). Values are kept as sent. A player's `team_` is an index into the team table (axis, allied): on
+//! a real server 0 is Axis, 1 Allied and 2 a player still choosing a side (`docs/04-live-check.md`, run 5).
+//! The meaning of `gamemode` and `voicechat` is not confirmed yet.
 
 use serde::{Deserialize, Serialize};
 

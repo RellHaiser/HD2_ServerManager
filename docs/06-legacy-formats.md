@@ -837,8 +837,10 @@ The second profile shows the defaults filling in the missing fields.
    Delphi runtime library, not from the program's code.
 4. **Code page.** ServerManager's code page is whatever the writing machine used.
 5. **`RebootInterval` unit.** Unknown, and the setting is never used.
-6. **`clanside` and team numbers.** How 0 and 1 relate to the server's team numbers is unknown, and the
-   auto-kick messages contradict the comparison the code makes.
+6. **`clanside` and team numbers.** The server's side is now known: `team_` 0 is Axis, 1 Allied and 2 a
+   player still choosing ([04](04-live-check.md), run 5). So ServerManager's stored 0 (`axis`) and 1
+   (`allied`) are the server's numbers for the same sides. Still unknown: its auto-kick messages
+   contradict the comparison its code makes, so which side it really kept clear is open.
 7. **Catalogue headers in `maps`.** Whether `<style>` header entries can occur in a rotation is unknown.
 8. **`respawnnumber` 0.** ServerManager sends 0 and spectre sends -1; what the server does with 0 is not
    shown in either program.

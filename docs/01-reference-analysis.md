@@ -106,7 +106,8 @@ Stop: type `quit`, poll the exit code for up to 10 s, then `TerminateProcess`.
 - **Clan auto-kick** (`enableautokick`): judging by its messages ("is non clan side player", "please select
   non-clan side"), a player whose name lacks `clantag` and who joins the clan's side gets `asay` warnings then
   `kickplayer "<name>"`. The code tests `team <> clanside`, so how team numbers map to `clanside` values must be
-  confirmed before porting. `clanreserve` (reserved slots) is a comment, never implemented.
+  confirmed before porting (the server's own numbers are 0 Axis, 1 Allied: [04](04-live-check.md), run 5).
+  `clanreserve` (reserved slots) is a comment, never implemented.
 
 ### 1.6 Live config changes
 

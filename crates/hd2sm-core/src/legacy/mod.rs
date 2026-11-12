@@ -525,7 +525,7 @@ fn profile(source: Source, p: &LegacyProfile, n: &mut Notes<'_>) -> Option<Profi
                         n.add(
                             NoteLevel::Warning,
                             format!(
-                                "clan mode imported ({} on {}, tag matched ignoring case, players warned before a kick); check on a live server which side is which",
+                                "clan mode imported ({} on {}, tag matched ignoring case, players warned before a kick); check that this is the side the clan plays: how ServerManager compared sides is unclear",
                                 clan.tag,
                                 clan.side.label()
                             ),

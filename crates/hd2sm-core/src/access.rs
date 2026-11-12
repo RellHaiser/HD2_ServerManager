@@ -9,9 +9,9 @@
 //!
 //! Enforcement order (§6.4): bans first, then the whitelist, then clan mode.
 //!
-//! Sides come from the status reply: a player's `team_` value, taken as an index into the reply's team
-//! table, which lists axis then allied (spike S8). That reading has not been checked with players on both
-//! sides yet (Phase 3e), which is why a warning always comes before a kick.
+//! Sides come from the status reply: a player's `team_` value, an index into the reply's team table, which
+//! lists axis then allied (spike S8). Checked on a real server with a player on each side (Phase 3e,
+//! `docs/04-live-check.md` run 5): 0 is Axis, 1 is Allied, and 2 while the player is still choosing.
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -133,8 +133,8 @@ pub enum Side {
 }
 
 impl Side {
-    /// The side of a player's `team_` value in the status reply (an index into the reply's team table,
-    /// axis then allied; see the module notes). Other values (no side yet) give `None`.
+    /// The side of a player's `team_` value in the status reply: 0 Axis, 1 Allied (checked on a real
+    /// server, see the module notes). Other values give `None`: 2 is a player who has not chosen yet.
     pub fn from_team(team: i32) -> Option<Self> {
         match team {
             0 => Some(Self::Axis),
@@ -341,6 +341,12 @@ mod tests {
         assert!(!clan.violated_by("Rookie", Some(5)), "no side yet");
         assert!(!clan.violated_by("Rookie", None));
         assert_eq!(Side::from_team(0), Some(Side::Axis));
+        assert_eq!(Side::from_team(1), Some(Side::Allied));
+        assert_eq!(Side::from_team(2), None, "still choosing a side");
+        assert!(
+            !clan.violated_by("Rookie", Some(2)),
+            "still choosing a side"
+        );
         for bad in [
             ClanMode {
                 tag: " x ".into(),
