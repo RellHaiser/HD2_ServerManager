@@ -43,7 +43,7 @@ use std::time::Duration;
 use hd2sm_core::bans::BanError;
 use hd2sm_core::secrets::{SealError, Sealer};
 use jiff::Timestamp;
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
@@ -111,6 +111,77 @@ impl std::fmt::Debug for Store {
             .field("sealer", &self.sealer.scheme())
             .finish_non_exhaustive()
     }
+}
+
+/// The newest schema version this build knows, and migrates to.
+pub const SCHEMA_VERSION: usize = schema::MIGRATIONS.len();
+
+/// Opens an existing database file as it is: no migrations, never created.
+fn open_existing(path: &Path) -> Result<Connection, StoreError> {
+    if !path.is_file() {
+        return Err(StoreError::NotFound(path.display().to_string()));
+    }
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.busy_timeout(Duration::from_secs(5))?;
+    Ok(connection)
+}
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, StoreError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| StoreError::Join)?
+}
+
+/// The schema version of a database file, read without changing it; `None` when there is no file. A file
+/// that is not an SQLite database is an error.
+pub async fn schema_version_of(path: impl AsRef<Path>) -> Result<Option<usize>, StoreError> {
+    let path = path.as_ref().to_owned();
+    blocking(move || {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let connection = open_existing(&path)?;
+        let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        Ok(Some(usize::try_from(version).unwrap_or(0)))
+    })
+    .await
+}
+
+/// Writes a consistent copy of a database file to `to` (which must not exist) without migrating it, for
+/// the backup taken before a schema update.
+pub async fn copy_database(from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<(), StoreError> {
+    let (from, to) = (from.as_ref().to_owned(), to.as_ref().to_owned());
+    blocking(move || {
+        if to.exists() {
+            return Err(StoreError::Conflict(format!(
+                "{} already exists",
+                to.display()
+            )));
+        }
+        let connection = open_existing(&from)?;
+        connection.execute("VACUUM INTO ?1", [to.to_string_lossy().as_ref()])?;
+        Ok(())
+    })
+    .await
+}
+
+/// Creates a database file at an older schema version (tests of upgrades and restores).
+#[doc(hidden)]
+pub async fn create_at_schema(path: impl AsRef<Path>, version: usize) -> Result<(), StoreError> {
+    let path = path.as_ref().to_owned();
+    blocking(move || {
+        let mut connection = Connection::open(&path)?;
+        configure(&connection, true)?;
+        schema::migrate_to(&mut connection, version)
+    })
+    .await
 }
 
 impl Store {

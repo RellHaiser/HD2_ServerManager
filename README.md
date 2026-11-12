@@ -3,7 +3,7 @@
 A planned replacement for the Pascal **ServerManager** and the Rust **spectre** server utility
 (both in `..\references`), written in Rust, managed through a secure web UI, with a public site for players.
 
-**Status: Phases 0 to 5 are done; Phase 6, hardening and release, is planned** (steps 6a–6l in
+**Status: Phases 0 to 5 are done; Phase 6, hardening and release, has started** (steps 6a–6l in
 `docs/02-plan.md`, Phase 6: backups and restore, restart when empty and restart all, maintenance windows,
 announcement placeholders and a welcome message, servers on the admin site, retention settings, a
 Prometheus endpoint, host setup, start at logon, a security review, the release zip and an operator
@@ -63,6 +63,17 @@ guide). Phase 2 built the admin site in steps 2a–2f:
 - **Step 3e, checked on a real server** with a game client: bans by name, IP and both, a 2-minute ban
   lifting on its own, a name with a space, and clan mode on both sides all worked
   (`docs/04-live-check.md`, run 5).
+
+**Phase 6, hardening and release, has started** (steps in `docs/02-plan.md`, Phase 6):
+
+- **Step 6a, backups, restore and stop:** `hd2sm run` writes a backup every day (`[backup] daily_at`,
+  default 04:30; the newest 14 are kept) and `hd2sm backup` writes one by hand: a zip in the data
+  folder's `backups` with the database, `hd2sm.toml`, the exe profiles and a manifest with checksums.
+  Opening a database whose schema is about to be updated backs it up first. `hd2sm backup list` shows
+  them; `hd2sm restore <file>` (with `run` stopped) puts one back after backing up what it replaces.
+  `hd2sm stop` stops a running `hd2sm run` as Ctrl+C does: the game servers keep running and the next
+  start takes them over. Only one `run` may use a data folder.
+- **Next:** 6b, restart when empty and restart all.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

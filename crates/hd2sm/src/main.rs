@@ -4,6 +4,7 @@
 
 mod api;
 mod app;
+mod backups;
 mod base_commands;
 mod cli;
 mod commands;
@@ -14,6 +15,7 @@ mod import;
 mod instance_commands;
 mod mod_commands;
 mod run;
+mod stop;
 #[cfg(test)]
 mod tests;
 mod user_commands;

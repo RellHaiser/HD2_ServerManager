@@ -294,6 +294,11 @@ pub(crate) const MIGRATIONS: &[&str] = &[
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
+    migrate_to(connection, MIGRATIONS.len())
+}
+
+/// Brings the schema up to `target` (at most the newest).
+pub(crate) fn migrate_to(connection: &mut Connection, target: usize) -> Result<(), StoreError> {
     let current: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     let current = usize::try_from(current).unwrap_or(0);
     if current > MIGRATIONS.len() {
@@ -302,7 +307,12 @@ pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
             known: MIGRATIONS.len(),
         });
     }
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+    for (index, sql) in MIGRATIONS
+        .iter()
+        .enumerate()
+        .take(target.min(MIGRATIONS.len()))
+        .skip(current)
+    {
         let transaction = connection.transaction()?;
         transaction.execute_batch(sql)?;
         let version = i64::try_from(index + 1).unwrap_or(i64::MAX);

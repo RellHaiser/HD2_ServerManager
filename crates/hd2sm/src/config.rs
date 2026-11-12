@@ -42,6 +42,10 @@
 //! max_upload_mb = 1024               # the largest mod upload through the admin site (1–16384); larger
 //!                                    # mods can be added at the host with `hd2sm mod add`
 //!
+//! [backup]
+//! daily_at = "04:30"                 # `hd2sm run` backs up every day at this local time; "off" for none
+//! keep = 14                          # daily backups kept (1–365); others are never deleted by hd2sm
+//!
 //! [log]
 //! level = "info"                     # overridden by RUST_LOG
 //! ```
@@ -61,7 +65,57 @@ struct File {
     admin: AdminSection,
     public: PublicSection,
     mods: ModsSection,
+    backup: BackupSection,
     log: LogSection,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct BackupSection {
+    daily_at: String,
+    keep: usize,
+}
+
+impl Default for BackupSection {
+    fn default() -> Self {
+        Self {
+            daily_at: "04:30".into(),
+            keep: 14,
+        }
+    }
+}
+
+/// Daily backups (`[backup]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSettings {
+    /// The local time of day; `None` when off.
+    pub daily_at: Option<jiff::civil::Time>,
+    /// Daily backups kept.
+    pub keep: usize,
+}
+
+impl BackupSettings {
+    fn resolve(section: BackupSection) -> anyhow::Result<Self> {
+        let text = section.daily_at.trim();
+        let daily_at = if text.eq_ignore_ascii_case("off") {
+            None
+        } else {
+            let parsed = text.split_once(':').and_then(|(h, m)| {
+                let (h, m) = (h.trim().parse::<i8>().ok()?, m.trim().parse::<i8>().ok()?);
+                jiff::civil::Time::new(h, m, 0, 0).ok()
+            });
+            Some(parsed.with_context(|| {
+                format!("backup.daily_at must be a time such as \"04:30\" or \"off\", not {text:?}")
+            })?)
+        };
+        if !(1..=365).contains(&section.keep) {
+            bail!("backup.keep must be 1–365");
+        }
+        Ok(Self {
+            daily_at,
+            keep: section.keep,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -239,7 +293,10 @@ pub struct Settings {
     pub api_bind: SocketAddr,
     pub admin: AdminSettings,
     pub public: Option<PublicSiteSettings>,
+    pub backup: BackupSettings,
     pub log_level: String,
+    /// The config file itself (backed up with the database; it need not exist).
+    pub config_file: PathBuf,
 }
 
 /// Addresses (`192.0.2.7`) and ranges (`192.0.2.0/24`).
@@ -269,7 +326,7 @@ impl Settings {
     }
 
     #[cfg(test)]
-    fn parse(text: &str, config: &Path) -> anyhow::Result<Self> {
+    pub(crate) fn parse(text: &str, config: &Path) -> anyhow::Result<Self> {
         Self::resolve(toml::from_str(text)?, config)
     }
 
@@ -296,7 +353,10 @@ impl Settings {
         }
         let admin = Self::admin(file.admin, file.api.bind, &in_data)?;
         let public = Self::public(file.public, file.api.bind, admin.bind, &in_data)?;
+        let backup = BackupSettings::resolve(file.backup)?;
         Ok(Self {
+            backup,
+            config_file: config.to_owned(),
             exe_profiles,
             instances_dir,
             mods_dir,
@@ -425,6 +485,11 @@ impl Settings {
 
     pub fn backups_dir(&self) -> PathBuf {
         self.data_dir.join("backups")
+    }
+
+    /// Held by `hd2sm run` while it runs (one `run` per data folder; restore waits for none).
+    pub fn run_lock_file(&self) -> PathBuf {
+        self.data_dir.join("hd2sm.lock")
     }
 
     /// The self-signed certificate's folder.
@@ -601,10 +666,43 @@ mod tests {
             ),
             ("[admin]\ntls = \"acme\"", "unknown variant"),
             ("[paths]\ndta = \"x\"", "unknown field"),
+            (
+                "[backup]\ndaily_at = \"25:00\"",
+                "backup.daily_at must be a time",
+            ),
+            (
+                "[backup]\ndaily_at = \"half four\"",
+                "backup.daily_at must be a time",
+            ),
+            ("[backup]\nkeep = 0", "backup.keep must be 1–365"),
         ] {
             let error = format!("{:#}", parse(text).unwrap_err());
             assert!(error.contains(expected), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn daily_backups() {
+        let defaults = parse("").unwrap();
+        assert_eq!(
+            defaults.backup.daily_at,
+            Some(jiff::civil::Time::constant(4, 30, 0, 0))
+        );
+        assert_eq!(defaults.backup.keep, 14);
+        assert_eq!(defaults.config_file, Path::new("conf/hd2sm.toml"));
+        let set = parse("[backup]\ndaily_at = \" 3:05 \"\nkeep = 30").unwrap();
+        assert_eq!(
+            set.backup.daily_at,
+            Some(jiff::civil::Time::constant(3, 5, 0, 0))
+        );
+        assert_eq!(set.backup.keep, 30);
+        assert_eq!(
+            parse("[backup]\ndaily_at = \"OFF\"")
+                .unwrap()
+                .backup
+                .daily_at,
+            None
+        );
     }
 
     #[test]

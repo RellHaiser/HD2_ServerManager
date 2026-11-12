@@ -1642,3 +1642,43 @@ async fn public_actions_feed_cooldowns_and_limits() {
         .unwrap();
     assert_eq!(store.public_actions(alpha.id, 10).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn old_databases_are_read_and_copied_without_migrating() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old.sqlite");
+    assert_eq!(hd2sm_store::schema_version_of(&old).await.unwrap(), None);
+    hd2sm_store::create_at_schema(&old, 11).await.unwrap();
+    assert_eq!(
+        hd2sm_store::schema_version_of(&old).await.unwrap(),
+        Some(11)
+    );
+    let copy = dir.path().join("copy.sqlite");
+    hd2sm_store::copy_database(&old, &copy).await.unwrap();
+    assert_eq!(
+        hd2sm_store::schema_version_of(&copy).await.unwrap(),
+        Some(11)
+    );
+    assert!(
+        hd2sm_store::copy_database(&old, &copy).await.is_err(),
+        "never over an existing file"
+    );
+    assert!(
+        hd2sm_store::copy_database(dir.path().join("none.sqlite"), dir.path().join("x.sqlite"))
+            .await
+            .is_err()
+    );
+    assert!(
+        !dir.path().join("none.sqlite").exists(),
+        "reading never creates a database"
+    );
+    // Opening it as a store migrates it.
+    let store = Store::open(&old, sealer()).await.unwrap();
+    assert_eq!(
+        store.schema_version().await.unwrap(),
+        hd2sm_store::SCHEMA_VERSION
+    );
+    let text = dir.path().join("text.sqlite");
+    std::fs::write(&text, "not a database").unwrap();
+    assert!(hd2sm_store::schema_version_of(&text).await.is_err());
+}

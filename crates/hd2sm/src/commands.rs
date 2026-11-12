@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::app;
-use crate::cli::{BanCommand, Command, ExeArg, ProfileCommand, ServerCommand};
+use crate::cli::{BackupCommand, BanCommand, Command, ExeArg, ProfileCommand, ServerCommand};
 use crate::config::Settings;
 
 pub async fn dispatch(settings: Settings, command: Command) -> anyhow::Result<()> {
@@ -31,7 +31,13 @@ pub async fn dispatch(settings: Settings, command: Command) -> anyhow::Result<()
         Command::Events { server, limit } => {
             events(&app::open_store(&settings).await?, server, limit).await
         }
-        Command::Backup { out } => backup(&settings, out).await,
+        Command::Backup {
+            command: Some(BackupCommand::List),
+            ..
+        } => backup_list(&settings),
+        Command::Backup { command: None, out } => backup(&settings, out).await,
+        Command::Restore { file, with_config } => restore(&settings, &file, with_config).await,
+        Command::Stop => crate::stop::stop(&settings).await,
         Command::Doctor => crate::doctor::print(settings).await,
         Command::User(command) => {
             crate::user_commands::run(&app::open_store(&settings).await?, command).await
@@ -405,18 +411,104 @@ async fn events(store: &Store, server: Option<String>, limit: usize) -> anyhow::
 }
 
 async fn backup(settings: &Settings, out: Option<PathBuf>) -> anyhow::Result<()> {
+    use crate::backups::{Kind, Source, write};
     let store = app::open_store(settings).await?;
-    let path = match out {
-        Some(path) => path,
-        None => {
-            let dir = settings.backups_dir();
-            std::fs::create_dir_all(&dir)?;
-            let stamp = Timestamp::now().strftime("%Y%m%d-%H%M%S");
-            dir.join(format!("hd2sm-{stamp}.sqlite"))
-        }
-    };
-    store.backup_to(path.clone()).await?;
+    let path = write(settings, Source::Store(&store), Kind::Manual, out).await?;
     println!("backed up to {}", path.display());
+    Ok(())
+}
+
+fn file_size(bytes: u64) -> String {
+    if bytes < 1_048_576 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    }
+}
+
+fn backup_list(settings: &Settings) -> anyhow::Result<()> {
+    let dir = settings.backups_dir();
+    let backups = crate::backups::list(&dir)?;
+    if backups.is_empty() {
+        println!("no backups in {}", dir.display());
+        return Ok(());
+    }
+    let tz = TimeZone::system();
+    println!("in {}:", dir.display());
+    for backup in backups {
+        let name = backup
+            .file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match backup.manifest {
+            Ok(m) => println!(
+                "  {name}  {}  {}, schema {}, hd2sm {}{}  {}",
+                m.created_at.to_zoned(tz.clone()).strftime("%Y-%m-%d %H:%M"),
+                m.kind.label(),
+                m.schema,
+                m.hd2sm_version,
+                m.computer
+                    .map(|c| format!(", made on {c}"))
+                    .unwrap_or_default(),
+                file_size(backup.size)
+            ),
+            Err(error) => println!("  {name}  unreadable: {error}"),
+        }
+    }
+    Ok(())
+}
+
+async fn restore(
+    settings: &Settings,
+    file: &std::path::Path,
+    with_config: bool,
+) -> anyhow::Result<()> {
+    if app::RunLock::held(settings) || crate::stop::api_answers(settings.api_bind).await {
+        bail!("hd2sm run is running: stop it first (`hd2sm stop`), then restore");
+    }
+    let restored = crate::backups::restore(settings, file, with_config).await?;
+    let m = &restored.manifest;
+    let tz = TimeZone::system();
+    println!(
+        "restored the database from {} ({}, {}, schema {})",
+        file.display(),
+        m.kind.label(),
+        m.created_at.to_zoned(tz).strftime("%Y-%m-%d %H:%M"),
+        m.schema
+    );
+    if let Some(replaced) = &restored.replaced {
+        println!(
+            "the database it replaced is backed up in {}",
+            replaced.display()
+        );
+    }
+    for path in &restored.config_restored {
+        println!("restored {}", path.display());
+    }
+    if restored.config_left {
+        println!(
+            "the backup's hd2sm.toml and exe profiles were left out (add --with-config for them)"
+        );
+    }
+    if m.schema < hd2sm_store::SCHEMA_VERSION {
+        println!(
+            "its schema ({}) is updated to {} when hd2sm next opens it (after another backup)",
+            m.schema,
+            hd2sm_store::SCHEMA_VERSION
+        );
+    }
+    let here = std::env::var("COMPUTERNAME").ok();
+    if let Some(made_on) = &m.computer
+        && here
+            .as_ref()
+            .is_some_and(|here| !here.eq_ignore_ascii_case(made_on))
+    {
+        println!(
+            "note: it was made on {made_on}; game passwords, TOTP secrets and other sealed values only \
+             open on that computer, so set them again here"
+        );
+    }
     Ok(())
 }
 

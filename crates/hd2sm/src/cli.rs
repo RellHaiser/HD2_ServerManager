@@ -40,12 +40,27 @@ pub enum Command {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// Write a consistent copy of the database while it stays in use.
+    /// Back up the database and config (a zip in the data folder's `backups`) while hd2sm runs, or
+    /// list the backups.
+    #[command(args_conflicts_with_subcommands = true)]
     Backup {
-        /// File to write (default: the data folder's backups folder, named by date and time).
+        #[command(subcommand)]
+        command: Option<BackupCommand>,
+        /// File to write (default: `backups\manual-<date>-<time>.zip` in the data folder).
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Put a backup's database back (with `hd2sm run` stopped); what it replaces is backed up first.
+    Restore {
+        /// The backup (`.zip`).
+        file: PathBuf,
+        /// Also restore `hd2sm.toml` and the exe profiles file from the backup.
+        #[arg(long)]
+        with_config: bool,
+    },
+    /// Ask a running `hd2sm run` to stop; the game servers keep running and are taken over at the
+    /// next start.
+    Stop,
     /// Check host prerequisites, ports, firewall rules and exe profiles (read-only).
     Doctor,
     /// Apply host prerequisites: DirectPlay, its registry settings, GameSpy hosts entries, firewall
@@ -289,6 +304,12 @@ pub enum BanCommand {
         #[arg(long, default_value = "")]
         reason: String,
     },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupCommand {
+    /// The backups in the data folder, oldest first.
+    List,
 }
 
 #[derive(Debug, Subcommand)]

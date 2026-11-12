@@ -122,6 +122,9 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         "hd2sm {} starting",
         env!("CARGO_PKG_VERSION")
     );
+    std::fs::create_dir_all(&settings.data_dir)
+        .with_context(|| format!("cannot create {}", settings.data_dir.display()))?;
+    let _lock = app::RunLock::acquire(&settings)?;
     let sealer = app::sealer()?;
     let store = app::open_store(&settings).await?;
     // Listeners and the certificate first, so a taken port or a bad certificate fails at once.
@@ -212,6 +215,10 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             }
         }
     })];
+    background.push(tokio::spawn(crate::backups::daily(
+        settings.clone(),
+        store.clone(),
+    )));
     // Metrics: a host and server sample every few seconds; rollups stored, old ones purged.
     let sampler = match HostSampler::new(&settings.data_dir) {
         Ok(sampler) => Some(Arc::new(std::sync::Mutex::new(sampler))),
@@ -364,7 +371,8 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             }
         }));
     }
-    let api_router = api::router(daemon.clone(), settings.api_bind.port());
+    let shutdown = Arc::new(tokio::sync::Notify::new());
+    let api_router = api::router(daemon.clone(), settings.api_bind.port(), shutdown.clone());
     let mut api_server = tokio::spawn(
         axum::serve(
             api_listener,
@@ -379,9 +387,14 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             Ok(Err(error)) => Err(anyhow::Error::from(error).context(format!("the {name} failed"))),
             Err(error) => Err(anyhow::Error::from(error).context(format!("the {name} stopped"))),
         };
-    // Until Ctrl+C, or until a listener ends on its own (an error).
+    // Until Ctrl+C or `hd2sm stop`, or until a listener ends on its own (an error).
     let result = tokio::select! {
         _ = tokio::signal::ctrl_c() => {
+            tracing::info!("Ctrl+C: stopping");
+            let _ = stop.send(true);
+            finished("admin site", admin_server.await).and(finished("control API", api_server.await))
+        }
+        () = shutdown.notified() => {
             let _ = stop.send(true);
             finished("admin site", admin_server.await).and(finished("control API", api_server.await))
         }

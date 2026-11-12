@@ -30,12 +30,94 @@ pub fn sealer() -> anyhow::Result<Arc<dyn Sealer>> {
 }
 
 pub async fn open_store(settings: &Settings) -> anyhow::Result<Store> {
+    open_store_with(settings, sealer()?).await
+}
+
+/// Opens the database; when its schema is about to be updated, backs it up as it is first
+/// (`pre-schema-<n>-….zip`).
+pub async fn open_store_with(
+    settings: &Settings,
+    sealer: Arc<dyn Sealer>,
+) -> anyhow::Result<Store> {
     std::fs::create_dir_all(&settings.data_dir)
         .with_context(|| format!("cannot create {}", settings.data_dir.display()))?;
     let path = settings.database();
-    Store::open(&path, sealer()?)
+    let found = hd2sm_store::schema_version_of(&path)
+        .await
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    if let Some(found) = found
+        && found > 0
+        && found < hd2sm_store::SCHEMA_VERSION
+    {
+        let file = crate::backups::write(
+            settings,
+            crate::backups::Source::File(&path),
+            crate::backups::Kind::PreMigration,
+            None,
+        )
+        .await
+        .context(
+            "backing up the database before updating its schema failed; it was left as it was",
+        )?;
+        notice(&format!(
+            "the database's schema is updated from {found} to {}; a copy as it was is in {}",
+            hd2sm_store::SCHEMA_VERSION,
+            file.display()
+        ));
+    }
+    Store::open(&path, sealer)
         .await
         .with_context(|| format!("cannot open {}", path.display()))
+}
+
+/// To the log when there is one (`hd2sm run`), else to the terminal.
+fn notice(text: &str) {
+    if tracing::dispatcher::has_been_set() {
+        tracing::info!("{text}");
+    } else {
+        eprintln!("{text}");
+    }
+}
+
+/// `hd2sm run`'s hold on its data folder, released when dropped.
+pub struct RunLock {
+    _file: std::fs::File,
+}
+
+impl RunLock {
+    /// Takes the lock; an error when another `run` holds it.
+    pub fn acquire(settings: &Settings) -> anyhow::Result<Self> {
+        let path = settings.run_lock_file();
+        match open_exclusive(&path) {
+            Ok(file) => Ok(Self { _file: file }),
+            Err(error) if is_sharing_violation(&error) => anyhow::bail!(
+                "another hd2sm run uses {} (stop it with `hd2sm stop`)",
+                settings.data_dir.display()
+            ),
+            Err(error) => Err(error).with_context(|| format!("cannot open {}", path.display())),
+        }
+    }
+
+    /// Whether a `run` holds the lock now.
+    pub fn held(settings: &Settings) -> bool {
+        open_exclusive(&settings.run_lock_file()).is_err_and(|e| is_sharing_violation(&e))
+    }
+}
+
+fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    options.open(path)
+}
+
+fn is_sharing_violation(error: &std::io::Error) -> bool {
+    // ERROR_SHARING_VIOLATION
+    cfg!(windows) && error.raw_os_error() == Some(32)
 }
 
 /// The built-in profiles plus the host's file, if configured.

@@ -533,8 +533,18 @@ const HOST: &str = "127.0.0.1:8730";
 async fn the_api_controls_servers_and_bans() {
     let rig = Rig::new().await;
     let daemon = rig.daemon().await;
-    let router = api::router(daemon.clone(), 8730);
+    let shutdown = Arc::new(tokio::sync::Notify::new());
+    let router = api::router(daemon.clone(), 8730, shutdown.clone());
     wait(1).await;
+
+    // Stopping hd2sm: a marked POST only.
+    let (status, _) = call(&router, "POST", "/api/shutdown", None, false, HOST).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&router, "POST", "/api/shutdown", None, true, HOST).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    tokio::time::timeout(Duration::from_secs(1), shutdown.notified())
+        .await
+        .expect("the shutdown was signalled");
 
     // Guards: the Host header and the request header on POSTs.
     let (status, _) = call(

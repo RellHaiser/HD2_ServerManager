@@ -13,6 +13,7 @@
 //! | `POST /api/servers/{slug}/kick` `{"slot": 3}` · `chat` `{"text": …}` · `console` `{"line": …}` | the same |
 //! | `GET /api/events?server=&before=&limit=` | event log, newest first |
 //! | `GET /api/bans?status=&search=&server=` · `POST /api/bans` · `POST /api/bans/{id}/revoke` | |
+//! | `POST /api/shutdown` | stops `hd2sm run` as Ctrl+C does (`hd2sm stop`); the game servers keep running |
 
 use std::sync::Arc;
 
@@ -35,7 +36,10 @@ pub const REQUEST_HEADER: &str = "x-hd2sm-request";
 
 type Shared = State<Arc<dyn Backend>>;
 
-pub fn router(backend: Arc<dyn Backend>, port: u16) -> Router {
+pub fn router(backend: Arc<dyn Backend>, port: u16, shutdown: Arc<tokio::sync::Notify>) -> Router {
+    let shutdown = Router::new()
+        .route("/api/shutdown", post(shut_down))
+        .with_state(shutdown);
     Router::new()
         .route("/api/servers", get(servers))
         .route("/api/servers/{slug}", get(server))
@@ -50,8 +54,15 @@ pub fn router(backend: Arc<dyn Backend>, port: u16) -> Router {
         .route("/api/events", get(events))
         .route("/api/bans", get(bans).post(create_ban))
         .route("/api/bans/{id}/revoke", post(revoke_ban))
-        .layer(middleware::from_fn_with_state(port, guard))
         .with_state(backend)
+        .merge(shutdown)
+        .layer(middleware::from_fn_with_state(port, guard))
+}
+
+async fn shut_down(State(shutdown): State<Arc<tokio::sync::Notify>>) -> StatusCode {
+    tracing::info!("asked to stop through the control API (hd2sm stop)");
+    shutdown.notify_one();
+    StatusCode::ACCEPTED
 }
 
 fn host_allowed(headers: &HeaderMap, port: u16) -> bool {
