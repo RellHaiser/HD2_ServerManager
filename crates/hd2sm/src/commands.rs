@@ -36,6 +36,9 @@ pub async fn dispatch(settings: Settings, command: Command) -> anyhow::Result<()
         Command::User(command) => {
             crate::user_commands::run(&app::open_store(&settings).await?, command).await
         }
+        Command::Import(command) => {
+            crate::import::run(&app::open_store(&settings).await?, command).await
+        }
         other => Err(crate::cli::planned(&other).unwrap_or_else(|| anyhow!("unknown command"))),
     }
 }

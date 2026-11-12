@@ -696,3 +696,77 @@ async fn the_api_controls_servers_and_bans() {
     assert_eq!(events.as_array().unwrap().len(), 5);
     daemon.shutdown().await;
 }
+
+#[tokio::test]
+async fn importing_a_servermanager_file_writes_servers_bans_and_accounts() {
+    use hd2sm_core::legacy::{self, Source};
+
+    let store = Store::open_in_memory(Arc::new(PlainSealer)).await.unwrap();
+    // An existing server on the first imported server's slug: the import picks another URL name.
+    store
+        .create_server(NewServer::new(
+            "coop-1",
+            "Existing",
+            GamePort::new(12001).unwrap(),
+            std::path::PathBuf::from("C:/game"),
+        ))
+        .await
+        .unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hd2sm-core/tests/fixtures/legacy/servermanager_config.txt");
+    let config = crate::import::read(Source::ServerManager, &path).unwrap();
+    let existing: std::collections::BTreeSet<String> = ["coop-1".to_owned()].into();
+    let plan = legacy::plan(&config, "config.txt", &existing, &[(12001, 12004)]);
+    let report = crate::import::report(&plan, "config.txt");
+    assert!(
+        report.contains("ServerManager import from config.txt"),
+        "{report}"
+    );
+    assert!(report.contains("coop-1-2"), "{report}");
+    assert!(report.contains("Global bans: 2"), "{report}");
+    assert!(report.contains("[check]"), "{report}");
+
+    let (written, links) = crate::import::write(&store, &plan, jiff::Timestamp::now()).await;
+    assert!(written.failures.is_empty(), "{:?}", written.failures);
+    assert_eq!(
+        (
+            written.servers,
+            written.profiles,
+            written.bans,
+            written.accounts
+        ),
+        (2, 3, 3, 2)
+    );
+    assert_eq!(links.len(), 2);
+    let coop = store.server_by_slug("coop-1-2".into()).await.unwrap();
+    assert_eq!(coop.settings.desired, DesiredState::Running);
+    let spec = store.server_spec(coop.id).await.unwrap();
+    assert_eq!(spec.profile.name, "Coop hard");
+    let server_bans = store
+        .bans(
+            hd2sm_store::BanQuery {
+                scope: Some(BanScope::Server(coop.id)),
+                ..hd2sm_store::BanQuery::default()
+            },
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(server_bans.len(), 1);
+    let admin = store.user_by_name("Admin".into()).await.unwrap().unwrap();
+    assert_eq!(admin.assignments.len(), 2);
+    assert!(
+        admin.password_hash.is_none(),
+        "no password: a set-password link instead"
+    );
+
+    // Importing again creates nothing twice: the ports are taken now.
+    let servers: Vec<_> = store.servers().await.unwrap();
+    let slugs = servers.iter().map(|s| s.settings.slug.clone()).collect();
+    let ports: Vec<(u16, u16)> = servers
+        .iter()
+        .map(|s| (s.settings.port.get(), s.settings.port.get() + 3))
+        .collect();
+    let again = legacy::plan(&config, "config.txt", &slugs, &ports);
+    assert!(again.servers.is_empty());
+}

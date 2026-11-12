@@ -1,0 +1,105 @@
+{
+  "server_manager": {
+    "enable_watchdog": true,
+    "restart_interval_days": 0,
+    "enable_forced_ban_list": true,
+    "forced_ban_list": [
+      "203.0.113.7:>Player1",
+      "203.0.113.8"
+    ],
+    "log_rotation_days": 7,
+    "enable_automated_announcements": true,
+    "automated_announcements": [
+      "Welcome to Coop #1",
+      "Play fair"
+    ],
+    "automated_announcement_interval_minutes": 5,
+    "enable_restart_announcements": false,
+    "use_global_announcements": true
+  },
+  "users": [
+    {
+      "username": "Admin",
+      "password": "example-pass",
+      "privilege_level": 2
+    }
+  ],
+  "servers": [
+    {
+      "name": "Coop #1",
+      "running": true,
+      "watchdog": true,
+      "messages": true,
+      "users": [
+        "Admin"
+      ],
+      "port": 11001,
+      "use_sabre_squadron": true,
+      "hd2ds_path": "",
+      "hd2ds_sabresquadron_path": "C:\\Games\\HD2\\HD2DS_SabreSquadron.exe",
+      "mpmaplist_path": "C:\\Games\\HD2\\mpmaplist.txt",
+      "current_config": "Coop hard",
+      "configs": [
+        {
+          "name": "Coop hard",
+          "domain": "Internet",
+          "style": "Cooperative",
+          "session_name": "Coop #1",
+          "max_clients": 6,
+          "point_limit": 0,
+          "round_limit": 5,
+          "round_count": 3,
+          "respawn_time": 3,
+          "spawn_protection": 5,
+          "warmup": 10,
+          "inverse_damage": 100,
+          "friendly_fire": true,
+          "auto_team_balance": false,
+          "third_person_view": false,
+          "allow_crosshair": true,
+          "falling_dmg": true,
+          "allow_respawn": true,
+          "allow_vehicles": true,
+          "difficulty": "Hard",
+          "respawn_number": 3,
+          "team_respawn": true,
+          "password": "",
+          "admin_username": "",
+          "admin_pass": "example-admin",
+          "max_ping": 0,
+          "max_freq": 50,
+          "max_inactivity": 0,
+          "voice_chat": 0,
+          "maps": [
+            "CoopMapA",
+            "CoopMapB"
+          ],
+          "messages": [],
+          "ban_list": [
+            "198.51.100.23:>Player3"
+          ],
+          "enable_whitelist": false,
+          "whitelist": [
+            "198.51.100.4:>Friend"
+          ],
+          "enable_auto_kick": false,
+          "clan_tag": "",
+          "clan_side": "axis",
+          "clan_reserve": 0
+        },
+        {
+          "name": "Occupation night",
+          "style": "Occupation",
+          "session_name": "Coop #1 Occupation",
+          "maps": [
+            "OccMapA",
+            "OccMapB"
+          ]
+        }
+      ],
+      "enable_automated_announcements": false,
+      "automated_announcements": [],
+      "automated_announcement_interval_minutes": 5
+    }
+  ]
+}

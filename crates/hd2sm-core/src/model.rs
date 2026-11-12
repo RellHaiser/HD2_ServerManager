@@ -42,9 +42,10 @@ pub enum Actor {
 }
 
 /// Which dedicated server executable an instance runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExeKind {
+    #[default]
     SabreSquadron,
     Hd2,
 }

@@ -14,8 +14,10 @@
 //! - [`probe`] — the status source (UDP query, or a stand-in in tests); [`clock`] — wall-clock time
 //!   (system, or tokio's for paused-time tests).
 //!
-//! Still to come: instance building (§8), metric history and rollups (§5.5), whitelist and clan mode,
-//! maintenance windows.
+//! The tracker in [`enforcement`] also enforces the whitelist and clan mode (`hd2sm-core::access`).
+//! Metric history lives in `hd2sm-core::metrics` and `hd2sm-web::live`.
+//!
+//! Still to come: instance building (§8), maintenance windows.
 
 #![forbid(unsafe_code)]
 

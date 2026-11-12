@@ -53,8 +53,12 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   profile can let only whitelisted players in, and can turn on clan mode: a player without the clan tag
   on the clan's side is warned, then kicked. Which team number is which side still needs checking on a
   real server.
-- **Next:** 3d, importers for ServerManager and spectre configurations. Then a real-server check with a
-  game client (3e).
+- **Step 3d, importers:** `hd2sm import servermanager <config.txt>` and `hd2sm import spectre
+  <hd2_server_config.json>` (try `--dry-run` first) bring over servers, profiles, announcements, bans,
+  whitelists and accounts, and say what they changed or left out. Old passwords are never imported:
+  each account gets a one-time link to set one.
+- **Left in Phase 3:** 3e, the check on a real server with a game client (bans by name, IP and both, a
+  2-minute ban lifting, a name with spaces, clan mode sides).
 
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and
@@ -86,6 +90,7 @@ interactive session: they crash in session 0.
 | [docs/03-spike-s4-player-table.md](docs/03-spike-s4-player-table.md) | Spike S4: the server builds in use, where and how the server keeps its player records, what `listplayers`/`kickplayer` do with them, and what that changed in hd2sm |
 | [docs/04-live-check.md](docs/04-live-check.md) | The first real-server sessions: the player table with a game client joined, start/stop/crash/restart/takeover under hd2sm, kicks and bans, and the ban-while-loading fix with its retest |
 | [docs/05-spikes.md](docs/05-spikes.md) | Spikes S1–S3 and S5–S9: session 0, files and registry, hard-linked instances, ports, console limits and output, real query replies, hangs, and what each changed in hd2sm |
+| [docs/06-legacy-formats.md](docs/06-legacy-formats.md) | ServerManager's `config.txt` and spectre's `hd2_server_config.json` as the importers read them, written from the old tools' readers without opening a data file |
 
 ## The plan in brief
 

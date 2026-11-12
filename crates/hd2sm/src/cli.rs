@@ -253,7 +253,6 @@ pub fn planned(command: &Command) -> Option<anyhow::Error> {
     let (name, phase) = match command {
         Command::Setup { .. } => ("setup", "Phase 6"),
         Command::Service(_) => ("service", "Phase 6"),
-        Command::Import(_) => ("import", "Phase 3"),
         _ => return None,
     };
     Some(anyhow::anyhow!(

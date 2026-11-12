@@ -10,10 +10,9 @@ publish.workspace = true
 [dependencies]
 jiff = { workspace = true, features = ["serde"] }
 serde.workspace = true
-thiserror.workspace = true
-
-[dev-dependencies]
+# Reading spectre's JSON configuration (`legacy::spectre`).
 serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

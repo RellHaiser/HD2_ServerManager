@@ -9,6 +9,7 @@ mod commands;
 mod config;
 mod daemon;
 mod doctor;
+mod import;
 mod run;
 #[cfg(test)]
 mod tests;

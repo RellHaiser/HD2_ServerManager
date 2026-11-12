@@ -1,0 +1,209 @@
+// HD2Server configurator service configuration file
+// Hand-written for hd2sm's importer tests: every value is invented, IPs are from RFC 5737.
+
+// Part of service configuration
+
+<ServerManager>
+
+   ServerIP             = 192.0.2.10
+   ServerPort           = 2332
+   HD2DSPath            = "C:\Games\HD2\HD2DS.exe"
+
+   EnableWatchDog       = true
+   WatchdogInterval     = 90
+
+   EnableMessaging      = true
+   MessagingInterval    = 300
+
+   EnableReboot         = false
+   RebootInterval       = 48
+
+   EnableForcedMessages = true
+   ForcedMessages       = "Welcome to Coop #1","Play fair"
+
+   EnableForcedBanList  = true
+   ForcedBanList        = "203.0.113.7:>Player1","203.0.113.8:>Player2"
+
+</ServerManager>
+
+// Part of users configuration
+
+<Users>
+
+   user = "Admin","example-pass",2
+   user = "Op","example-pass",1
+
+</Users>
+
+// Dedicated servers configurations
+
+<Servers>
+
+   <Server>
+
+      name          = "Coop #1"
+      running       = true
+      watchdog      = true
+      messages      = true
+
+      users         = "Admin"
+      port          = 11001
+
+      currentconfig = "Coop hard"
+
+      <config>
+
+         name            = "Coop hard"
+
+         domain          = Internet
+         style           = Cooperative
+         sessionname     = "Coop #1"
+         maxclients      = 6
+         pointlimit      = 0
+         roundlimit      = 5
+         roundcount      = 3
+         respawntime     = 3
+         spawnprotection = 5
+         warmup          = 10
+         inversedamage   = 100
+         friendlyfire    = true
+         autoteambalance = false
+         3rdpersonview   = false
+         allowcrosshair  = true
+         fallingdmg      = true
+         allowrespawn    = true
+         allowvehicles   = true
+         dificulty       = Hard
+         respawnnumber   = 3
+         teamrespawn     = true
+
+         password        = ""
+         adminpass       = "example-admin"
+
+         maxping         = 0
+         maxfreq         = 50
+         maxinactivity   = 0
+         voicechat       = 0
+
+         maps            = "CoopMapA","CoopMapB"
+
+         messages        = "Coop rules: stay together"
+         banlist         = "198.51.100.23:>Player3"
+
+         enableautokick  = false
+         clantag         = ""
+         clanside        = axis
+         clanreserve    = 0
+
+      </config>
+
+      <config>
+
+         name            = "Occupation night"
+
+         domain          = Internet
+         style           = Occupation
+         sessionname     = "Coop #1 Occupation"
+         maxclients      = 24
+         pointlimit      = 50
+         roundlimit      = 20
+         roundcount      = 1
+         respawntime     = 10
+         spawnprotection = 5
+         warmup          = 10
+         inversedamage   = 100
+         friendlyfire    = false
+         autoteambalance = true
+         3rdpersonview   = false
+         allowcrosshair  = false
+         fallingdmg      = true
+         allowrespawn    = true
+         allowvehicles   = true
+         dificulty       = Normal
+         respawnnumber   = 0
+         teamrespawn     = false
+
+         password        = "example-join"
+         adminpass       = "example-admin"
+
+         maxping         = 400
+         maxfreq         = 50
+         maxinactivity   = 300
+         voicechat       = 2
+
+         maps            = "OccMapA","OccMapB","OccMapC"
+
+         messages        =
+         banlist         =
+
+         enableautokick  = true
+         clantag         = "[TAG]"
+         clanside        = allied
+         clanreserve    = 0
+
+      </config>
+
+   </Server>
+
+   <Server>
+
+      name          = "Objectives #2"
+      running       = false
+      watchdog      = true
+      messages      = true
+
+      users         = "Admin","Op"
+      port          = 11011
+
+      currentconfig = "Main"
+
+      <config>
+
+         name            = "Main"
+
+         domain          = Internet
+         style           = Objectives
+         sessionname     = "Objectives #2"
+         maxclients      = 32
+         pointlimit      = 0
+         roundlimit      = 15
+         roundcount      = 2
+         respawntime     = 10
+         spawnprotection = 5
+         warmup          = 10
+         inversedamage   = 100
+         friendlyfire    = true
+         autoteambalance = true
+         3rdpersonview   = false
+         allowcrosshair  = true
+         fallingdmg      = true
+         allowrespawn    = false
+         allowvehicles   = true
+         dificulty       = Hard
+         respawnnumber   = 0
+         teamrespawn     = true
+
+         password        = ""
+         adminpass       = ""
+
+         maxping         = 0
+         maxfreq         = 50
+         maxinactivity   = 0
+         voicechat       = 0
+
+         maps            = "ObjMapA"
+
+         messages        =
+         banlist         =
+
+         enableautokick  = false
+         clantag         = ""
+         clanside        = axis
+         clanreserve    = 0
+
+      </config>
+
+   </Server>
+
+</Servers>
+
