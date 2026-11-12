@@ -480,6 +480,18 @@ fn cases(w: &World) -> Vec<Case> {
             ),
             instance("POST", format!("{server}/instance/rebuild"), None),
             instance("POST", format!("{server}/instance/verify"), None),
+            case(
+                "GET",
+                format!("{server}/public"),
+                None,
+                Perm(P::ServerPublic, target),
+            ),
+            case(
+                "PUT",
+                format!("{server}/public"),
+                Some(json!({ "listing": "listed", "description": "Welcome" })),
+                Perm(P::ServerPublic, target),
+            ),
         ]);
         cases.extend([
             case("GET", server.clone(), None, Perm(P::ServerView, target)),

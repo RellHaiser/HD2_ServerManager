@@ -9,7 +9,6 @@ use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderValue;
 use axum::response::Response;
-use hd2sm_core::rbac::{On, Permission};
 use serde::Deserialize;
 
 use super::format::when;
@@ -69,8 +68,7 @@ struct InstancePage {
     page: PageMeta,
     slug: String,
     name: String,
-    can_config: bool,
-    can_instance: bool,
+    tabs: super::Tabs,
     available: bool,
     plan: String,
     plan_base: String,
@@ -106,14 +104,12 @@ pub(crate) async fn instance_page(
         Ok(v) => v,
         Err(error) => return error_page(Some(&me), error),
     };
-    let on = On::Server(server.id);
     let shown = v.conflicts.len() as u64;
     render(&InstancePage {
         page: PageMeta::signed_in(&me, &server.settings.name, "/admin/"),
         slug: server.settings.slug.clone(),
         name: server.settings.name.clone(),
-        can_config: me.can(Permission::ServerConfig, on),
-        can_instance: true,
+        tabs: super::Tabs::of(&me, server.id),
         available: v.available,
         plan: match &v.plan {
             Some(p) if p.mods.is_empty() => format!("{}, no mods", p.base),

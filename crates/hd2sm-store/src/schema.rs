@@ -267,6 +267,15 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     INSERT INTO instance_plans (server_id, base_id, updated_at)
         SELECT server_id, base_id, built_at FROM instances;
     "#,
+    // 11: public page settings (Phase 5a): listing, description, self-service switches and thresholds.
+    // Servers without a row are hidden.
+    r#"
+    CREATE TABLE server_public (
+        server_id  INTEGER PRIMARY KEY REFERENCES servers (id) ON DELETE CASCADE,
+        data       TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

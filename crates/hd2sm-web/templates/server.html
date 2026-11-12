@@ -4,7 +4,7 @@
 {% block content %}
 <span data-live hidden></span>
 <h1>{{ page.title }} <span class="muted">· {{ live.c.slug }}</span></h1>
-{% call m::server_tabs(live.c.slug, "overview", can_config, can_instance) %}{% endcall %}
+{% call m::server_tabs(live.c.slug, "overview", tabs) %}{% endcall %}
 <div id="live" hx-get="/admin/f/servers/{{ live.c.slug }}/live" hx-trigger="every 30s, refresh" hx-swap="innerHTML">
 {% include "f_live.html" %}
 </div>

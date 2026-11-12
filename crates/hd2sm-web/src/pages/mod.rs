@@ -21,6 +21,7 @@ mod instance;
 mod manage;
 mod mods;
 mod players;
+mod public;
 mod servers;
 
 use std::ops::Deref;
@@ -67,6 +68,7 @@ pub(crate) fn routes() -> Router<Arc<Admin>> {
         .route("/admin/doctor", get(manage::doctor))
         .route("/admin/base-installs", get(base::base_installs))
         .route("/admin/mods", get(mods::mods_page))
+        .route("/admin/servers/{slug}/public", get(public::public_page))
         .route(
             "/admin/servers/{slug}/instance",
             get(instance::instance_page),
@@ -76,6 +78,27 @@ pub(crate) fn routes() -> Router<Arc<Admin>> {
             get(instance::job_fragment),
         )
         .route("/admin/assets/{name}", get(assets::serve))
+}
+
+/// Which tabs of a server's pages the user may open.
+pub(crate) struct Tabs {
+    pub config: bool,
+    pub instance: bool,
+    pub public: bool,
+}
+
+impl Tabs {
+    pub(crate) fn of(
+        me: &crate::admin::session::SignedIn,
+        server: hd2sm_core::model::ServerId,
+    ) -> Self {
+        let on = On::Server(server);
+        Self {
+            config: me.can(Permission::ServerConfig, on),
+            instance: me.can(Permission::ServerInstance, on),
+            public: me.can(Permission::ServerPublic, on),
+        }
+    }
 }
 
 /// A link in the site's navigation.

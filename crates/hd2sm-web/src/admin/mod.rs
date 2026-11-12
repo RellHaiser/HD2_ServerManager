@@ -33,6 +33,7 @@
 //! | `GET /admin/api/servers/{slug}/metrics?range=1h\|24h\|7d\|90d` · `GET /admin/api/host/metrics?range=` | `server.metrics` (every server for the host) |
 //! | `GET /admin/api/doctor` | `install.settings` |
 //! | `GET /admin/api/base-installs` (registering them is `hd2sm base` on the host) | `install.base_installs` |
+//! | `GET/PUT …/servers/{slug}/public` (listing, description, self-service; see `public`) | `server.public` |
 //! | `GET …/servers/{slug}/instance` · `PUT …/instance/plan` · `POST …/instance/rebuild` · `POST …/instance/verify` (see `instance`) | `server.instance` |
 //! | `GET/POST /admin/api/mods` · `POST …/mods/uploads` (zip body) · `PATCH/DELETE …/mods/{slug}` · `DELETE …/mods/{slug}/versions/{version}` (see `mods`) | `mods.manage` |
 
@@ -45,6 +46,7 @@ pub(crate) mod instance;
 pub(crate) mod mods;
 mod monitor;
 pub mod players;
+pub(crate) mod public;
 pub(crate) mod servers;
 pub mod session;
 mod users;
@@ -351,6 +353,10 @@ pub fn router(admin: Arc<Admin>) -> Router {
         .route(
             "/admin/api/servers/{slug}/schedules/{index}",
             delete(config::remove_schedule),
+        )
+        .route(
+            "/admin/api/servers/{slug}/public",
+            get(public::show).put(public::update),
         )
         .route("/admin/api/servers/{slug}/instance", get(instance::show))
         .route(

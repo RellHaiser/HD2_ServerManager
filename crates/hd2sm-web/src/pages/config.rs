@@ -11,7 +11,6 @@ use hd2sm_core::access::Side;
 use hd2sm_core::config::AnnounceMode;
 use hd2sm_core::console::{Password, SessionName};
 use hd2sm_core::model::{Difficulty, Domain, Profile, Style, VoiceCodec};
-use hd2sm_core::rbac::{On, Permission};
 use hd2sm_core::schedule::ScheduleRule;
 use hd2sm_store::ServerRecord;
 use serde::Serialize;
@@ -55,7 +54,7 @@ fn choices<T: Serialize + Copy + PartialEq>(
 struct ProfilesPage {
     page: PageMeta,
     slug: String,
-    can_instance: bool,
+    tabs: super::Tabs,
     rows: Vec<ProfileRow>,
 }
 
@@ -83,7 +82,7 @@ pub(crate) async fn profiles(
         Ok((server, records)) => render(&ProfilesPage {
             page: PageMeta::signed_in(&me, &server.settings.name, "/admin/"),
             slug: server.settings.slug.clone(),
-            can_instance: me.can(Permission::ServerInstance, On::Server(server.id)),
+            tabs: super::Tabs::of(&me, server.id),
             rows: records
                 .into_iter()
                 .map(|r| ProfileRow {
@@ -124,7 +123,7 @@ pub(crate) struct CatalogEntry {
 struct ProfileEditPage {
     page: PageMeta,
     slug: String,
-    can_instance: bool,
+    tabs: super::Tabs,
     /// `None` for a new profile.
     id: Option<i64>,
     active: bool,
@@ -198,7 +197,7 @@ async fn edit_page(
     ProfileEditPage {
         page: PageMeta::signed_in(me, &title, "/admin/"),
         slug: server.settings.slug.clone(),
-        can_instance: me.can(Permission::ServerInstance, On::Server(server.id)),
+        tabs: super::Tabs::of(me, server.id),
         id,
         active: id.is_some() && server.active_profile.map(|a| a.0) == id,
         name: p.name.clone(),
@@ -404,7 +403,7 @@ pub(crate) struct WatchdogForm {
 struct SettingsPage {
     page: PageMeta,
     slug: String,
-    can_instance: bool,
+    tabs: super::Tabs,
     name: String,
     appeal_hint: String,
     rotate: bool,
@@ -500,7 +499,7 @@ pub(crate) async fn settings(
     render(&SettingsPage {
         page: PageMeta::signed_in(&me, &s.name, "/admin/"),
         slug: s.slug.clone(),
-        can_instance: me.can(Permission::ServerInstance, On::Server(server.id)),
+        tabs: super::Tabs::of(&me, server.id),
         name: s.name.clone(),
         appeal_hint: s.appeal_hint.clone().unwrap_or_default(),
         rotate: s.announcements.mode == AnnounceMode::Rotate,

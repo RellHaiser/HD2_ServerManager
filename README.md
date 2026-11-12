@@ -60,6 +60,14 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   lifting on its own, a name with a space, and clan mode on both sides all worked
   (`docs/04-live-check.md`, run 5).
 
+**Phase 5, the public site, has started** (steps in `docs/02-plan.md`, Phase 5):
+
+- **Step 5a, public settings:** each server's *Public page* tab says whether the public site lists it
+  (listed, unlisted: page by link only, or hidden, the default), its description, and whether visitors
+  may restart it when it hangs or load the next map when it is empty (both off by default), with the
+  thresholds, cooldowns and per-visitor limit.
+- **Next:** 5b, the public site itself (overview, server pages, JSON for community sites).
+
 **Phase 4, instances and mods, is done** (steps in `docs/02-plan.md`, Phase 4):
 
 - **Step 4a, base installs:** `hd2sm base add <name> <folder>` registers a pristine game folder: every

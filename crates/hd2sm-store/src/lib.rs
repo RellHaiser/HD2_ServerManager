@@ -29,6 +29,7 @@ pub mod instances;
 pub mod metrics;
 pub mod mods;
 pub mod players;
+pub mod public;
 mod schema;
 pub mod servers;
 pub mod settings;

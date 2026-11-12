@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<h1>{{ name }} <span class="muted">· {{ slug }}</span></h1>
+{% call m::server_tabs(slug, "public", tabs) %}{% endcall %}
+<form class="stack" hx-put="/admin/api/servers/{{ slug }}/public" hx-swap="none" data-done="Saved." data-then="reload">
+  <div class="grid2">
+    <section class="panel">
+      <h2>The public site</h2>
+      <label>This server is <select name="listing">
+        {% for l in listings %}<option value="{{ l.0 }}"{% if l.2 %} selected{% endif %}>{{ l.1 }}</option>{% endfor %}
+      </select>
+        <span class="hint">Listed: on the overview and at its own page. Unlisted: only at its own page (<span class="mono">/s/{{ slug }}</span>). Hidden: not at all. Player addresses are never shown publicly.</span></label>
+      <label>Description <textarea name="description" rows="6" maxlength="4000" data-send-empty>{{ settings.description }}</textarea>
+        <span class="hint">Plain text. A blank line starts a new paragraph; https:// links become links.</span></label>
+    </section>
+
+    <section class="panel">
+      <h2>What visitors may do</h2>
+      <label class="check"><input type="checkbox" name="restart" data-bool{% if settings.self_service.restart %} checked{% endif %}> Restart the server, but only when it is meant to run and has crashed or stopped answering</label>
+      <label class="check"><input type="checkbox" name="next_map" data-bool{% if settings.self_service.next_map %} checked{% endif %}> Load the next map, but only while nobody is playing</label>
+      <div class="fields">
+        <label>Unresponsive for at least <input name="unresponsive_seconds" type="number" min="30" max="600" value="{{ settings.self_service.unresponsive_seconds }}" required>
+          <span class="hint">seconds before a restart is allowed</span></label>
+        <label>Between restarts <input name="restart_cooldown_minutes" type="number" min="1" max="1440" value="{{ settings.self_service.restart_cooldown_minutes }}" required>
+          <span class="hint">minutes</span></label>
+        <label>Between map changes <input name="next_map_cooldown_minutes" type="number" min="1" max="120" value="{{ settings.self_service.next_map_cooldown_minutes }}" required>
+          <span class="hint">minutes</span></label>
+        <label>A map must have run <input name="min_map_seconds" type="number" min="0" max="3600" value="{{ settings.self_service.min_map_seconds }}" required>
+          <span class="hint">seconds</span></label>
+        <label>Actions per visitor <input name="per_ip_per_hour" type="number" min="1" max="60" value="{{ settings.self_service.per_ip_per_hour }}" required>
+          <span class="hint">per hour, across servers</span></label>
+      </div>
+      <p class="hint">A visitor can never start a server an admin stopped. Every public action is logged.</p>
+    </section>
+  </div>
+  <div><button class="primary">Save</button></div>
+</form>
+{% endblock %}

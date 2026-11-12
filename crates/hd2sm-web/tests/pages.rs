@@ -266,6 +266,19 @@ async fn pages_follow_the_roles() {
             );
             assert_csp_clean(&path, &html);
         }
+        let (status, html) = rig
+            .raw("GET", "/admin/servers/alpha/public", Some(&session))
+            .await;
+        assert_eq!(
+            status,
+            if allowed(P::ServerPublic, On::Server(rig.alpha)) {
+                200
+            } else {
+                refused
+            },
+            "public settings page as {name}"
+        );
+        assert_csp_clean("/admin/servers/alpha/public", &html);
         let manages_instance = allowed(P::ServerInstance, On::Server(rig.alpha));
         let (status, html) = rig
             .raw("GET", "/admin/servers/alpha/instance", Some(&session))

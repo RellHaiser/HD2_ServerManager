@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 10);
+        assert_eq!(store.schema_version().await.unwrap(), 11);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 10);
+    assert_eq!(store.schema_version().await.unwrap(), 11);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 10
+            known: 11
         })
     ));
 }
@@ -1529,4 +1529,46 @@ async fn plans_order_mods_and_keep_them_from_being_deleted() {
             .is_empty()
     );
     store.delete_mod(cmp.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn public_settings_default_to_hidden() {
+    use hd2sm_core::public::{Listing, PublicSettings};
+
+    let store = memory().await;
+    let alpha = store.create_server(server("alpha", 11001)).await.unwrap();
+    let bravo = store.create_server(server("bravo", 11011)).await.unwrap();
+    assert_eq!(
+        store.public_settings(alpha.id).await.unwrap(),
+        PublicSettings::default()
+    );
+    let mut settings = PublicSettings {
+        listing: Listing::Listed,
+        description: " Welcome ".into(),
+        ..PublicSettings::default()
+    };
+    settings.self_service.next_map = true;
+    let saved = store
+        .set_public_settings(alpha.id, settings, t(1))
+        .await
+        .unwrap();
+    assert_eq!(saved.description, "Welcome");
+    assert_eq!(store.public_settings(alpha.id).await.unwrap(), saved);
+    let all = store.all_public_settings().await.unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[1], (bravo.id, PublicSettings::default()));
+    let mut bad = PublicSettings::default();
+    bad.self_service.per_ip_per_hour = 0;
+    assert!(matches!(
+        store.set_public_settings(alpha.id, bad, t(2)).await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        store
+            .set_public_settings(ServerId(99), PublicSettings::default(), t(2))
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+    store.delete_server(alpha.id).await.unwrap();
+    assert_eq!(store.all_public_settings().await.unwrap().len(), 1);
 }

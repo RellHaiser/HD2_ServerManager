@@ -2,7 +2,7 @@
 {% import "macros.html" as m %}
 {% block content %}
 <h1>{{ name }}</h1>
-{% call m::server_tabs(slug, "instance", can_config, can_instance) %}{% endcall %}
+{% call m::server_tabs(slug, "instance", tabs) %}{% endcall %}
 
 <section class="panel">
   <h2>Game folder</h2>

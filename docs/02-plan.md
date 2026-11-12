@@ -1073,6 +1073,16 @@ cooldowns, limits and auditing.
 *Done when*: a busy server refuses next map, a responsive server refuses restart, an admin-stopped server
 cannot be started publicly, limits trip as configured, and no public response contains an IP.
 
+Steps:
+
+| Step | Contents | State |
+|---|---|---|
+| 5a Public settings | Core `public`: `Listing` (`listed`, `unlisted`, `hidden`, the default), the description (plain text: paragraphs, line breaks and https links only, never markup; replaces the Markdown + `ammonia` of §11 to keep HTML out entirely), `SelfService` (both actions off by default; §11.1 thresholds with ranges). Store schema 11: `server_public` (servers without a row are hidden). API `GET/PUT /admin/api/servers/{slug}/public` (`server.public`; fields left out keep their value; audited as `server.public`) and a *Public page* tab; the server tabs are one `Tabs` value now. Tests: core (defaults, ranges, description parsing), store, API and page, pages by role, matrix 114 cases. | **done 2026-11-12** |
+| 5b Public site | (next) `[public]` listener (off unless `bind` is set; HTTP behind a proxy, or TLS from files), its own router without sessions: `/` overview of listed servers (status, map, style, players, password lock, modded badge, address, uptime; refreshes every 10 s without JS), `/s/{slug}` (listed or unlisted: description as plain paragraphs with links, rotation with current and next, players without IPs, team scores, rules summary, 24 h player count as a server-drawn SVG), `/api/public/servers[/{slug}]` (CORS open for GET). Built from snapshots and the store only, cached 3 s; per-IP rate limit; strict CSP; tests that no response carries an IP. | planned |
+| 5c Mod downloads | `/mods/{mod}/{version}/download`: a version's `server.zip` or `client.zip`, streamed with `Content-Disposition`, `ETag` and `Range`; external packages are links; per-IP limits. Required mods (version, size, SHA-256) on the server pages and in the JSON, for mods a listed or unlisted server uses. | planned |
+| 5d Self-service | `POST /s/{slug}/actions/restart` and `…/next-map` with every gate of §11.1 checked at request time (next map: a fresh status query and the player table both empty), an HMAC-signed form token (10 min), `Origin` check, server cooldowns, per-IP limits; `public_actions` (IP hashed with a salt that rotates daily), audit entries and events; the page says why a button is off. | planned |
+| 5e Acceptance | The done-when list: next map refused on a busy server, restart refused on a responsive one, an admin-stopped server not startable, limits tripping, no IP in any public response; with fake-ds in tests, then on the real server (needs the user for a player). | planned |
+
 ### Phase 6 — Hardening and release (M)
 
 Wait-for-empty restarts and maintenance windows, announcement placeholders, Prometheus endpoint, backups,
