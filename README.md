@@ -66,7 +66,12 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   (listed, unlisted: page by link only, or hidden, the default), its description, and whether visitors
   may restart it when it hangs or load the next map when it is empty (both off by default), with the
   thresholds, cooldowns and per-visitor limit.
-- **Next:** 5b, the public site itself (overview, server pages, JSON for community sites).
+- **Step 5b, the public site:** set `[public] bind` (and `address`, the host players connect to) in
+  `hd2sm.toml` and `hd2sm run` serves it: an overview of the listed servers, a page per server (players,
+  rotation, rules, description, the last 24 hours) and the same as JSON for community sites at
+  `/api/public/servers`. It never shows a player's address, runs no scripts, and limits each visitor to
+  120 requests a minute.
+- **Next:** 5c, mod downloads for players.
 
 **Phase 4, instances and mods, is done** (steps in `docs/02-plan.md`, Phase 4):
 

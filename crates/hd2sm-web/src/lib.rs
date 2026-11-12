@@ -33,6 +33,7 @@ pub mod live;
 pub mod mods;
 mod pages;
 pub mod roles;
+pub mod site;
 pub mod tls;
 
 pub use backend::{Backend, BoxFuture, Doctor};

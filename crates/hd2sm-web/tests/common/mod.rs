@@ -45,6 +45,13 @@ pub struct Fake {
 }
 
 impl Fake {
+    /// Changes a server's snapshot.
+    pub fn with_snapshot(&self, id: ServerId, change: impl FnOnce(&mut ServerSnapshot)) {
+        if let Some(snapshot) = self.snapshots.lock().unwrap().get_mut(&id) {
+            change(snapshot);
+        }
+    }
+
     /// Commands sent and changes signalled: anything a refused request must not have caused.
     pub fn effects(&self) -> usize {
         self.sent.lock().unwrap().len()

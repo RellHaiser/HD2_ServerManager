@@ -1,0 +1,28 @@
+{% extends "site/base.html" %}
+{% block head %}<meta http-equiv="refresh" content="10">{% endblock %}
+{% block content %}
+<h1>Servers</h1>
+{% if cards.is_empty() %}
+<p class="empty">No servers are listed right now.</p>
+{% else %}
+<div class="cards">
+{% for c in cards %}
+<a class="card" href="/s/{{ c.s.slug }}">
+  <div class="row">
+    <strong class="name">{{ c.s.name }}</strong>
+    <span class="status {{ c.s.status.css() }}">{{ c.s.status.label() }}</span>
+  </div>
+  <div class="row detail">
+    <span>{% if let Some(map) = c.s.map %}{{ map }}{% else %}–{% endif %}{% if let Some(style) = c.s.style %} · {{ style }}{% endif %}</span>
+    <span class="count">{{ c.s.players }}/{{ c.s.max_players }}</span>
+  </div>
+  <div class="row detail">
+    <span>{% if let Some(address) = c.s.address %}<span class="mono">{{ address }}</span>{% endif %}</span>
+    <span>{% if c.s.password %}<span class="badge">password</span>{% endif %}{% if c.s.modded %}<span class="badge">modded</span>{% endif %}{% if !c.uptime.is_empty() %}<span class="muted">up {{ c.uptime }}</span>{% endif %}</span>
+  </div>
+</a>
+{% endfor %}
+</div>
+{% endif %}
+<p class="hint">This page updates every 10 seconds.</p>
+{% endblock %}

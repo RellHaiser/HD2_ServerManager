@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% block head %}{% endblock %}
+<title>{% block title %}{{ title }}{% endblock %}</title>
+<link rel="stylesheet" href="/assets/site.css">
+</head>
+<body>
+<header class="top"><a href="/">{{ title }}</a></header>
+<main>
+{% block content %}{% endblock %}
+</main>
+<footer class="foot">Run with hd2sm. Player addresses are never shown here.</footer>
+</body>
+</html>

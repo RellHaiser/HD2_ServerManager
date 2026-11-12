@@ -35,6 +35,7 @@ totp-rs = { workspace = true, features = ["otpauth"] }
 tracing.workspace = true
 
 [dev-dependencies]
+hd2sm-query.workspace = true
 tempfile.workspace = true
 zip.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }

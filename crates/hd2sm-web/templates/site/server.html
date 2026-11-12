@@ -1,0 +1,59 @@
+{% extends "site/base.html" %}
+{% block title %}{{ p.server.name }} · {{ title }}{% endblock %}
+{% block content %}
+<h1>{{ p.server.name }} <span class="status {{ p.server.status.css() }}">{{ p.server.status.label() }}</span></h1>
+<p class="lead">
+  {% if let Some(map) = p.server.map %}{{ map }}{% else %}No map{% endif %}{% if let Some(style) = p.server.style %} · {{ style }}{% endif %}
+  · {{ p.server.players }}/{{ p.server.max_players }} players
+  {% if p.server.password %}<span class="badge">password</span>{% endif %}{% if p.server.modded %}<span class="badge">modded</span>{% endif %}
+  {% if !uptime.is_empty() %}<span class="muted">· up {{ uptime }}</span>{% endif %}
+</p>
+{% if let Some(address) = p.server.address %}<p>Connect to <span class="mono address">{{ address }}</span></p>{% endif %}
+
+{% for para in p.description %}
+<p>{% for part in para.parts %}{% match part %}{% when hd2sm_core::public::Part::Text with { text } %}{{ text }}{% when hd2sm_core::public::Part::Link with { url } %}<a href="{{ url }}" rel="nofollow noopener noreferrer">{{ url }}</a>{% when hd2sm_core::public::Part::LineBreak %}<br>{% endmatch %}{% endfor %}</p>
+{% endfor %}
+
+<div class="columns">
+<section>
+  <h2>Players</h2>
+  {% if p.players_now.is_empty() %}
+  <p class="empty">Nobody is playing.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Name</th><th>Side</th><th class="num">Score</th><th class="num">Deaths</th><th class="num">Ping</th></tr></thead>
+    <tbody>
+    {% for pl in p.players_now %}<tr><td>{{ pl.name }}</td><td>{% if let Some(side) = pl.side %}{{ side }}{% else %}<span class="muted">choosing</span>{% endif %}</td><td class="num">{{ pl.score }}</td><td class="num">{{ pl.deaths }}</td><td class="num">{{ pl.ping }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if !p.teams.is_empty() %}
+  <p class="detail">{% for t in p.teams %}{{ t.name }} {{ t.score }}{% if !loop.last %} · {% endif %}{% endfor %}</p>
+  {% endif %}
+</section>
+
+<section>
+  <h2>Map rotation</h2>
+  {% if p.rotation.is_empty() %}<p class="empty">Not shown.</p>{% else %}
+  <ol class="rotation">
+    {% for m in p.rotation %}<li{% if m.current %} class="current"{% else if m.next %} class="next"{% endif %}>{{ m.name }}{% if m.current %} <span class="muted">now</span>{% else if m.next %} <span class="muted">next</span>{% endif %}</li>{% endfor %}
+  </ol>
+  {% endif %}
+  {% if !p.rules.is_empty() %}
+  <h2>Rules</h2>
+  <dl class="rules">{% for r in p.rules %}<dt>{{ r.name }}</dt><dd>{{ r.value }}</dd>{% endfor %}</dl>
+  {% endif %}
+</section>
+</div>
+
+{% if let Some(c) = chart %}
+<section>
+  <h2>Players, last 24 hours</h2>
+  <svg class="chart" viewBox="0 0 600 80" preserveAspectRatio="none" role="img" aria-label="Player count over the last 24 hours, at most {{ c.peak }}">
+    <polyline fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" points="{{ c.points }}"></polyline>
+  </svg>
+  <p class="detail">At most {{ c.peak }} at once.</p>
+</section>
+{% endif %}
+<p><a href="/">All servers</a></p>
+{% endblock %}

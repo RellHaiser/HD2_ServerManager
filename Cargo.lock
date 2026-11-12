@@ -845,6 +845,7 @@ dependencies = [
  "axum-server",
  "futures-util",
  "hd2sm-core",
+ "hd2sm-query",
  "hd2sm-store",
  "hd2sm-supervisor",
  "hd2sm-win",

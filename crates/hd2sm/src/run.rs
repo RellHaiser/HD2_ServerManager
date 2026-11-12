@@ -130,6 +130,20 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         .with_context(|| format!("cannot listen on {} (api.bind)", settings.api_bind))?;
     let admin_listener = std::net::TcpListener::bind(settings.admin.bind)
         .with_context(|| format!("cannot listen on {} (admin.bind)", settings.admin.bind))?;
+    let public_listener = match &settings.public {
+        Some(public) => Some(
+            std::net::TcpListener::bind(public.bind)
+                .with_context(|| format!("cannot listen on {} (public.bind)", public.bind))?,
+        ),
+        None => None,
+    };
+    let public_transport = match settings.public.as_ref().and_then(|p| p.tls.as_ref()) {
+        Some((cert, key)) => {
+            let identity = tls::from_files(cert, key).context("public.cert / public.key")?;
+            Transport::Tls(RustlsConfig::from_config(tls::server_config(&identity)?))
+        }
+        None => Transport::Plain,
+    };
     let identity = admin_identity(&settings, &*sealer)?;
     let transport = match &identity {
         Some((identity, made)) => {
@@ -317,6 +331,36 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         transport,
         until_stopped(stopped.clone()),
     ));
+    if let (Some(listener), Some(public)) = (public_listener, settings.public.clone()) {
+        let scheme = if public.tls.is_some() {
+            "https"
+        } else {
+            "http"
+        };
+        tracing::info!("public site on {scheme}://{}/", public.bind);
+        let site = hd2sm_web::site::Public::new(
+            daemon.clone(),
+            hd2sm_web::site::PublicConfig {
+                address: public.address,
+                trusted_proxies: public.trusted_proxies,
+                requests_per_minute: public.requests_per_minute,
+                title: public.title,
+            },
+        );
+        let stop = until_stopped(stopped.clone());
+        background.push(tokio::spawn(async move {
+            if let Err(error) = listener::serve(
+                listener,
+                hd2sm_web::site::router(site),
+                public_transport,
+                stop,
+            )
+            .await
+            {
+                tracing::error!("the public site stopped: {error}");
+            }
+        }));
+    }
     let api_router = api::router(daemon.clone(), settings.api_bind.port());
     let mut api_server = tokio::spawn(
         axum::serve(

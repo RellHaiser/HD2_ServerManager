@@ -27,6 +27,16 @@
 //! require_totp_for_admins = true     # installation admins must set up TOTP before anything else
 //! extra_origins = []                 # e.g. ["https://admin.example.org"] behind a proxy that changes Host
 //!
+//! [public]                         # the public site (servers, players, rotation); off without `bind`
+//! bind = "0.0.0.0:8080"
+//! address = "hd2.example.org"        # the host players connect to, shown with each server's port
+//! title = "Our HD2 servers"
+//! tls = "off"                        # "off" (plain HTTP, or HTTPS from a reverse proxy) or "files"
+//! cert = "tls/public.crt"            # with tls = "files", relative to `data`
+//! key = "tls/public.key"
+//! trusted_proxies = []               # reverse proxies whose X-Forwarded-For is believed
+//! requests_per_minute = 120          # per visitor address
+//!
 //! [mods]
 //! max_upload_mb = 1024               # the largest mod upload through the admin site (1–16384); larger
 //!                                    # mods can be added at the host with `hd2sm mod add`
@@ -48,8 +58,49 @@ struct File {
     paths: PathsSection,
     api: ApiSection,
     admin: AdminSection,
+    public: PublicSection,
     mods: ModsSection,
     log: LogSection,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct PublicSection {
+    bind: Option<SocketAddr>,
+    address: Option<String>,
+    title: String,
+    tls: TlsMode,
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
+    trusted_proxies: Vec<String>,
+    requests_per_minute: u32,
+}
+
+impl Default for PublicSection {
+    fn default() -> Self {
+        Self {
+            bind: None,
+            address: None,
+            title: "Hidden & Dangerous 2 servers".into(),
+            tls: TlsMode::Off,
+            cert: None,
+            key: None,
+            trusted_proxies: Vec::new(),
+            requests_per_minute: 120,
+        }
+    }
+}
+
+/// The public site, when `[public] bind` is set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicSiteSettings {
+    pub bind: SocketAddr,
+    pub address: Option<String>,
+    pub title: String,
+    /// Certificate and key files, or plain HTTP.
+    pub tls: Option<(PathBuf, PathBuf)>,
+    pub trusted_proxies: Vec<IpNet>,
+    pub requests_per_minute: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -183,6 +234,7 @@ pub struct Settings {
     pub max_mod_upload_bytes: u64,
     pub api_bind: SocketAddr,
     pub admin: AdminSettings,
+    pub public: Option<PublicSiteSettings>,
     pub log_level: String,
 }
 
@@ -239,6 +291,7 @@ impl Settings {
             bail!("mods.max_upload_mb must be 1–16384");
         }
         let admin = Self::admin(file.admin, file.api.bind, &in_data)?;
+        let public = Self::public(file.public, file.api.bind, admin.bind, &in_data)?;
         Ok(Self {
             exe_profiles,
             instances_dir,
@@ -246,9 +299,59 @@ impl Settings {
             max_mod_upload_bytes: file.mods.max_upload_mb * 1024 * 1024,
             api_bind: file.api.bind,
             admin,
+            public,
             log_level: file.log.level,
             data_dir,
         })
+    }
+
+    fn public(
+        section: PublicSection,
+        api_bind: SocketAddr,
+        admin_bind: SocketAddr,
+        in_data: &dyn Fn(PathBuf) -> PathBuf,
+    ) -> anyhow::Result<Option<PublicSiteSettings>> {
+        let Some(bind) = section.bind else {
+            return Ok(None);
+        };
+        if bind == api_bind || bind == admin_bind {
+            bail!("public.bind must differ from api.bind and admin.bind ({bind})");
+        }
+        if !(10..=6000).contains(&section.requests_per_minute) {
+            bail!("public.requests_per_minute must be 10–6000");
+        }
+        let address = section
+            .address
+            .map(|a| a.trim().to_owned())
+            .filter(|a| !a.is_empty());
+        if let Some(address) = &address
+            && (address.contains(['/', ' ', '<', '>', '"', ':']) || address.len() > 253)
+        {
+            bail!("public.address is a host name or an IPv4 address, without a scheme or port");
+        }
+        let tls = match section.tls {
+            TlsMode::Off => {
+                if section.cert.is_some() || section.key.is_some() {
+                    bail!("public.cert and public.key are only used with public.tls = \"files\"");
+                }
+                None
+            }
+            TlsMode::Files => match (section.cert, section.key) {
+                (Some(cert), Some(key)) => Some((in_data(cert), in_data(key))),
+                _ => bail!("public.tls = \"files\" needs public.cert and public.key"),
+            },
+            TlsMode::SelfSigned => bail!(
+                "public.tls is \"off\" or \"files\": visitors' browsers would not trust a self-signed certificate"
+            ),
+        };
+        Ok(Some(PublicSiteSettings {
+            bind,
+            address,
+            title: section.title.trim().to_owned(),
+            tls,
+            trusted_proxies: nets("public.trusted_proxies", &section.trusted_proxies)?,
+            requests_per_minute: section.requests_per_minute,
+        }))
     }
 
     fn admin(
@@ -369,6 +472,23 @@ mod tests {
             Path::new("conf").join("data").join("mods")
         );
         assert_eq!(settings.max_mod_upload_bytes, 1024 * 1024 * 1024);
+        assert_eq!(settings.public, None, "no public site unless asked for");
+        let public = parse("[public]\nbind = \"0.0.0.0:8080\"\naddress = \" hd2.example.org \"")
+            .unwrap()
+            .public
+            .unwrap();
+        assert_eq!(public.bind.to_string(), "0.0.0.0:8080");
+        assert_eq!(public.address.as_deref(), Some("hd2.example.org"));
+        assert_eq!((public.tls, public.requests_per_minute), (None, 120));
+        for bad in [
+            "[public]\nbind = \"127.0.0.1:8443\"",
+            "[public]\nbind = \"0.0.0.0:8080\"\ntls = \"self-signed\"",
+            "[public]\nbind = \"0.0.0.0:8080\"\ntls = \"files\"",
+            "[public]\nbind = \"0.0.0.0:8080\"\naddress = \"https://x\"",
+            "[public]\nbind = \"0.0.0.0:8080\"\nrequests_per_minute = 1",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
         assert!(parse("[mods]\nmax_upload_mb = 0").is_err());
         assert_eq!(
             parse("[mods]\nmax_upload_mb = 50")
