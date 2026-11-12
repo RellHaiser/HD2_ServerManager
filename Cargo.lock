@@ -577,14 +577,19 @@ dependencies = [
 name = "fake-ds"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "axum",
  "hd2sm-core",
  "hd2sm-query",
+ "hd2sm-store",
  "hd2sm-supervisor",
+ "hd2sm-web",
  "hd2sm-win",
  "jiff",
  "serde_json",
  "tempfile",
  "tokio",
+ "tower",
  "windows-sys 0.61.2",
 ]
 

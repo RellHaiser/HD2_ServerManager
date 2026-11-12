@@ -8,71 +8,19 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::Game;
+use common::{Game, Watch};
 use hd2sm_core::bans::{BanDraft, BanLength, BanScope, BanSource, Combine, IpRange};
-use hd2sm_core::host::{DsHost, DsProcess, ProcessRecord};
+use hd2sm_core::host::{DsHost, DsProcess};
 use hd2sm_core::model::{Actor, BanId, DesiredState, ExeKind, ServerId};
 use hd2sm_supervisor::{
-    Announcements, Command, Event, EventKind, ServerSpec, ServerState, Supervisor, SystemClock,
-    UdpProbe, WatchPolicy,
+    Announcements, Command, EventKind, ServerSpec, ServerState, Supervisor, SystemClock, UdpProbe,
+    WatchPolicy,
 };
 use hd2sm_win::{ExeProfiles, WinHost};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use tokio::sync::broadcast;
 
 const SERVER: ServerId = ServerId(1);
-
-/// Collects events as they arrive; on drop, ends every fake-ds this test started.
-struct Watch {
-    events: broadcast::Receiver<Event>,
-    seen: Vec<EventKind>,
-}
-
-impl Watch {
-    fn drain(&mut self) {
-        while let Ok(event) = self.events.try_recv() {
-            self.seen.push(event.kind);
-        }
-    }
-
-    fn records(&self) -> Vec<ProcessRecord> {
-        self.seen
-            .iter()
-            .filter_map(|e| match e {
-                EventKind::ProcessStarted { record } => Some(record.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    async fn until<T>(&mut self, what: &str, mut probe: impl FnMut(&Self) -> Option<T>) -> T {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        loop {
-            self.drain();
-            if let Some(value) = probe(self) {
-                return value;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for {what}"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-}
-
-impl Drop for Watch {
-    fn drop(&mut self) {
-        self.drain();
-        let host = WinHost::new(ExeProfiles::builtin());
-        for record in self.records() {
-            if let Ok(Some(mut process)) = host.adopt(&record) {
-                let _ = process.terminate();
-            }
-        }
-    }
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn supervises_fake_ds_end_to_end() {
@@ -82,10 +30,7 @@ async fn supervises_fake_ds_end_to_end() {
         Arc::new(SystemClock),
         TimeZone::UTC,
     );
-    let mut watch = Watch {
-        events: supervisor.events(),
-        seen: Vec::new(),
-    };
+    let mut watch = Watch::new(supervisor.events());
     let policy = WatchPolicy {
         backoff_initial: Duration::from_secs(1),
         start_timeout: Duration::from_secs(15),

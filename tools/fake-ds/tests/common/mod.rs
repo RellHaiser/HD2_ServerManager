@@ -9,12 +9,14 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use hd2sm_core::console::{MapName, SessionName};
-use hd2sm_core::host::{DsProcess, LaunchRequest, PlayerTable, SlotPlayer};
+use hd2sm_core::host::{DsHost, DsProcess, LaunchRequest, PlayerTable, ProcessRecord, SlotPlayer};
 use hd2sm_core::model::{ExeKind, GamePort, Profile, Style};
 use hd2sm_core::script::{START_SCRIPT_FILE, build_start_script};
 use hd2sm_query::{QueryClient, ServerStatus, local_query_addr};
+use hd2sm_supervisor::{Event, EventKind};
 use hd2sm_win::exe_profile::sha256_file;
-use hd2sm_win::{ExeProfile, ExeProfiles, PlayerLayout, WinProcess};
+use hd2sm_win::{ExeProfile, ExeProfiles, PlayerLayout, WinHost, WinProcess};
+use tokio::sync::broadcast;
 
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -151,5 +153,63 @@ pub fn slots(table: PlayerTable) -> Vec<SlotPlayer> {
     match table {
         PlayerTable::Slots(slots) => slots,
         PlayerTable::Unavailable(reason) => panic!("player table unavailable: {reason}"),
+    }
+}
+
+/// Collects events as they arrive; on drop, ends every fake-ds this test started.
+pub struct Watch {
+    events: broadcast::Receiver<Event>,
+    pub seen: Vec<EventKind>,
+}
+
+impl Watch {
+    pub fn new(events: broadcast::Receiver<Event>) -> Self {
+        Self {
+            events,
+            seen: Vec::new(),
+        }
+    }
+
+    pub fn drain(&mut self) {
+        while let Ok(event) = self.events.try_recv() {
+            self.seen.push(event.kind);
+        }
+    }
+
+    pub fn records(&self) -> Vec<ProcessRecord> {
+        self.seen
+            .iter()
+            .filter_map(|e| match e {
+                EventKind::ProcessStarted { record } => Some(record.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub async fn until<T>(&mut self, what: &str, mut probe: impl FnMut(&Self) -> Option<T>) -> T {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            self.drain();
+            if let Some(value) = probe(self) {
+                return value;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.drain();
+        let host = WinHost::new(ExeProfiles::builtin());
+        for record in self.records() {
+            if let Ok(Some(mut process)) = host.adopt(&record) {
+                let _ = process.terminate();
+            }
+        }
     }
 }
