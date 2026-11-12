@@ -266,6 +266,25 @@ async fn pages_follow_the_roles() {
             );
             assert_csp_clean(&path, &html);
         }
+        let manages_instance = allowed(P::ServerInstance, On::Server(rig.alpha));
+        let (status, html) = rig
+            .raw("GET", "/admin/servers/alpha/instance", Some(&session))
+            .await;
+        assert_eq!(
+            status,
+            if manages_instance { 200 } else { refused },
+            "instance page as {name}"
+        );
+        assert_csp_clean("/admin/servers/alpha/instance", &html);
+        let (status, html) = rig
+            .raw("GET", "/admin/f/servers/alpha/instance/job", Some(&session))
+            .await;
+        assert_eq!(
+            status,
+            if manages_instance { 200 } else { refused },
+            "job fragment as {name}"
+        );
+        assert_csp_clean("/admin/f/servers/alpha/instance/job", &html);
 
         let dashboard = page(&rig, "/admin/", &session).await;
         assert_eq!(

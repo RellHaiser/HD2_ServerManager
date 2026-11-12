@@ -1,9 +1,13 @@
-//! Building a server's instance folder from a base install (`docs/02-plan.md` §8.2, Phase 4b).
+//! Building a server's instance folder from a base install and its mods (`docs/02-plan.md` §8.2,
+//! Phases 4b and 4d).
 //!
-//! [`build`] fills `<instance>\game.new` with a hard link to every base file (or a copy when the instance
-//! folder is on another volume, or when asked), re-reading each file to check it still matches the base's
-//! manifest. [`swap`] then puts it in place of `game`, keeping the old folder as `game.old` until the new
-//! one is there, and [`finish`] removes `game.old`.
+//! [`build`] fills `<instance>\game.new` with a hard link to every planned file, from the base or a mod
+//! version's `files` folder (or a copy when the instance folder is on another volume, or when asked),
+//! re-reading each file to check it still matches what was recorded. [`swap`] then puts it in place of
+//! `game`, keeping the old folder as `game.old` until the new one is there, and [`finish`] removes
+//! `game.old`. Which source each path comes from is decided beforehand
+//! ([`hd2sm_core::instance::plan_files`]), so every path is placed once and nothing is written through a
+//! link.
 //!
 //! **Deleting links to read-only files.** A file's attributes belong to the file, not to a link: clearing
 //! the read-only attribute through an instance's link would clear it for the base and every other
@@ -15,9 +19,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use hd2sm_core::instance::{
-    FileEntry, INSTANCE_GAME_DIR, INSTANCE_NEW_DIR, INSTANCE_OLD_DIR, instance_files,
-};
+use hd2sm_core::instance::{FileEntry, INSTANCE_GAME_DIR, INSTANCE_NEW_DIR, INSTANCE_OLD_DIR};
 
 use crate::exe_profile::{sha256_file, to_hex};
 
@@ -37,7 +39,28 @@ pub struct Placed {
     pub linked: bool,
 }
 
-/// The base files that no longer match the base's manifest, found while building.
+/// One file to put into the instance: what it must be (path in the instance, size, hash), where it is
+/// now, and which source it is (for messages).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub file: FileEntry,
+    pub from: PathBuf,
+    pub label: String,
+}
+
+/// The listed files of a folder as sources.
+pub fn sources(root: &Path, files: &[FileEntry], label: &str) -> Vec<Source> {
+    files
+        .iter()
+        .map(|file| Source {
+            file: file.clone(),
+            from: join(root, &file.path),
+            label: label.to_owned(),
+        })
+        .collect()
+}
+
+/// Source files that no longer match what was recorded, found while building ("path (source)").
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Mismatch {
     pub missing: Vec<String>,
@@ -53,12 +76,12 @@ pub enum BuildError {
         source: io::Error,
     },
     #[error(
-        "the base install changed since it was scanned ({} missing, {} changed{})",
+        "files changed since they were recorded ({} missing, {} changed{})",
         .0.missing.len(),
         .0.changed.len(),
         first(.0)
     )]
-    BaseChanged(Mismatch),
+    SourceChanged(Mismatch),
 }
 
 fn first(mismatch: &Mismatch) -> String {
@@ -85,12 +108,11 @@ pub fn join(root: &Path, relative: &str) -> PathBuf {
     path
 }
 
-/// Fills `<instance>\game.new` from the base: every base file but the files a server writes while it
-/// runs. A `game.new` left by an earlier failed build is removed first. `progress` is called with the
-/// number of files placed so far and the total, every 500 files. On failure `game.new` is removed again.
+/// Fills `<instance>\game.new` with the sources (each path once). A `game.new` left by an earlier failed
+/// build is removed first. `progress` is called with the number of files placed so far and the total,
+/// every 500 files. On failure `game.new` is removed again.
 pub fn build(
-    base_root: &Path,
-    base_files: &[FileEntry],
+    sources: &[Source],
     instance: &Path,
     placement: Placement,
     mut progress: impl FnMut(usize, usize),
@@ -100,7 +122,7 @@ pub fn build(
         remove_tree(&new).map_err(at(&new))?;
     }
     fs::create_dir_all(&new).map_err(at(&new))?;
-    let result = fill(base_root, base_files, &new, placement, &mut progress);
+    let result = fill(sources, &new, placement, &mut progress);
     if result.is_err() {
         let _ = remove_tree(&new);
     }
@@ -108,25 +130,26 @@ pub fn build(
 }
 
 fn fill(
-    base_root: &Path,
-    base_files: &[FileEntry],
+    wanted: &[Source],
     new: &Path,
     placement: Placement,
     progress: &mut impl FnMut(usize, usize),
 ) -> Result<Vec<Placed>, BuildError> {
-    let wanted = instance_files(base_files);
     let mut placed = Vec::with_capacity(wanted.len());
     let mut mismatch = Mismatch::default();
-    for (index, entry) in wanted.iter().enumerate() {
-        let source = join(base_root, &entry.path);
+    for (index, item) in wanted.iter().enumerate() {
+        let entry = &item.file;
+        let source = &item.from;
         let target = join(new, &entry.path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(at(parent))?;
         }
-        let linked = match place(&source, &target, placement) {
+        let linked = match place(source, &target, placement) {
             Ok(linked) => linked,
             Err(error) if error.kind() == io::ErrorKind::NotFound && !source.exists() => {
-                mismatch.missing.push(entry.path.clone());
+                mismatch
+                    .missing
+                    .push(format!("{} ({})", entry.path, item.label));
                 continue;
             }
             Err(error) => return Err(at(&target)(error)),
@@ -134,7 +157,9 @@ fn fill(
         let size = fs::metadata(&target).map_err(at(&target))?.len();
         let sha256 = to_hex(&sha256_file(&target).map_err(at(&target))?);
         if size != entry.size || !sha256.eq_ignore_ascii_case(&entry.sha256) {
-            mismatch.changed.push(entry.path.clone());
+            mismatch
+                .changed
+                .push(format!("{} ({})", entry.path, item.label));
         }
         placed.push(Placed {
             file: FileEntry {
@@ -151,7 +176,7 @@ fn fill(
     if mismatch.missing.is_empty() && mismatch.changed.is_empty() {
         Ok(placed)
     } else {
-        Err(BuildError::BaseChanged(mismatch))
+        Err(BuildError::SourceChanged(mismatch))
     }
 }
 
@@ -330,6 +355,10 @@ mod tests {
         files
     }
 
+    fn base_sources(root: &Path, files: &[FileEntry]) -> Vec<Source> {
+        sources(root, &hd2sm_core::instance::instance_files(files), "base")
+    }
+
     fn paths(placed: &[Placed]) -> Vec<&str> {
         placed.iter().map(|p| p.file.path.as_str()).collect()
     }
@@ -342,7 +371,13 @@ mod tests {
         let instance = dir.path().join("instances").join("alpha");
         let exe = base_root.join("HD2DS_SabreSquadron.exe");
 
-        let placed = build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        let placed = build(
+            &base_sources(&base_root, &files),
+            &instance,
+            Placement::Link,
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(
             paths(&placed),
             ["HD2DS_SabreSquadron.exe", "maps/Alps3.dta"],
@@ -366,7 +401,13 @@ mod tests {
         fs::write(game.join("log.txt"), b"server log").unwrap();
 
         // A rebuild replaces the folder; the old links go, the base stays read-only.
-        build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        build(
+            &base_sources(&base_root, &files),
+            &instance,
+            Placement::Link,
+            |_, _| {},
+        )
+        .unwrap();
         assert_eq!(link_count(&exe).unwrap(), 3, "old and new instance");
         swap(&instance).unwrap();
         assert!(instance.join(INSTANCE_OLD_DIR).is_dir());
@@ -397,7 +438,13 @@ mod tests {
         let files = base(&base_root);
         let instance = dir.path().join("beta");
 
-        let placed = build(&base_root, &files, &instance, Placement::Copy, |_, _| {}).unwrap();
+        let placed = build(
+            &base_sources(&base_root, &files),
+            &instance,
+            Placement::Copy,
+            |_, _| {},
+        )
+        .unwrap();
         assert!(placed.iter().all(|p| !p.linked));
         assert_eq!(
             link_count(&base_root.join("HD2DS_SabreSquadron.exe")).unwrap(),
@@ -410,11 +457,17 @@ mod tests {
         set_read_only(&base_root, &files, false).unwrap();
         fs::write(base_root.join("maps").join("Alps3.dta"), b"abd").unwrap();
         fs::remove_file(base_root.join("HD2DS_SabreSquadron.exe")).unwrap();
-        let error = build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap_err();
+        let error = build(
+            &base_sources(&base_root, &files),
+            &instance,
+            Placement::Link,
+            |_, _| {},
+        )
+        .unwrap_err();
         match &error {
-            BuildError::BaseChanged(m) => {
-                assert_eq!(m.missing, ["HD2DS_SabreSquadron.exe"]);
-                assert_eq!(m.changed, ["maps/Alps3.dta"]);
+            BuildError::SourceChanged(m) => {
+                assert_eq!(m.missing, ["HD2DS_SabreSquadron.exe (base)"]);
+                assert_eq!(m.changed, ["maps/Alps3.dta (base)"]);
             }
             other => panic!("{other}"),
         }
@@ -446,7 +499,13 @@ mod tests {
         let base_root = dir.path().join("base");
         let files = base(&base_root);
         let instance = dir.path().join("gamma");
-        build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        build(
+            &base_sources(&base_root, &files),
+            &instance,
+            Placement::Link,
+            |_, _| {},
+        )
+        .unwrap();
         swap(&instance).unwrap();
         finish(&instance).unwrap();
         let log = instance.join(INSTANCE_GAME_DIR).join("log.txt");
@@ -458,7 +517,13 @@ mod tests {
             .share_mode(1)
             .open(&log)
             .unwrap();
-        build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        build(
+            &base_sources(&base_root, &files),
+            &instance,
+            Placement::Link,
+            |_, _| {},
+        )
+        .unwrap();
         let release = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(700));
             drop(held);
@@ -476,7 +541,13 @@ mod tests {
             .share_mode(1)
             .open(&log)
             .unwrap();
-        build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        build(
+            &base_sources(&base_root, &files),
+            &instance,
+            Placement::Link,
+            |_, _| {},
+        )
+        .unwrap();
         assert!(swap(&instance).is_err());
         assert!(!instance.join(INSTANCE_NEW_DIR).exists());
         assert!(log.exists(), "the old folder is still in place");

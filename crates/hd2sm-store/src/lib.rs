@@ -50,7 +50,7 @@ use thiserror::Error;
 pub use audit::{AuditQuery, AuditRecord, NewAudit};
 pub use bans::{BanQuery, BanRecord};
 pub use events::{EventQuery, EventRecord, NewEvent};
-pub use instances::{InstanceRecord, NewInstance};
+pub use instances::{InstancePlan, InstanceRecord, NewInstance, UsedMod};
 pub use metrics::MetricRow;
 pub use mods::{ModRecord, ModVersionRecord, NewModVersion};
 pub use players::{Alias, PlayerQuery, PlayerSession, VisitEnd};

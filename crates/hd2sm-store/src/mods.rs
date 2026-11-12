@@ -283,9 +283,16 @@ impl Store {
         .await
     }
 
-    /// Forgets one version and its file list.
+    /// Forgets one version and its file list. Refused while a server's plan or instance uses it.
     pub async fn delete_mod_version(&self, version_id: i64) -> Result<(), StoreError> {
         self.run(move |c, _| {
+            let users = crate::instances::version_users(c, &[version_id])?;
+            if !users.is_empty() {
+                return Err(StoreError::Conflict(format!(
+                    "servers use it: {}; take it out of their mods and rebuild them first",
+                    users.join(", ")
+                )));
+            }
             let changed = c.execute("DELETE FROM mod_versions WHERE id = ?1", [version_id])?;
             if changed == 0 {
                 return Err(StoreError::NotFound(format!("mod version {version_id}")));
@@ -295,9 +302,20 @@ impl Store {
         .await
     }
 
-    /// Forgets a mod with all its versions.
+    /// Forgets a mod with all its versions. Refused while a server's plan or instance uses one of them.
     pub async fn delete_mod(&self, mod_id: i64) -> Result<(), StoreError> {
         self.run(move |c, _| {
+            let versions: Vec<i64> = c
+                .prepare("SELECT id FROM mod_versions WHERE mod_id = ?1")?
+                .query_map([mod_id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            let users = crate::instances::version_users(c, &versions)?;
+            if !users.is_empty() {
+                return Err(StoreError::Conflict(format!(
+                    "servers use it: {}; take it out of their mods and rebuild them first",
+                    users.join(", ")
+                )));
+            }
             let changed = c.execute("DELETE FROM mods WHERE id = ?1", [mod_id])?;
             if changed == 0 {
                 return Err(StoreError::NotFound(format!("mod {mod_id}")));

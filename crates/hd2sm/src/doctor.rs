@@ -209,6 +209,32 @@ impl HostDoctor {
                 Err(error) => Check::new("hd2sm", &name, Status::Unknown, error.to_string()),
             });
         }
+        if !self.store.mods().await.unwrap_or_default().is_empty() {
+            let (mods, to) = (
+                self.settings.mods_dir.clone(),
+                self.settings.instances_dir.clone(),
+            );
+            let volumes = tokio::task::spawn_blocking(move || {
+                Ok::<_, std::io::Error>((instances::volume(&mods)?, instances::volume(&to)?))
+            })
+            .await;
+            let name = "Mod files in instances";
+            checks.push(match volumes {
+                Ok(Ok((mods, to))) if mods.id != to.id => Check::new(
+                    "hd2sm",
+                    name,
+                    Status::Warning,
+                    format!(
+                        "the mod library {} is on another volume than the instances folder: mod files are copied into each instance",
+                        self.settings.mods_dir.display()
+                    ),
+                )
+                .fix("set paths.mods in hd2sm.toml to a folder on the instances' volume"),
+                Ok(Ok(_)) => Check::new("hd2sm", name, Status::Ok, "hard links: the mod library is on the instances' volume"),
+                Ok(Err(error)) => Check::new("hd2sm", name, Status::Unknown, error.to_string()),
+                Err(error) => Check::new("hd2sm", name, Status::Unknown, error.to_string()),
+            });
+        }
         checks
     }
 
@@ -323,18 +349,31 @@ impl HostDoctor {
                     "hd2sm instance build {area} (with the server stopped)"
                 ))
             } else {
-                Check::new(
-                    area,
-                    "Instance",
-                    Status::Ok,
-                    format!(
-                        "built from {} on {}: {} files, {} hard links",
-                        instance.base_name,
-                        crate::commands::local(instance.built_at),
-                        instance.files,
-                        instance.linked
-                    ),
-                )
+                let mods: Vec<String> = instance
+                    .mods
+                    .iter()
+                    .map(|m| format!(" + {} {}", m.slug, m.version))
+                    .collect();
+                let built = format!(
+                    "built from {}{} on {}: {} files, {} hard links",
+                    instance.base_name,
+                    mods.concat(),
+                    crate::commands::local(instance.built_at),
+                    instance.files,
+                    instance.linked
+                );
+                match self.store.instance_plan(server.id).await {
+                    Ok(Some(plan)) if !instance.matches(&plan) => Check::new(
+                        area,
+                        "Instance",
+                        Status::Warning,
+                        format!("{built}; what it should be built from has changed since"),
+                    )
+                    .fix(format!(
+                        "rebuild it: the Instance tab, or hd2sm instance build {area} with the server stopped"
+                    )),
+                    _ => Check::new(area, "Instance", Status::Ok, built),
+                }
             });
         }
         if !dir.is_dir() {

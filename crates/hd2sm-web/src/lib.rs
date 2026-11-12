@@ -26,6 +26,8 @@ pub mod backend;
 pub mod ban_request;
 pub mod control;
 pub mod error;
+pub mod instances;
+pub mod jobs;
 pub mod listener;
 pub mod live;
 pub mod mods;

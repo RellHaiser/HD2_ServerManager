@@ -241,6 +241,32 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (version_id, path)
     ) STRICT, WITHOUT ROWID;
     "#,
+    // 10: mods on servers (Phase 4d): what each server's instance should be built from (a base install
+    // and mod versions in order), and the mods its instance was built with. Both keep the base install
+    // and the mod versions they use from being deleted.
+    r#"
+    CREATE TABLE instance_plans (
+        server_id  INTEGER PRIMARY KEY REFERENCES servers (id) ON DELETE CASCADE,
+        base_id    INTEGER NOT NULL REFERENCES base_installs (id) ON DELETE RESTRICT,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE plan_mods (
+        server_id  INTEGER NOT NULL REFERENCES instance_plans (server_id) ON DELETE CASCADE,
+        position   INTEGER NOT NULL,
+        version_id INTEGER NOT NULL REFERENCES mod_versions (id) ON DELETE RESTRICT,
+        PRIMARY KEY (server_id, position)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE instance_mods (
+        server_id  INTEGER NOT NULL REFERENCES instances (server_id) ON DELETE CASCADE,
+        position   INTEGER NOT NULL,
+        version_id INTEGER NOT NULL REFERENCES mod_versions (id) ON DELETE RESTRICT,
+        PRIMARY KEY (server_id, position)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX plan_mods_by_version ON plan_mods (version_id);
+    CREATE INDEX instance_mods_by_version ON instance_mods (version_id);
+    INSERT INTO instance_plans (server_id, base_id, updated_at)
+        SELECT server_id, base_id, built_at FROM instances;
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

@@ -45,12 +45,117 @@ pub fn is_runtime_file(path: &str) -> bool {
         || (lower.starts_with("xdserver_") && lower.ends_with(".txt"))
 }
 
+/// A mod version, by URL name and version.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModRef {
+    pub slug: String,
+    pub version: String,
+}
+
+impl std::fmt::Display for ModRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.slug, self.version)
+    }
+}
+
 /// Where an instance file came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileSource {
     /// The base install, same path.
     Base,
+    /// A mod version's `files` folder, same path.
+    Mod(ModRef),
+}
+
+impl FileSource {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Base => "the base install".into(),
+            Self::Mod(m) => m.to_string(),
+        }
+    }
+}
+
+/// A file two or more mods provide: the last in the server's order wins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Conflict {
+    pub path: String,
+    pub winner: ModRef,
+    /// The earlier mods whose file was replaced, in order.
+    pub overridden: Vec<ModRef>,
+}
+
+/// One file an instance gets, and from where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedFile {
+    pub file: FileEntry,
+    pub source: FileSource,
+}
+
+/// The files of an instance: the base's, then each mod's in order, a later one replacing an earlier
+/// one's file of the same path (case ignored).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FilePlan {
+    /// Sorted by path, case ignored.
+    pub files: Vec<PlannedFile>,
+    /// Files more than one mod provides.
+    pub conflicts: Vec<Conflict>,
+    /// Base files a mod replaces (that is what mods are for; not a conflict).
+    pub replaced_base: usize,
+}
+
+/// Works out which file of which source each path of the instance gets. Files a server writes while it
+/// runs ([`is_runtime_file`]) are taken from no source. Every path is placed once, so nothing is ever
+/// written through a link to an earlier source's file.
+pub fn plan_files(base: &[FileEntry], mods: &[(ModRef, Vec<FileEntry>)]) -> FilePlan {
+    let mut chosen: BTreeMap<String, (PlannedFile, Vec<FileSource>)> = BTreeMap::new();
+    let sources = std::iter::once((FileSource::Base, base)).chain(
+        mods.iter()
+            .map(|(m, files)| (FileSource::Mod(m.clone()), files.as_slice())),
+    );
+    for (source, files) in sources {
+        for file in files.iter().filter(|f| !is_runtime_file(&f.path)) {
+            let planned = PlannedFile {
+                file: file.clone(),
+                source: source.clone(),
+            };
+            match chosen.entry(file.path.to_lowercase()) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert((planned, Vec::new()));
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    let (earlier, overridden) = slot.get_mut();
+                    overridden.push(earlier.source.clone());
+                    *earlier = planned;
+                }
+            }
+        }
+    }
+    let mut plan = FilePlan::default();
+    for (planned, overridden) in chosen.into_values() {
+        if let FileSource::Mod(winner) = &planned.source {
+            if overridden.contains(&FileSource::Base) {
+                plan.replaced_base += 1;
+            }
+            let mods: Vec<ModRef> = overridden
+                .iter()
+                .filter_map(|s| match s {
+                    FileSource::Mod(m) => Some(m.clone()),
+                    FileSource::Base => None,
+                })
+                .collect();
+            if !mods.is_empty() {
+                plan.conflicts.push(Conflict {
+                    path: planned.file.path.clone(),
+                    winner: winner.clone(),
+                    overridden: mods,
+                });
+            }
+        }
+        plan.files.push(planned);
+    }
+    plan
 }
 
 /// One file of an instance.
@@ -79,6 +184,15 @@ pub struct Manifest {
     /// The server's URL name at build time.
     pub server: String,
     pub base: ManifestBase,
+    /// The mods applied over the base, in order.
+    #[serde(default)]
+    pub mods: Vec<ModRef>,
+    /// Files more than one mod provides.
+    #[serde(default)]
+    pub conflicts: Vec<Conflict>,
+    /// Base files the mods replace.
+    #[serde(default)]
+    pub replaced_base: usize,
     pub built_at: Timestamp,
     pub files: Vec<InstanceFile>,
 }
@@ -290,6 +404,9 @@ mod tests {
         let manifest = Manifest {
             format: MANIFEST_FORMAT,
             server: "alpha".into(),
+            mods: vec![],
+            conflicts: vec![],
+            replaced_base: 0,
             base: ManifestBase {
                 id: 3,
                 name: "Vanilla".into(),
@@ -332,6 +449,75 @@ mod tests {
         assert!(d.missing.is_empty());
         assert_eq!(d.changed, ["maps/Alps3.dta"]);
         assert_eq!(d.added, ["maps/Extra.dta"], "runtime files are not extra");
+    }
+
+    #[test]
+    fn plans_layer_mods_over_the_base() {
+        let base = [
+            file("HD2DS_SabreSquadron.exe", 10, "aa"),
+            file("mpmaplist.txt", 5, "b1"),
+            file("maps/Alps3.dta", 20, "b2"),
+            file("log.txt", 1, "cc"),
+        ];
+        let cmp = ModRef {
+            slug: "cmp".into(),
+            version: "2.4.8".into(),
+        };
+        let fix = ModRef {
+            slug: "fix".into(),
+            version: "1".into(),
+        };
+        let plan = plan_files(
+            &base,
+            &[
+                (
+                    cmp.clone(),
+                    vec![
+                        file("MPMAPLIST.TXT", 6, "c1"),
+                        file("maps/New.dta", 3, "c2"),
+                        file("log.txt", 1, "c3"),
+                    ],
+                ),
+                (
+                    fix.clone(),
+                    vec![file("maps/new.dta", 4, "f1"), file("readme.txt", 1, "f2")],
+                ),
+            ],
+        );
+        let shown: Vec<(&str, String)> = plan
+            .files
+            .iter()
+            .map(|p| (p.file.path.as_str(), p.source.label()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("HD2DS_SabreSquadron.exe", "the base install".to_owned()),
+                ("maps/Alps3.dta", "the base install".to_owned()),
+                ("maps/new.dta", "fix 1".to_owned()),
+                ("MPMAPLIST.TXT", "cmp 2.4.8".to_owned()),
+                ("readme.txt", "fix 1".to_owned()),
+            ],
+            "runtime files from no source; the later mod wins"
+        );
+        assert_eq!(plan.replaced_base, 1);
+        assert_eq!(
+            plan.conflicts,
+            [Conflict {
+                path: "maps/new.dta".into(),
+                winner: fix,
+                overridden: vec![cmp],
+            }]
+        );
+        let json = serde_json::to_string(&FileSource::Mod(ModRef {
+            slug: "cmp".into(),
+            version: "2".into(),
+        }))
+        .unwrap();
+        assert_eq!(json, r#"{"mod":{"slug":"cmp","version":"2"}}"#);
+        let vanilla = plan_files(&base, &[]);
+        assert_eq!(vanilla.files.len(), 3);
+        assert!(vanilla.conflicts.is_empty());
     }
 
     #[test]

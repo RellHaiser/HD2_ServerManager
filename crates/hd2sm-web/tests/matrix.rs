@@ -67,6 +67,8 @@ fn assign(role: Role, scope: Scope) -> Assignment {
 
 struct World {
     rig: Rig,
+    /// Holds the instances folder the rebuild and check jobs use (they fail: nothing is on disk).
+    _dir: tempfile::TempDir,
     personas: Vec<(&'static str, Vec<Assignment>, Session)>,
     victim: UserId,
     global_ban: i64,
@@ -84,13 +86,55 @@ struct World {
 /// The same installation every time (so ids match): servers alpha and bravo, one user per role, a victim
 /// for user management (viewer on bravo), and a global, an alpha and a bravo ban.
 async fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(hd2sm_web::admin::AdminConfig {
         require_totp_for_admins: false,
         // Never created: removing a version whose folder is missing only forgets it.
-        mods_dir: Some(std::env::temp_dir().join("hd2sm-matrix-mods-unused")),
+        mods_dir: Some(dir.path().join("mods")),
+        instances_dir: Some(dir.path().join("instances")),
         ..Default::default()
     })
     .await;
+    let base = rig
+        .store()
+        .add_base_install(
+            "Vanilla".into(),
+            dir.path().join("base"),
+            vec![],
+            vec![hd2sm_core::instance::FileEntry {
+                path: "HD2DS_SabreSquadron.exe".into(),
+                size: 1,
+                sha256: "00".repeat(32),
+            }],
+            false,
+            rig.now(),
+        )
+        .await
+        .unwrap();
+    for (server, slug) in [(rig.alpha, "alpha"), (rig.bravo, "bravo")] {
+        rig.store()
+            .set_instance_plan(server, base.id, vec![], rig.now())
+            .await
+            .unwrap();
+        rig.store()
+            .save_instance(
+                server,
+                hd2sm_store::NewInstance {
+                    base_id: base.id,
+                    mods: vec![],
+                    path: dir.path().join("instances").join(slug),
+                    game_dir: dir.path().join("instances").join(slug).join("game"),
+                    files: 1,
+                    bytes: 1,
+                    linked: 1,
+                    conflicts: 0,
+                    replaced_base: 0,
+                },
+                rig.now(),
+            )
+            .await
+            .unwrap();
+    }
     rig.store()
         .add_mod_version(
             "cmp".into(),
@@ -184,6 +228,7 @@ async fn world() -> World {
         rig.add_schedule(server).await;
     }
     World {
+        _dir: dir,
         alpha_profiles: profiles[0],
         bravo_profiles: profiles[1],
         rig,
@@ -423,6 +468,18 @@ fn cases(w: &World) -> Vec<Case> {
                 Some(json!({ "kind": "daily", "at": "04:30", "days": ["monday"] })),
             ),
             config("DELETE", format!("{server}/schedules/0"), None),
+        ]);
+        let instance =
+            |method, path: String, body| case(method, path, body, Perm(P::ServerInstance, target));
+        cases.extend([
+            instance("GET", format!("{server}/instance"), None),
+            instance(
+                "PUT",
+                format!("{server}/instance/plan"),
+                Some(json!({ "base": "Vanilla", "mods": [] })),
+            ),
+            instance("POST", format!("{server}/instance/rebuild"), None),
+            instance("POST", format!("{server}/instance/verify"), None),
         ]);
         cases.extend([
             case("GET", server.clone(), None, Perm(P::ServerView, target)),

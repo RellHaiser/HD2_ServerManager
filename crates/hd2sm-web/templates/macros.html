@@ -45,12 +45,15 @@
 <p class="hint">Server admin: everything on the server. Operator: start, stop, chat, kick, server bans. Viewer: status and logs. Moderator: bans everywhere and kicks.</p>
 {% endmacro %}
 
-{% macro server_tabs(slug, current, can_config) %}
+{% macro server_tabs(slug, current, can_config, can_instance) %}
 <nav class="tabs" aria-label="Server">
   <a href="/admin/servers/{{ slug }}"{% if current == "overview" %} class="current" aria-current="page"{% endif %}>Overview</a>
   {% if can_config %}
   <a href="/admin/servers/{{ slug }}/profiles"{% if current == "profiles" %} class="current" aria-current="page"{% endif %}>Profiles</a>
   <a href="/admin/servers/{{ slug }}/settings"{% if current == "settings" %} class="current" aria-current="page"{% endif %}>Settings</a>
+  {% endif %}
+  {% if can_instance %}
+  <a href="/admin/servers/{{ slug }}/instance"{% if current == "instance" %} class="current" aria-current="page"{% endif %}>Instance</a>
   {% endif %}
 </nav>
 {% endmacro %}

@@ -1,0 +1,317 @@
+//! A server's instance through the admin API (Phase 4d): choosing what it is built from, a rebuild job
+//! that stops the server, builds base + mod and starts it again, a check job, the Instance tab, and
+//! starts being refused while a job runs.
+
+mod common;
+
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use common::{Rig, Session};
+use hd2sm_core::instance::ExeFound;
+use hd2sm_core::model::{DesiredState, ExeKind};
+use hd2sm_core::mods::ModInfo;
+use hd2sm_core::rbac::{Assignment, Role, Scope};
+use hd2sm_web::admin::AdminConfig;
+use hd2sm_web::jobs::{Job, JobKind, JobState};
+use hd2sm_web::mods::{AddVersion, ClientChoice, Source};
+use serde_json::{Value, json};
+
+const MAPLIST: &str = r#"<GAMESTYLE type="hd2multiplayer"><MAP name="Alps3"></MAP></GAMESTYLE>"#;
+
+async fn setup(dir: &Path) -> (Rig, Session) {
+    let rig = Rig::new(AdminConfig {
+        require_totp_for_admins: false,
+        mods_dir: Some(dir.join("mods")),
+        instances_dir: Some(dir.join("instances")),
+        ..AdminConfig::default()
+    })
+    .await;
+    let base = dir.join("base");
+    std::fs::create_dir_all(base.join("maps")).unwrap();
+    std::fs::write(base.join("HD2DS_SabreSquadron.exe"), b"MZ fake").unwrap();
+    std::fs::write(base.join("maps").join("Alps3.dta"), b"abc").unwrap();
+    std::fs::write(base.join("mpmaplist.txt"), MAPLIST).unwrap();
+    let files = hd2sm_win::files::scan(&base, |_| {}).unwrap().files;
+    let exe = files
+        .iter()
+        .find(|f| f.path.ends_with(".exe"))
+        .unwrap()
+        .clone();
+    rig.store()
+        .add_base_install(
+            "Vanilla".into(),
+            base,
+            vec![ExeFound {
+                kind: ExeKind::SabreSquadron,
+                file: exe.path,
+                sha256: exe.sha256,
+                build: None,
+            }],
+            files,
+            false,
+            rig.now(),
+        )
+        .await
+        .unwrap();
+    let cmp = dir.join("cmp");
+    std::fs::create_dir_all(cmp.join("maps")).unwrap();
+    std::fs::write(cmp.join("maps").join("Brest.dta"), b"brest").unwrap();
+    rig.admin
+        .mod_library()
+        .unwrap()
+        .add_version(
+            rig.store(),
+            AddVersion {
+                slug: "cmp".into(),
+                version: "1".into(),
+                info: Some(ModInfo {
+                    name: "CMP".into(),
+                    description: String::new(),
+                    author: String::new(),
+                    homepage: None,
+                }),
+                notes: String::new(),
+                source: Source::Folder(cmp),
+                client: ClientChoice::None,
+                allow_executables: false,
+                added_by: "test".into(),
+                uploads: false,
+            },
+            rig.now(),
+        )
+        .await
+        .unwrap();
+    let admin = rig
+        .user("admin", vec![Assignment::installation_admin()])
+        .await;
+    let session = rig.session(admin, false).await;
+    (rig, session)
+}
+
+async fn until_done(rig: &Rig, session: &Session) -> Value {
+    for _ in 0..200 {
+        let reply = rig
+            .call(
+                "GET",
+                "/admin/api/servers/alpha/instance",
+                Some(session),
+                None,
+            )
+            .await;
+        let state = reply.json["job"]["state"].as_str().unwrap_or("").to_owned();
+        if state == "done" || state == "failed" {
+            return reply.json;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the job did not end");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rebuild_jobs_stop_build_and_start_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rig, admin) = setup(dir.path()).await;
+    let before = rig
+        .call(
+            "GET",
+            "/admin/api/servers/alpha/instance",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(before.status, 200, "{}", before.json);
+    assert_eq!(before.json["plan"], Value::Null);
+    assert_eq!(before.json["base_choices"], json!(["Vanilla"]));
+    assert_eq!(before.json["mod_choices"][0]["versions"], json!(["1"]));
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/rebuild",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 400, "no plan yet: {}", reply.json);
+
+    for (body, status) in [
+        (json!({ "base": "Nope", "mods": [] }), 400),
+        (json!({ "base": "Vanilla", "mods": ["cmp"] }), 400),
+        (json!({ "base": "Vanilla", "mods": ["cmp@9"] }), 400),
+        (
+            json!({ "base": "Vanilla", "mods": ["cmp@1", "cmp 1"] }),
+            400,
+        ),
+        (json!({ "base": "Vanilla", "mods": ["cmp@1"] }), 200),
+    ] {
+        let reply = rig
+            .call(
+                "PUT",
+                "/admin/api/servers/alpha/instance/plan",
+                Some(&admin),
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(reply.status, status, "{body}: {}", reply.json);
+    }
+
+    // The server is meant to run: the job stops it, builds, and starts it again.
+    let alpha = rig.alpha;
+    rig.store()
+        .set_desired(alpha, DesiredState::Running)
+        .await
+        .unwrap();
+    let changes = rig.fake.servers_changed.load(Ordering::SeqCst);
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/rebuild",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.json);
+    let done = until_done(&rig, &admin).await;
+    assert_eq!(done["job"]["state"], "done", "{done}");
+    assert_eq!(done["up_to_date"], true);
+    assert_eq!(done["built"]["files"], 4);
+    assert_eq!(done["built"]["mods"][0]["slug"], "cmp");
+    assert_eq!(
+        done["map_warnings"],
+        json!([]),
+        "Alps3 is listed in the instance's map list"
+    );
+    assert_eq!(
+        rig.store().server(alpha).await.unwrap().settings.desired,
+        DesiredState::Running,
+        "started again"
+    );
+    assert!(
+        rig.fake.servers_changed.load(Ordering::SeqCst) >= changes + 2,
+        "stop and start"
+    );
+    let game = dir.path().join("instances").join("alpha").join("game");
+    assert_eq!(
+        std::fs::read(game.join("maps").join("Brest.dta")).unwrap(),
+        b"brest"
+    );
+    assert_eq!(
+        Path::new(&rig.store().server(alpha).await.unwrap().settings.game_dir),
+        std::path::absolute(&game).unwrap()
+    );
+
+    // A check finds a stray file.
+    std::fs::write(game.join("stray.txt"), b"x").unwrap();
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/verify",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.json);
+    let checked = until_done(&rig, &admin).await;
+    assert_eq!(checked["job"]["state"], "failed");
+    assert_eq!(checked["job"]["details"], json!(["added: stray.txt"]));
+    std::fs::remove_file(game.join("stray.txt")).unwrap();
+
+    // The page, and the job box asking to reload once the job has ended.
+    let (status, html) = rig
+        .raw("GET", "/admin/servers/alpha/instance", Some(&admin))
+        .await;
+    assert_eq!(status, 200);
+    for needle in [
+        "Built from <strong>Vanilla + CMP 1</strong>",
+        "cmp@1",
+        "hx-post=\"/admin/api/servers/alpha/instance/rebuild\"",
+        "href=\"/admin/servers/alpha/instance\" class=\"current\"",
+    ] {
+        assert!(html.contains(needle), "{needle} missing");
+    }
+    let reply = rig
+        .call_with(
+            "GET",
+            "/admin/f/servers/alpha/instance/job?poll=true",
+            Some(&admin),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(
+        reply.headers.get("HX-Refresh").map(|v| v.to_str().unwrap()),
+        Some("true")
+    );
+
+    // While a job runs, starts are refused and a second job too.
+    rig.admin
+        .jobs()
+        .begin(
+            alpha,
+            Job::new(
+                JobKind::Rebuild,
+                JobState::Building,
+                "someone".into(),
+                rig.now(),
+            ),
+        )
+        .unwrap();
+    let reply = rig
+        .call("POST", "/admin/api/servers/alpha/start", Some(&admin), None)
+        .await;
+    assert_eq!(reply.status, 409, "{}", reply.json);
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/verify",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 409, "{}", reply.json);
+    let actions = rig.audit_actions().await;
+    for action in [
+        "instance.plan",
+        "instance.rebuild",
+        "instance.rebuilt",
+        "instance.verify",
+    ] {
+        assert!(actions.iter().any(|a| a == action), "{action}: {actions:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_instance_managers_see_and_change_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rig, _) = setup(dir.path()).await;
+    let operator = rig
+        .user(
+            "op",
+            vec![Assignment::new(Role::ServerOperator, Scope::Server(rig.alpha)).unwrap()],
+        )
+        .await;
+    let operator = rig.session(operator, false).await;
+    for (method, path) in [
+        ("GET", "/admin/api/servers/alpha/instance"),
+        ("POST", "/admin/api/servers/alpha/instance/rebuild"),
+        ("POST", "/admin/api/servers/alpha/instance/verify"),
+    ] {
+        let reply = rig.call(method, path, Some(&operator), None).await;
+        assert_eq!(reply.status, 403, "{method} {path}: {}", reply.json);
+    }
+    let reply = rig
+        .call(
+            "GET",
+            "/admin/api/servers/bravo/instance",
+            Some(&operator),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 404, "bravo is not visible to them");
+    let (status, html) = rig
+        .raw("GET", "/admin/servers/alpha", Some(&operator))
+        .await;
+    assert_eq!(status, 200);
+    assert!(!html.contains("/instance\""), "no Instance tab for them");
+}

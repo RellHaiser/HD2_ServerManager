@@ -1,0 +1,7 @@
+<div id="instance-job"{% if let Some(j) = job %}{% if j.running %} hx-get="/admin/f/servers/{{ slug }}/instance/job?poll=true" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}{% endif %}>
+{% if let Some(j) = job %}
+  <p class="notice {% if j.failed %}bad{% else if j.running %}warn{% else %}ok{% endif %}"><strong>{{ j.title }}:</strong> {{ j.message }}{% if j.running %} …{% endif %}</p>
+  <p class="detail">Started {{ j.started }} by {{ j.by }}{% if !j.finished.is_empty() %}, ended {{ j.finished }}{% endif %}.</p>
+  {% if !j.details.is_empty() %}<ul class="detail">{% for d in j.details %}<li>{{ d }}</li>{% endfor %}</ul>{% endif %}
+{% endif %}
+</div>

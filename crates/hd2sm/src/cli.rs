@@ -115,18 +115,30 @@ pub enum ModCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum InstanceCommand {
-    /// Build (or rebuild) a stopped server's instance: hard links to the base install's files, then the
-    /// server runs from it.
+    /// Build (or rebuild) a stopped server's instance from its plan: hard links to the base install's
+    /// files, then its mods in order; the server then runs from it.
     Build {
         /// The server's URL name.
         server: String,
-        /// The base install to build from; default: the one its instance was built from.
+        /// Choose (or change) the base install to build from.
         #[arg(long)]
         base: Option<String>,
-        /// Copy every file instead of linking (uses the base's size again on disk).
+        /// Copy every file instead of linking (uses the size again on disk).
         #[arg(long)]
         copy: bool,
     },
+    /// Set the mods a server's instance is built with, in order (later ones replace earlier files):
+    /// MOD@VERSION …, or `none`. Takes effect at the next build.
+    Mods {
+        server: String,
+        #[arg(required = true)]
+        mods: Vec<String>,
+        /// Also choose (or change) the base install.
+        #[arg(long)]
+        base: Option<String>,
+    },
+    /// A server's plan, what was built, and the files more than one mod provides.
+    Show { server: String },
     /// Re-read every file of a server's instance and compare it with its manifest (changes nothing).
     Verify { server: String },
     /// The servers' instances.

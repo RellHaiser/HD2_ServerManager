@@ -2,7 +2,7 @@
 {% import "macros.html" as m %}
 {% block content %}
 <h1>{{ name }} <span class="muted">· {{ slug }}</span></h1>
-{% call m::server_tabs(slug, "settings", true) %}{% endcall %}
+{% call m::server_tabs(slug, "settings", true, can_instance) %}{% endcall %}
 <div class="grid2">
   <section class="panel">
     <h2>Name and ban appeals</h2>

@@ -76,7 +76,13 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   (no paths outside the game folder, no Windows device names or alternate streams, size and file-count
   limits); programs and libraries are refused from the web and only accepted at the host, where they are
   listed. Each version says what players need: nothing, the same files, a package of their own, or a link.
-- **Next:** 4d, putting mods on servers (instances built with their mods, in order).
+- **Step 4d, mods on servers:** each server's Instance tab (or `hd2sm instance mods <server> MOD@VERSION …`)
+  says which base install and mods, in order, its game folder is built from. A rebuild stops the server if it
+  runs, builds the new folder (later mods win where two provide the same file; those files are listed),
+  starts it again, and warns about rotation maps the new `mpmaplist.txt` lacks. Mods and base installs a
+  server uses cannot be deleted.
+- **Left in Phase 4:** 4e, the check on your host: a vanilla and a modded server at the same time, the
+  vanilla one identical to its base, and the modded one back to vanilla once its mod is removed.
 
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and

@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 9);
+        assert_eq!(store.schema_version().await.unwrap(), 10);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 9);
+    assert_eq!(store.schema_version().await.unwrap(), 10);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 9
+            known: 10
         })
     ));
 }
@@ -1239,11 +1239,14 @@ async fn instances_move_their_server_and_hold_their_base() {
 
     let build = |files: u64, linked: u64| NewInstance {
         base_id: base.id,
+        mods: vec![],
         path: PathBuf::from("D:/hd2sm/instances/alpha"),
         game_dir: PathBuf::from("D:/hd2sm/instances/alpha/game"),
         files,
         bytes: 100,
         linked,
+        conflicts: 0,
+        replaced_base: 0,
     };
     let first = store
         .save_instance(alpha.id, build(1, 1), t(10))
@@ -1386,4 +1389,144 @@ async fn mods_keep_versions_and_files() {
         store.mod_by_slug("cmp".into()).await,
         Err(StoreError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn plans_order_mods_and_keep_them_from_being_deleted() {
+    use hd2sm_core::instance::FileEntry;
+    use hd2sm_core::mods::{ClientPackage, ModInfo};
+    use hd2sm_store::{NewInstance, NewModVersion};
+
+    let store = memory().await;
+    let alpha = store.create_server(server("alpha", 11001)).await.unwrap();
+    let file = FileEntry {
+        path: "maps/a.dta".into(),
+        size: 1,
+        sha256: "00".repeat(32),
+    };
+    let base = store
+        .add_base_install(
+            "Vanilla".into(),
+            PathBuf::from("D:/HD2/V"),
+            vec![],
+            vec![file.clone()],
+            true,
+            t(0),
+        )
+        .await
+        .unwrap();
+    let mut versions = Vec::new();
+    for (slug, version) in [("cmp", "1"), ("cmp", "2"), ("fix", "1")] {
+        let (_, v) = store
+            .add_mod_version(
+                slug.into(),
+                Some(ModInfo {
+                    name: slug.to_uppercase(),
+                    description: String::new(),
+                    author: String::new(),
+                    homepage: None,
+                }),
+                NewModVersion {
+                    version: version.into(),
+                    notes: String::new(),
+                    executable: vec![],
+                    client: ClientPackage::None,
+                    added_by: "test".into(),
+                    files: vec![file.clone()],
+                },
+                t(1),
+            )
+            .await
+            .unwrap();
+        versions.push(v.id);
+    }
+    assert_eq!(store.instance_plan(alpha.id).await.unwrap(), None);
+    assert!(matches!(
+        store
+            .set_instance_plan(alpha.id, base.id, vec![versions[0], versions[1]], t(2))
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    let plan = store
+        .set_instance_plan(alpha.id, base.id, vec![versions[2], versions[1]], t(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        plan.mods
+            .iter()
+            .map(|m| format!("{} {}", m.slug, m.version))
+            .collect::<Vec<_>>(),
+        ["fix 1", "cmp 2"],
+        "in the order given"
+    );
+    assert_eq!(plan.base_name, "Vanilla");
+    assert_eq!(
+        store.mod_version_users(versions[1]).await.unwrap(),
+        ["alpha"]
+    );
+    assert!(
+        store
+            .mod_version_users(versions[0])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        store.delete_mod_version(versions[2]).await,
+        Err(StoreError::Conflict(_))
+    ));
+    let cmp = store.mod_by_slug("cmp".into()).await.unwrap();
+    assert!(matches!(
+        store.delete_mod(cmp.id).await,
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        store.delete_base_install(base.id).await,
+        Err(StoreError::Conflict(_))
+    ));
+
+    let built = store
+        .save_instance(
+            alpha.id,
+            NewInstance {
+                base_id: base.id,
+                mods: vec![versions[2], versions[1]],
+                path: PathBuf::from("D:/i/alpha"),
+                game_dir: PathBuf::from("D:/i/alpha/game"),
+                files: 1,
+                bytes: 1,
+                linked: 1,
+                conflicts: 1,
+                replaced_base: 1,
+            },
+            t(3),
+        )
+        .await
+        .unwrap();
+    assert!(built.matches(&plan));
+    assert_eq!(built.conflicts, 1);
+    // The plan moves on: the instance no longer matches, and still holds cmp 2.
+    let plan = store
+        .set_instance_plan(alpha.id, base.id, vec![versions[0]], t(4))
+        .await
+        .unwrap();
+    assert!(!built.matches(&plan));
+    assert_eq!(
+        store.mod_version_users(versions[1]).await.unwrap(),
+        ["alpha"]
+    );
+    store.delete_mod_version(versions[0]).await.unwrap_err();
+    store
+        .set_instance_plan(alpha.id, base.id, vec![], t(5))
+        .await
+        .unwrap();
+    store.delete_server(alpha.id).await.unwrap();
+    assert!(
+        store
+            .mod_version_users(versions[1])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    store.delete_mod(cmp.id).await.unwrap();
 }

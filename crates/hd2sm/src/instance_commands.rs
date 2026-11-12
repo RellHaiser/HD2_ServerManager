@@ -1,32 +1,21 @@
-//! `hd2sm instance …`: servers' own game folders, built from base installs (`docs/02-plan.md` §8.2,
-//! Phase 4b).
+//! `hd2sm instance …`: servers' own game folders, built from a base install and mods (`docs/02-plan.md`
+//! §8.2, Phases 4b and 4d). The building itself is `hd2sm_web::instances`, shared with the admin site.
 //!
-//! - `build <server> [--base <name>] [--copy]` (server stopped): fills `<instances>\<server>\game.new`
-//!   with hard links to the base's files (copies across volumes or with `--copy`), checks every file
-//!   against the base's manifest, swaps it in for `game` (the old folder is kept as `game.old` until the
-//!   new one is in place), writes `instance.json`, and moves the server to the instance's game folder.
-//! - `verify <server>` re-reads the instance's files and compares them with `instance.json`.
-//! - `list` shows each server's instance.
+//! - `build <server> [--base <name>] [--copy]` (server stopped): builds from the server's plan (`--base`
+//!   chooses or changes the base install), then the server runs from `<instances>\<server>\game`.
+//! - `mods <server> MOD@VERSION … | none [--base <name>]` sets the mods, in order.
+//! - `show <server>`, `verify <server>`, `list`.
 //!
-//! Builds are written to the audit log as done at the host.
-
-use std::fs;
-use std::io;
-use std::path::Path;
-use std::time::Instant;
+//! Builds and plan changes are written to the audit log as done at the host.
 
 use anyhow::{Context, bail};
-use hd2sm_core::instance::{
-    BaseInstall, Drift, FileSource, INSTANCE_GAME_DIR, InstanceFile, MANIFEST_FILE,
-    MANIFEST_FORMAT, Manifest, ManifestBase, total_bytes,
-};
 use hd2sm_core::model::{Actor, DesiredState};
-use hd2sm_store::{NewAudit, NewInstance, ServerRecord, Store};
-use hd2sm_win::instances::{self, Placement};
+use hd2sm_store::{InstancePlan, NewAudit, ServerRecord, Store, StoreError};
+use hd2sm_web::instances::{Builder, read_manifest};
 use jiff::Timestamp;
 
-use crate::base_commands::{same_or_inside, scan};
 use crate::cli::InstanceCommand;
+use crate::commands::local;
 use crate::config::Settings;
 
 pub async fn run(
@@ -34,11 +23,14 @@ pub async fn run(
     store: &Store,
     command: InstanceCommand,
 ) -> anyhow::Result<()> {
+    let builder = Builder::new(settings.instances_dir.clone(), settings.mods_dir.clone());
     match command {
         InstanceCommand::Build { server, base, copy } => {
-            build(settings, store, &server, base, copy).await
+            build(&builder, store, &server, base, copy).await
         }
-        InstanceCommand::Verify { server } => verify(store, &server).await,
+        InstanceCommand::Mods { server, mods, base } => set_mods(store, &server, mods, base).await,
+        InstanceCommand::Show { server } => show(store, &server).await,
+        InstanceCommand::Verify { server } => verify(&builder, store, &server).await,
         InstanceCommand::List => list(store).await,
     }
 }
@@ -60,214 +52,245 @@ async fn ensure_stopped(store: &Store, server: &ServerRecord) -> anyhow::Result<
     Ok(())
 }
 
-/// Links when the base and the instances folder share a volume that can link.
-fn placement(base: &BaseInstall, root: &Path, copy: bool) -> anyhow::Result<Placement> {
-    if copy {
-        return Ok(Placement::Copy);
-    }
-    let from = instances::volume(&base.path)
-        .with_context(|| format!("cannot read the volume of {}", base.path.display()))?;
-    let to = instances::volume(root)
-        .with_context(|| format!("cannot read the volume of {}", root.display()))?;
-    if from.id != to.id {
-        println!(
-            "{} and {} are on different volumes: copying every file (set paths.instances in hd2sm.toml to a folder on the base's volume to link instead).",
-            base.path.display(),
-            root.display()
-        );
-        Ok(Placement::Copy)
-    } else if !from.hard_links {
-        println!(
-            "The volume of {} cannot hard-link ({}): copying every file.",
-            base.path.display(),
-            from.file_system.as_deref().unwrap_or("unknown file system")
-        );
-        Ok(Placement::Copy)
-    } else {
-        Ok(Placement::Link)
+/// Sets the plan's base (keeping its mods unless given), creating the plan if needed.
+async fn choose_base(
+    store: &Store,
+    server: &ServerRecord,
+    base: &str,
+    mods: Option<Vec<i64>>,
+) -> anyhow::Result<InstancePlan> {
+    let base = store.base_install(base.to_owned()).await?;
+    let mods = match mods {
+        Some(mods) => mods,
+        None => store
+            .instance_plan(server.id)
+            .await?
+            .map(|plan| plan.mods.iter().map(|m| m.version_id).collect())
+            .unwrap_or_default(),
+    };
+    match store
+        .set_instance_plan(server.id, base.id, mods, Timestamp::now())
+        .await
+    {
+        Ok(plan) => Ok(plan),
+        Err(StoreError::Invalid(message)) => bail!("{message}"),
+        Err(error) => Err(error.into()),
     }
 }
 
-fn write_manifest(dir: &Path, manifest: &Manifest) -> io::Result<()> {
-    let temporary = dir.join(format!("{MANIFEST_FILE}.tmp"));
-    fs::write(&temporary, serde_json::to_vec_pretty(manifest)?)?;
-    fs::rename(&temporary, dir.join(MANIFEST_FILE))
+async fn audit(
+    store: &Store,
+    action: &str,
+    slug: &str,
+    detail: serde_json::Value,
+) -> anyhow::Result<()> {
+    store
+        .append_audit(
+            NewAudit::new(Timestamp::now(), Actor::Host, action)
+                .from("cli")
+                .on(format!("server:{slug}"))
+                .with(detail),
+        )
+        .await?;
+    Ok(())
+}
+
+/// "Vanilla + cmp 2.4.8 + fix 1".
+pub fn describe_plan(plan: &InstancePlan) -> String {
+    let mods: Vec<String> = plan
+        .mods
+        .iter()
+        .map(|m| format!("{} {}", m.slug, m.version))
+        .collect();
+    if mods.is_empty() {
+        format!("{}, no mods", plan.base_name)
+    } else {
+        format!("{} + {}", plan.base_name, mods.join(" + "))
+    }
 }
 
 async fn build(
-    settings: &Settings,
+    builder: &Builder,
     store: &Store,
     slug: &str,
-    base_name: Option<String>,
+    base: Option<String>,
     copy: bool,
 ) -> anyhow::Result<()> {
     let server = store.server_by_slug(slug.to_owned()).await?;
     ensure_stopped(store, &server).await?;
-    let base = match (base_name, store.instance(server.id).await?) {
-        (Some(name), _) => store.base_install(name).await?,
-        (None, Some(instance)) => store.base_install(instance.base_name).await?,
-        (None, None) => bail!(
-            "{slug} has no instance yet: name the base install to build from with --base (hd2sm base list)"
-        ),
-    };
-    let exe = server.settings.exe;
-    if !base.exes.iter().any(|found| found.kind == exe) {
-        bail!(
-            "{} has no {}, which {slug} runs",
-            base.name,
-            exe.exe_file_name()
+    if let Some(base) = base {
+        choose_base(store, &server, &base, None).await?;
+    }
+    if let Some(plan) = store.instance_plan(server.id).await? {
+        println!(
+            "Building {slug} from {} into {} …",
+            describe_plan(&plan),
+            builder.instance_dir(slug).display()
         );
     }
-    let root = std::path::absolute(&settings.instances_dir)?;
-    for other in store.base_installs().await? {
-        if same_or_inside(&root, &other.path) || same_or_inside(&other.path, &root) {
-            bail!(
-                "the instances folder {} overlaps the base install {} ({}); set paths.instances in hd2sm.toml",
-                root.display(),
-                other.name,
-                other.path.display()
-            );
-        }
-    }
-    fs::create_dir_all(&root).with_context(|| format!("cannot create {}", root.display()))?;
-    let placement = placement(&base, &root, copy)?;
-    let dir = root.join(&server.settings.slug);
-    let files = store.base_files(base.id).await?;
-    println!(
-        "Building {slug} from {} ({} files, {:.1} MB) into {} …",
-        base.name,
-        files.len(),
-        total_bytes(&files) as f64 / 1024.0 / 1024.0,
-        dir.display()
-    );
-    let started = Instant::now();
-    let placed = {
-        let (base_root, dir) = (base.path.clone(), dir.clone());
-        tokio::task::spawn_blocking(move || {
-            instances::build(&base_root, &files, &dir, placement, |done, total| {
-                println!("  {done} of {total} files");
-            })
+    let report = builder
+        .build(store, &server, copy, |done, total| {
+            println!("  {done} of {total} files");
         })
         .await
-        .context("the build stopped")?
-    };
-    let placed = match placed {
-        Ok(placed) => placed,
-        Err(error @ instances::BuildError::BaseChanged(_)) => bail!(
-            "{error}. Nothing changed. Check it with hd2sm base verify {0}; hd2sm base rescan {0} records it as it is now.",
-            base.name
-        ),
-        Err(error) => return Err(error).context("the build failed; nothing changed"),
-    };
-    let now = Timestamp::now();
-    let manifest = Manifest {
-        format: MANIFEST_FORMAT,
-        server: server.settings.slug.clone(),
-        base: ManifestBase {
-            id: base.id,
-            name: base.name.clone(),
-            path: base.path.clone(),
-            scanned_at: base.scanned_at,
-        },
-        built_at: now,
-        files: placed
-            .into_iter()
-            .map(|p| InstanceFile {
-                file: p.file,
-                source: FileSource::Base,
-                linked: p.linked,
-            })
-            .collect(),
-    };
-    {
-        let (target, manifest) = (dir.clone(), manifest.clone());
-        tokio::task::spawn_blocking(move || -> io::Result<()> {
-            instances::swap(&target)?;
-            write_manifest(&target, &manifest)?;
-            instances::finish(&target)
-        })
-        .await
-        .context("stopped")?
-        .with_context(|| {
-            format!(
-                "cannot put the new game folder in place in {}; the server's folder is as it was.                  Something has a file or the folder open: try again in a minute (a program started                  from the folder, such as DirectPlay's dpnsvr.exe, keeps it open while it runs)",
-                dir.display()
-            )
-        })?;
+        .context("the build failed; the server's folder is as it was")?;
+    for note in &report.notes {
+        println!("Note: {note}.");
     }
-    let game_dir = dir.join(INSTANCE_GAME_DIR);
-    let linked = manifest.linked() as u64;
-    let entries = manifest.entries();
-    let record = store
-        .save_instance(
-            server.id,
-            NewInstance {
-                base_id: base.id,
-                path: dir.clone(),
-                game_dir: game_dir.clone(),
-                files: entries.len() as u64,
-                bytes: total_bytes(&entries),
-                linked,
-            },
-            now,
-        )
-        .await?;
-    store
-        .append_audit(
-            NewAudit::new(now, Actor::Host, "instance.build")
-                .from("cli")
-                .on(format!("server:{slug}"))
-                .with(serde_json::json!({
-                    "base": base.name,
-                    "path": dir,
-                    "files": record.files,
-                    "linked": record.linked,
-                    "previous_game_dir": server.settings.game_dir,
-                })),
-        )
-        .await?;
+    let record = &report.record;
+    audit(
+        store,
+        "instance.build",
+        slug,
+        serde_json::json!({
+            "base": record.base_name,
+            "mods": record.mods.iter().map(|m| format!("{} {}", m.slug, m.version)).collect::<Vec<_>>(),
+            "path": record.path,
+            "files": record.files,
+            "linked": record.linked,
+            "conflicts": record.conflicts,
+            "previous_game_dir": report.previous_game_dir,
+        }),
+    )
+    .await?;
     println!(
-        "{slug}: built from {} in {:.0} s: {} files, {} hard links, {} copies.",
-        base.name,
-        started.elapsed().as_secs_f64(),
+        "{slug}: built in {:.0} s: {} files, {} hard links, {} copies.",
+        report.seconds,
         record.files,
         record.linked,
         record.files - record.linked
     );
-    if !same_or_inside(&server.settings.game_dir, &game_dir) {
+    if !record.mods.is_empty() {
+        println!(
+            "The mods replace {} of the base; {} from more than one mod (the later one wins: hd2sm instance show {slug}).",
+            hd2sm_web::instances::files_phrase(record.replaced_base, false),
+            hd2sm_web::instances::files_phrase(record.conflicts, true)
+        );
+    }
+    for warning in &report.map_warnings {
+        println!("Warning: {warning}.");
+    }
+    let game = record.path.join(hd2sm_core::instance::INSTANCE_GAME_DIR);
+    if !hd2sm_web::instances::same_or_inside(&report.previous_game_dir, &game) {
         println!(
             "{slug} now runs from {} (before: {}, left as it is).",
-            game_dir.display(),
-            server.settings.game_dir.display()
+            game.display(),
+            report.previous_game_dir.display()
         );
     }
     Ok(())
 }
 
-/// The instance's manifest and how its game folder differs from it.
-async fn check(store: &Store, slug: &str) -> anyhow::Result<(Manifest, Drift)> {
+async fn set_mods(
+    store: &Store,
+    slug: &str,
+    wanted: Vec<String>,
+    base: Option<String>,
+) -> anyhow::Result<()> {
     let server = store.server_by_slug(slug.to_owned()).await?;
-    let Some(instance) = store.instance(server.id).await? else {
-        bail!("{slug} has no instance (hd2sm instance build {slug} --base <name>)");
+    let mut versions = Vec::new();
+    if !(wanted.len() == 1 && wanted[0] == "none") {
+        for item in &wanted {
+            let Some((mod_slug, version)) = item.split_once('@') else {
+                bail!("{item}: give mods as MOD@VERSION (hd2sm mod list), or none");
+            };
+            let record = store.mod_by_slug(mod_slug.to_owned()).await?;
+            versions.push(store.mod_version(record.id, version.to_owned()).await?.id);
+        }
+    }
+    let plan = match base {
+        Some(base) => choose_base(store, &server, &base, Some(versions)).await?,
+        None => {
+            let Some(plan) = store.instance_plan(server.id).await? else {
+                bail!("{slug} has no base install chosen yet: add --base <name>");
+            };
+            choose_base(store, &server, &plan.base_name, Some(versions)).await?
+        }
     };
-    let path = instance.path.join(MANIFEST_FILE);
-    let manifest: Manifest = serde_json::from_slice(
-        &fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?,
+    audit(
+        store,
+        "instance.plan",
+        slug,
+        serde_json::json!({ "plan": describe_plan(&plan) }),
     )
-    .with_context(|| format!("{} is not a valid manifest", path.display()))?;
-    let found = scan(&instance.path.join(INSTANCE_GAME_DIR)).await?;
-    let drift = manifest.drift(&found.files);
-    Ok((manifest, drift))
+    .await?;
+    println!("{slug} will be built from {}.", describe_plan(&plan));
+    println!(
+        "Stop it and run hd2sm instance build {slug} to apply this (or rebuild it on the Instance tab)."
+    );
+    Ok(())
 }
 
-async fn verify(store: &Store, slug: &str) -> anyhow::Result<()> {
-    let (manifest, drift) = check(store, slug).await?;
+async fn show(store: &Store, slug: &str) -> anyhow::Result<()> {
+    let server = store.server_by_slug(slug.to_owned()).await?;
+    let plan = store.instance_plan(server.id).await?;
+    let built = store.instance(server.id).await?;
+    match &plan {
+        Some(plan) => println!("Plan:  {}", describe_plan(plan)),
+        None => println!("Plan:  none yet (hd2sm instance build {slug} --base <name>)"),
+    }
+    let Some(built) = built else {
+        println!(
+            "Built: not yet; {slug} runs from {}",
+            server.settings.game_dir.display()
+        );
+        return Ok(());
+    };
+    let mods: Vec<String> = built
+        .mods
+        .iter()
+        .map(|m| format!("{} {}", m.slug, m.version))
+        .collect();
+    println!(
+        "Built: {}{} on {}: {} files, {} hard links, in {}",
+        built.base_name,
+        if mods.is_empty() {
+            String::new()
+        } else {
+            format!(" + {}", mods.join(" + "))
+        },
+        local(built.built_at),
+        built.files,
+        built.linked,
+        built.path.display()
+    );
+    if plan.as_ref().is_some_and(|plan| !built.matches(plan)) {
+        println!("The plan changed since: rebuild to apply it.");
+    }
+    if let Ok(manifest) = read_manifest(&built.path) {
+        if !manifest.mods.is_empty() {
+            println!("The mods replace {} base files.", manifest.replaced_base);
+        }
+        for conflict in manifest.conflicts.iter().take(100) {
+            let overridden: Vec<String> = conflict
+                .overridden
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            println!(
+                "  {}: {} (over {})",
+                conflict.path,
+                conflict.winner,
+                overridden.join(", ")
+            );
+        }
+        if manifest.conflicts.len() > 100 {
+            println!("  … and {} more", manifest.conflicts.len() - 100);
+        }
+    }
+    Ok(())
+}
+
+async fn verify(builder: &Builder, store: &Store, slug: &str) -> anyhow::Result<()> {
+    let server = store.server_by_slug(slug.to_owned()).await?;
+    println!("Reading every file of {slug}'s instance …");
+    let (manifest, drift) = builder.verify(store, &server).await?;
     if drift.is_empty() {
         println!(
             "{slug}: all {} files match the manifest (built from {} on {}).",
             manifest.files.len(),
             manifest.base.name,
-            crate::commands::local(manifest.built_at)
+            local(manifest.built_at)
         );
         return Ok(());
     }
@@ -284,39 +307,59 @@ async fn verify(store: &Store, slug: &str) -> anyhow::Result<()> {
         }
     }
     println!(
-        "{slug}: {} missing, {} changed, {} added. hd2sm instance build {slug} rebuilds it from {}.",
+        "{slug}: {} missing, {} changed, {} added. hd2sm instance build {slug} rebuilds it.",
         drift.missing.len(),
         drift.changed.len(),
-        drift.added.len(),
-        manifest.base.name
+        drift.added.len()
     );
     Ok(())
 }
 
 async fn list(store: &Store) -> anyhow::Result<()> {
-    let instances = store.instances().await?;
-    if instances.is_empty() {
-        println!("No instances yet (hd2sm instance build <server> --base <name>).");
-        return Ok(());
-    }
     let servers = store.servers().await?;
+    let instances = store.instances().await?;
     println!(
-        "{:<16} {:<20} {:>7} {:>7}  {:<19} FOLDER",
-        "SERVER", "BASE", "FILES", "LINKED", "BUILT"
+        "{:<16} {:<44} {:>7} {:>7}  {:<19} STATE",
+        "SERVER", "BUILT FROM", "FILES", "LINKED", "BUILT"
     );
-    for instance in instances {
-        let slug = servers
-            .iter()
-            .find(|s| s.id == instance.server)
-            .map_or("?", |s| s.settings.slug.as_str());
+    for server in servers {
+        let plan = store.instance_plan(server.id).await?;
+        let built = instances.iter().find(|i| i.server == server.id);
+        let (from, files, linked, when) = match built {
+            Some(i) => {
+                let mods: Vec<String> = i
+                    .mods
+                    .iter()
+                    .map(|m| format!("{} {}", m.slug, m.version))
+                    .collect();
+                let from = if mods.is_empty() {
+                    i.base_name.clone()
+                } else {
+                    format!("{} + {}", i.base_name, mods.join(" + "))
+                };
+                (
+                    from,
+                    i.files.to_string(),
+                    i.linked.to_string(),
+                    local(i.built_at),
+                )
+            }
+            None => (
+                "-".to_owned(),
+                "-".to_owned(),
+                "-".to_owned(),
+                "-".to_owned(),
+            ),
+        };
+        let state = match (&plan, built) {
+            (None, None) => "no instance",
+            (Some(_), None) => "planned, not built",
+            (Some(plan), Some(i)) if !i.matches(plan) => "rebuild needed",
+            _ => "up to date",
+        };
         println!(
-            "{:<16} {:<20} {:>7} {:>7}  {:<19} {}",
-            slug,
-            instance.base_name,
-            instance.files,
-            instance.linked,
-            crate::commands::local(instance.built_at),
-            instance.path.display()
+            "{:<16} {:<44} {:>7} {:>7}  {:<19} {state}",
+            server.settings.slug, from, files, linked, when
         );
     }
     Ok(())
@@ -324,20 +367,28 @@ async fn list(store: &Store) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use hd2sm_core::model::GamePort;
+    use std::fs;
+
+    use hd2sm_core::console::{MapName, SessionName};
+    use hd2sm_core::model::{GamePort, Profile, Style};
     use hd2sm_store::NewServer;
-    use hd2sm_win::files;
+    use hd2sm_win::{files, instances};
 
     use super::*;
-    use crate::cli::BaseCommand;
+    use crate::cli::{BaseCommand, ModCommand};
 
     #[tokio::test]
-    async fn build_verify_rebuild_and_refusals() {
+    async fn build_with_mods_verify_rebuild_and_refusals() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("base");
         fs::create_dir_all(base.join("maps")).unwrap();
         fs::write(base.join("HD2DS_SabreSquadron.exe"), b"MZ fake").unwrap();
         fs::write(base.join("maps").join("Alps3.dta"), b"abc").unwrap();
+        fs::write(
+            base.join("mpmaplist.txt"),
+            "<GAMESTYLE type=\"hd2multiplayer\"><MAP name=\"Alps3\"></MAP></GAMESTYLE>".as_bytes(),
+        )
+        .unwrap();
         fs::write(base.join("log.txt"), b"a log").unwrap();
         let settings = Settings::load(&dir.path().join("hd2sm.toml")).unwrap();
         let store = crate::app::open_store(&settings).await.unwrap();
@@ -361,78 +412,162 @@ mod tests {
             ))
             .await
             .unwrap();
-
-        assert!(
-            build(&settings, &store, "alpha", None, false)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("--base")
+        let profile = Profile::new(
+            "Main",
+            SessionName::new("Alpha").unwrap(),
+            Style::Objectives,
+            vec![
+                MapName::new("Alps3").unwrap(),
+                MapName::new("Brest").unwrap(),
+            ],
         );
-        build(&settings, &store, "alpha", Some("vanilla".into()), false)
+        store.create_profile(alpha.id, profile).await.unwrap();
+        let builder = Builder::new(settings.instances_dir.clone(), settings.mods_dir.clone());
+        let fresh = || async { store.server(alpha.id).await.unwrap() };
+
+        let error = build(&builder, &store, "alpha", None, false)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("--base"), "{error:#}");
+        build(&builder, &store, "alpha", Some("vanilla".into()), false)
             .await
             .unwrap();
         let game = settings.instances_dir.join("alpha").join("game");
-        assert_eq!(
-            std::path::absolute(&store.server(alpha.id).await.unwrap().settings.game_dir).unwrap(),
-            std::path::absolute(&game).unwrap()
-        );
         let instance = store.instance(alpha.id).await.unwrap().unwrap();
         assert_eq!(
             (instance.files, instance.linked),
-            (2, 2),
+            (3, 3),
             "log.txt is not taken"
         );
-        assert!(!game.join("log.txt").exists());
-        let (manifest, drift) = check(&store, "alpha").await.unwrap();
-        assert_eq!(
-            (manifest.base.name.as_str(), manifest.linked()),
-            ("vanilla", 2)
-        );
-        assert!(drift.is_empty());
-
-        // The server writes its files; something else adds one: only that one counts.
-        fs::write(game.join("log.txt"), b"server log").unwrap();
-        fs::write(game.join("maps").join("Extra.dta"), b"x").unwrap();
-        let (_, drift) = check(&store, "alpha").await.unwrap();
-        assert_eq!(drift.added, ["maps/Extra.dta"]);
-
-        // A rebuild (same base by default) puts the folder back as the base has it.
-        build(&settings, &store, "alpha", None, false)
-            .await
-            .unwrap();
-        assert!(!game.join("maps").join("Extra.dta").exists());
-        assert!(check(&store, "alpha").await.unwrap().1.is_empty());
-        assert_eq!(
-            instances::link_count(&base.join("HD2DS_SabreSquadron.exe")).unwrap(),
-            2,
-            "the old instance's links are gone"
+        assert!(
+            builder
+                .verify(&store, &fresh().await)
+                .await
+                .unwrap()
+                .1
+                .is_empty()
         );
 
-        let remove = crate::base_commands::run(
+        // A mod that adds a map and replaces the map list.
+        let cmp = dir.path().join("cmp");
+        fs::create_dir_all(cmp.join("maps")).unwrap();
+        fs::write(cmp.join("maps").join("Brest.dta"), b"brest").unwrap();
+        fs::write(cmp.join("mpmaplist.txt"), "<GAMESTYLE type=\"hd2multiplayer\"><MAP name=\"Alps3\"></MAP><MAP name=\"Brest\"></MAP></GAMESTYLE>".as_bytes()).unwrap();
+        crate::mod_commands::run(
             &settings,
             &store,
-            BaseCommand::Remove {
-                name: "vanilla".into(),
-                unprotect: true,
+            ModCommand::Add {
+                slug: "cmp".into(),
+                version: "1".into(),
+                source: cmp.clone(),
+                client: "server".into(),
+                name: Some("CMP".into()),
+                description: None,
+                author: None,
+                homepage: None,
+                notes: String::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            set_mods(&store, "alpha", vec!["cmp".into()], None)
+                .await
+                .is_err(),
+            "MOD@VERSION"
+        );
+        set_mods(&store, "alpha", vec!["cmp@1".into()], None)
+            .await
+            .unwrap();
+        let plan = store.instance_plan(alpha.id).await.unwrap().unwrap();
+        assert!(
+            !store
+                .instance(alpha.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .matches(&plan),
+            "rebuild needed"
+        );
+        let report = builder
+            .build(&store, &fresh().await, false, |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(report.record.files, 4);
+        assert_eq!(report.record.replaced_base, 1);
+        assert!(
+            report.map_warnings.is_empty(),
+            "Brest is listed now: {:?}",
+            report.map_warnings
+        );
+        assert_eq!(
+            fs::read(game.join("mpmaplist.txt")).unwrap(),
+            "<GAMESTYLE type=\"hd2multiplayer\"><MAP name=\"Alps3\"></MAP><MAP name=\"Brest\"></MAP></GAMESTYLE>".as_bytes()
+        );
+        let mod_file = settings
+            .mods_dir
+            .join("cmp")
+            .join("1")
+            .join("files")
+            .join("maps")
+            .join("Brest.dta");
+        assert_eq!(
+            instances::link_count(&mod_file).unwrap(),
+            2,
+            "mod files are linked too"
+        );
+        assert_eq!(
+            fs::read(base.join("mpmaplist.txt")).unwrap(),
+            "<GAMESTYLE type=\"hd2multiplayer\"><MAP name=\"Alps3\"></MAP></GAMESTYLE>".as_bytes(),
+            "the base keeps its own map list"
+        );
+        show(&store, "alpha").await.unwrap();
+        list(&store).await.unwrap();
+
+        // In use: the mod cannot go, and nothing of it is deleted.
+        let removed = crate::mod_commands::run(
+            &settings,
+            &store,
+            ModCommand::Remove {
+                slug: "cmp".into(),
+                version: None,
             },
         )
         .await
         .unwrap_err();
-        assert!(remove.to_string().contains("instance"), "{remove:#}");
-        assert!(
-            fs::metadata(base.join("maps").join("Alps3.dta"))
-                .unwrap()
-                .permissions()
-                .readonly(),
-            "a refused remove leaves the protection on"
+        assert!(removed.to_string().contains("alpha"), "{removed:#}");
+        assert!(mod_file.exists(), "nothing deleted");
+
+        // Back to vanilla: the map list comes back, and Brest is missing from it again.
+        set_mods(&store, "alpha", vec!["none".into()], None)
+            .await
+            .unwrap();
+        let report = builder
+            .build(&store, &fresh().await, false, |_, _| {})
+            .await
+            .unwrap();
+        assert_eq!(report.record.files, 3);
+        assert_eq!(
+            fs::read(game.join("mpmaplist.txt")).unwrap(),
+            "<GAMESTYLE type=\"hd2multiplayer\"><MAP name=\"Alps3\"></MAP></GAMESTYLE>".as_bytes()
         );
+        assert!(!game.join("maps").join("Brest.dta").exists());
+        assert_eq!(
+            report.map_warnings,
+            ["profile Main: Brest not in mpmaplist.txt"]
+        );
+        assert_eq!(
+            instances::link_count(&mod_file).unwrap(),
+            1,
+            "its link went"
+        );
+
         store
             .set_desired(alpha.id, DesiredState::Running)
             .await
             .unwrap();
         assert!(
-            build(&settings, &store, "alpha", None, true)
+            build(&builder, &store, "alpha", None, true)
                 .await
                 .unwrap_err()
                 .to_string()
@@ -442,5 +577,6 @@ mod tests {
         instances::remove_tree(&settings.instances_dir).unwrap();
         let manifest = store.base_files(1).await.unwrap();
         files::set_read_only(&base, &manifest, false).unwrap();
+        let _ = instances::remove_tree(&settings.mods_dir);
     }
 }

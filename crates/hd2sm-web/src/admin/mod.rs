@@ -33,6 +33,7 @@
 //! | `GET /admin/api/servers/{slug}/metrics?range=1h\|24h\|7d\|90d` · `GET /admin/api/host/metrics?range=` | `server.metrics` (every server for the host) |
 //! | `GET /admin/api/doctor` | `install.settings` |
 //! | `GET /admin/api/base-installs` (registering them is `hd2sm base` on the host) | `install.base_installs` |
+//! | `GET …/servers/{slug}/instance` · `PUT …/instance/plan` · `POST …/instance/rebuild` · `POST …/instance/verify` (see `instance`) | `server.instance` |
 //! | `GET/POST /admin/api/mods` · `POST …/mods/uploads` (zip body) · `PATCH/DELETE …/mods/{slug}` · `DELETE …/mods/{slug}/versions/{version}` (see `mods`) | `mods.manage` |
 
 pub(crate) mod access;
@@ -40,6 +41,7 @@ pub mod account;
 pub(crate) mod bans;
 mod base;
 pub(crate) mod config;
+pub(crate) mod instance;
 pub(crate) mod mods;
 mod monitor;
 pub mod players;
@@ -85,6 +87,8 @@ pub struct AdminConfig {
     pub trusted_proxies: Vec<IpNet>,
     /// The mod library's folder; without one, mod uploads are refused.
     pub mods_dir: Option<PathBuf>,
+    /// Where instances are built; with `mods_dir`, the Instance tab can rebuild them.
+    pub instances_dir: Option<PathBuf>,
     /// The largest mod upload accepted.
     pub max_upload_bytes: u64,
 }
@@ -100,6 +104,7 @@ impl Default for AdminConfig {
             allow_ips: Vec::new(),
             trusted_proxies: Vec::new(),
             mods_dir: None,
+            instances_dir: None,
             max_upload_bytes: 1024 * 1024 * 1024,
         }
     }
@@ -140,6 +145,8 @@ pub struct Admin {
     live: Arc<Live>,
     doctor: Option<Arc<dyn Doctor>>,
     mod_library: Option<crate::mods::Library>,
+    builder: Option<crate::instances::Builder>,
+    jobs: crate::jobs::Jobs,
 }
 
 impl Admin {
@@ -153,6 +160,13 @@ impl Admin {
         doctor: Option<Arc<dyn Doctor>>,
     ) -> Arc<Self> {
         let mod_library = config.mods_dir.clone().map(crate::mods::Library::new);
+        let builder = match (&config.instances_dir, &config.mods_dir) {
+            (Some(instances), Some(mods)) => Some(crate::instances::Builder::new(
+                instances.clone(),
+                mods.clone(),
+            )),
+            _ => None,
+        };
         Arc::new(Self {
             backend,
             config,
@@ -160,6 +174,8 @@ impl Admin {
             live: Arc::new(Live::new()),
             doctor,
             mod_library,
+            builder,
+            jobs: crate::jobs::Jobs::default(),
         })
     }
 
@@ -175,6 +191,16 @@ impl Admin {
     /// The mod library, when the installation has one.
     pub fn mod_library(&self) -> Option<&crate::mods::Library> {
         self.mod_library.as_ref()
+    }
+
+    /// The instance builder, when the installation has an instances folder and a mod library.
+    pub fn builder(&self) -> Option<&crate::instances::Builder> {
+        self.builder.as_ref()
+    }
+
+    /// Rebuild and verify jobs, by server.
+    pub fn jobs(&self) -> &crate::jobs::Jobs {
+        &self.jobs
     }
 
     pub fn backend(&self) -> &dyn Backend {
@@ -325,6 +351,19 @@ pub fn router(admin: Arc<Admin>) -> Router {
         .route(
             "/admin/api/servers/{slug}/schedules/{index}",
             delete(config::remove_schedule),
+        )
+        .route("/admin/api/servers/{slug}/instance", get(instance::show))
+        .route(
+            "/admin/api/servers/{slug}/instance/plan",
+            put(instance::set_plan),
+        )
+        .route(
+            "/admin/api/servers/{slug}/instance/rebuild",
+            post(instance::rebuild),
+        )
+        .route(
+            "/admin/api/servers/{slug}/instance/verify",
+            post(instance::verify),
         )
         .route("/admin/api/servers/{slug}/start", post(servers::start))
         .route("/admin/api/servers/{slug}/stop", post(servers::stop))

@@ -178,6 +178,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             allow_ips: settings.admin.allow_ips.clone(),
             trusted_proxies: settings.admin.trusted_proxies.clone(),
             mods_dir: Some(settings.mods_dir.clone()),
+            instances_dir: Some(settings.instances_dir.clone()),
             max_upload_bytes: settings.max_mod_upload_bytes,
             ..AdminConfig::default()
         },

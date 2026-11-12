@@ -2,7 +2,7 @@
 {% import "macros.html" as m %}
 {% block content %}
 <h1>{% if id.is_some() %}{{ name }}{% else %}New profile{% endif %}{% if active %} <span class="state running">active</span>{% endif %}</h1>
-{% call m::server_tabs(slug, "profiles", true) %}{% endcall %}
+{% call m::server_tabs(slug, "profiles", true, can_instance) %}{% endcall %}
 {% for issue in issues %}<div class="notice warn">{{ issue.field }}: {{ issue.message }}</div>{% endfor %}
 <form class="stack"
   {% if let Some(id) = id %}hx-put="/admin/api/servers/{{ slug }}/profiles/{{ id }}" data-then="effect reload"{% else %}hx-post="/admin/api/servers/{{ slug }}/profiles" data-then="effect go:/admin/servers/{{ slug }}/profiles/{id}"{% endif %}

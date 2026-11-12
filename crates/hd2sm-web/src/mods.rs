@@ -289,6 +289,7 @@ impl Library {
     ) -> Result<ModVersionRecord, LibraryError> {
         let record = store.mod_by_slug(slug.to_owned()).await?;
         let found = store.mod_version(record.id, version.to_owned()).await?;
+        in_use(store, &[found.id]).await?;
         let dir = self.version_dir(&record.slug, &found.version);
         if dir.exists() {
             remove_tree(&dir).map_err(at(&dir))?;
@@ -300,12 +301,39 @@ impl Library {
     /// Deletes every version of a mod and forgets it.
     pub async fn remove_mod(&self, store: &Store, slug: &str) -> Result<ModRecord, LibraryError> {
         let record = store.mod_by_slug(slug.to_owned()).await?;
+        let versions: Vec<i64> = store
+            .mod_versions(record.id)
+            .await?
+            .into_iter()
+            .map(|v| v.id)
+            .collect();
+        in_use(store, &versions).await?;
         let dir = self.root.join(&record.slug);
         if dir.exists() {
             remove_tree(&dir).map_err(at(&dir))?;
         }
         store.delete_mod(record.id).await?;
         Ok(record)
+    }
+}
+
+/// Refuses while servers use any of these versions (checked before files are deleted).
+async fn in_use(store: &Store, versions: &[i64]) -> Result<(), LibraryError> {
+    let mut users: Vec<String> = Vec::new();
+    for version in versions {
+        for slug in store.mod_version_users(*version).await? {
+            if !users.contains(&slug) {
+                users.push(slug);
+            }
+        }
+    }
+    if users.is_empty() {
+        Ok(())
+    } else {
+        Err(LibraryError::Exists(format!(
+            "servers use it: {}; take it out of their mods and rebuild them first",
+            users.join(", ")
+        )))
     }
 }
 

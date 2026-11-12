@@ -17,6 +17,7 @@ pub(crate) mod assets;
 mod base;
 mod config;
 mod format;
+mod instance;
 mod manage;
 mod mods;
 mod players;
@@ -66,6 +67,14 @@ pub(crate) fn routes() -> Router<Arc<Admin>> {
         .route("/admin/doctor", get(manage::doctor))
         .route("/admin/base-installs", get(base::base_installs))
         .route("/admin/mods", get(mods::mods_page))
+        .route(
+            "/admin/servers/{slug}/instance",
+            get(instance::instance_page),
+        )
+        .route(
+            "/admin/f/servers/{slug}/instance/job",
+            get(instance::job_fragment),
+        )
         .route("/admin/assets/{name}", get(assets::serve))
 }
 

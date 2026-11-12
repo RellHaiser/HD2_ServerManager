@@ -4,7 +4,26 @@ Status: **done (2026-11-11): Part A in runs 1–2, Part B and C in run 3.** The 
 run 3 is fixed in hd2sm and passed a retest with the game client (run 4, at the end of "Run 3"). **Run 5
 (2026-11-12)** is the Phase 3 acceptance (3e): bans by name, IP and both, a 2-minute ban, a name with a
 space, and clan mode sides. All passed. **Run 6** (no client) tried Phase 4b's instances on the real server
-and found DirectPlay's helper holding a game folder open.
+and found DirectPlay's helper holding a game folder open. **Run 7** (no client) tried Phase 4d's mods on an
+instance.
+
+## Run 7 (2026-11-12): mods on an instance (Phase 4d, no client)
+
+Setup: run 6's base install and instance (`H:\hd2sm_instances_check`), the mod library on the same volume
+(`H:\hd2sm_mods_check`). Two scratch mods: CMP 2.4.8's `Maps_U` and `Text` folders zipped from the installed
+CMP (1,009 files, 80 MB unpacked; read only), and one changed CMP text file, to make a conflict.
+
+| Step | Result |
+|---|---|
+| `hd2sm mod add` | The zip in 3 s; the one-file mod at once. |
+| `hd2sm instance mods live cmp-part@2.4.8 textfix@1`, `instance list` | "rebuild needed" |
+| `hd2sm instance build live` | 13 s: 1,143 files (585 + 1,009 − 451 replaced), all hard links; 451 base files replaced; 1 file from two mods (a CMP text file, the later mod's), shown by `instance show`. |
+| `instance verify`, doctor | All 1,143 files match; "Mod files in instances: hard links". |
+| The real server from the modded folder | Started through `WinHost` (LAN, the `live_directplay` test), still up after 8 s, quit, folder renamed at once. |
+| Back to vanilla (`instance mods live none`, build) | 3 s, 585 links; every file's path, size and hash equal to the base's (runtime files aside). The base verifies unchanged. |
+| Instance tab (browser) | Plan saved from the form; Rebuild started a job whose box polled every 2 s and reloaded the page when done (2 s, the files cached); the conflict listed; "Check every file" reported all 1,143 files matching. The server stayed stopped throughout, so nothing was listed. |
+
+Afterwards the instance was put back to vanilla and the two scratch mods were deleted.
 
 ## Run 6 (2026-11-12): instances on the real server (Phase 4b, no client)
 

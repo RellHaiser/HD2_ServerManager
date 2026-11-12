@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<h1>{{ name }}</h1>
+{% call m::server_tabs(slug, "instance", can_config, can_instance) %}{% endcall %}
+
+<section class="panel">
+  <h2>Game folder</h2>
+  {% include "f_instance_job.html" %}
+  {% if let Some(b) = built %}
+  <p>Built from <strong>{{ b.from }}</strong> on {{ b.when }}: {{ b.files }} files, {{ b.linked }} hard links{% if b.copies > 0 %}, {{ b.copies }} copies{% endif %}.{% if b.replaced_base == 1 %} The mods replace 1 file of the base.{% else if b.replaced_base > 1 %} The mods replace {{ b.replaced_base }} files of the base.{% endif %}{% if b.conflicts == 1 %} 1 file comes from more than one mod (below).{% else if b.conflicts > 1 %} {{ b.conflicts }} files come from more than one mod (below).{% endif %}</p>
+  <p class="detail mono">{{ b.path }}</p>
+  {% if !up_to_date %}<p class="notice warn">What it should be built from has changed since: rebuild to apply it.</p>{% endif %}
+  {% else %}
+  <p>Not built yet: the server runs from <span class="mono">{{ game_dir }}</span>.</p>
+  {% endif %}
+  {% if available %}
+  <div class="actions">
+    {% if !plan.is_empty() %}<button hx-post="/admin/api/servers/{{ slug }}/instance/rebuild" hx-swap="none" hx-confirm="Rebuild {{ name }}'s game folder from {{ plan }}? If the server runs, it is stopped first and started again afterwards." data-then="reload" data-done="Rebuild started.">Rebuild</button>{% endif %}
+    {% if built.is_some() %}<button hx-post="/admin/api/servers/{{ slug }}/instance/verify" hx-swap="none" data-then="reload" data-done="Check started.">Check every file</button>{% endif %}
+  </div>
+  {% else %}
+  <p class="hint">This installation cannot build instances here; use <span class="mono">hd2sm instance build</span> on the host.</p>
+  {% endif %}
+  {% for w in map_warnings %}<p class="notice warn">{{ w }}</p>{% endfor %}
+</section>
+
+<section class="panel">
+  <h2>Built from</h2>
+  <form class="stack" hx-put="/admin/api/servers/{{ slug }}/instance/plan" hx-swap="none" data-then="reload" data-done="Saved; rebuild to apply it.">
+    <div class="grid2">
+      <label>Base install <select name="base" required>
+        {% if plan_base.is_empty() %}<option value="">choose one</option>{% endif %}
+        {% for b in base_choices %}<option value="{{ b }}"{% if b.as_str() == plan_base.as_str() %} selected{% endif %}>{{ b }}</option>{% endfor %}
+      </select>
+        <span class="hint">Base installs are registered on the host (<span class="mono">hd2sm base add</span>).</span></label>
+      <label>Mods, in order <textarea name="mods" rows="4" data-lines class="mono" placeholder="mod@version, one per line">{{ plan_lines }}</textarea>
+        <span class="hint">A later mod replaces an earlier one's file of the same path.</span></label>
+    </div>
+    <div class="actions"><button>Save</button></div>
+  </form>
+  {% if !mod_choices.is_empty() %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Mod</th><th>Write</th><th>Versions (newest first)</th></tr></thead>
+    <tbody>
+    {% for c in mod_choices %}<tr><td>{{ c.1 }}</td><td class="mono">{{ c.0 }}@…</td><td class="mono">{{ c.2 }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="hint">No mods in the library yet (Mods page, or <span class="mono">hd2sm mod add</span> on the host).</p>
+  {% endif %}
+</section>
+
+{% if !conflicts.is_empty() %}
+<section class="panel">
+  <h2>Files more than one mod provides</h2>
+  <p class="hint">The last mod in the order wins. Check that this is what you want.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>File</th><th>From</th><th>Replacing</th></tr></thead>
+    <tbody>
+    {% for c in conflicts %}<tr><td class="mono">{{ c.0 }}</td><td>{{ c.1 }}</td><td>{{ c.2 }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if more_conflicts > 0 %}<p class="detail">… and {{ more_conflicts }} more (<span class="mono">hd2sm instance show {{ slug }}</span>).</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

@@ -18,7 +18,7 @@ use serde_json::json;
 use super::Admin;
 use super::session::{CurrentUser, SignedIn};
 use crate::control::{self, EventView};
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 
 /// The server if the user may see it and holds `permission` on it.
 pub(crate) async fn server_for(
@@ -33,6 +33,12 @@ pub(crate) async fn server_for(
     }
     me.require(permission, On::Server(record.id))?;
     Ok(record)
+}
+
+fn rebuilding() -> ApiError {
+    ApiError::conflict(
+        "its instance is being rebuilt or checked (Instance tab); the server is started again when that is done",
+    )
 }
 
 fn target(server: &ServerRecord) -> String {
@@ -125,6 +131,9 @@ async fn set_desired(
     action: &str,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     let server = server_for(admin, me, slug, Permission::ServerControl).await?;
+    if desired == DesiredState::Running && admin.jobs().running(server.id) {
+        return Err(rebuilding());
+    }
     control::set_desired(admin.backend(), server.id, desired).await?;
     admin
         .audit(me.audit(admin.now(), action).on(target(&server)))
@@ -154,6 +163,9 @@ pub async fn restart(
     Path(slug): Path<String>,
 ) -> ApiResult<StatusCode> {
     let server = server_for(&admin, &me, &slug, Permission::ServerControl).await?;
+    if admin.jobs().running(server.id) {
+        return Err(rebuilding());
+    }
     control::restart(admin.backend(), server.id).await?;
     admin
         .audit(me.audit(admin.now(), "server.restart").on(target(&server)))

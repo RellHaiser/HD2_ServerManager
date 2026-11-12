@@ -347,6 +347,7 @@ struct ServerPage {
     can_console: bool,
     can_logs: bool,
     can_config: bool,
+    can_instance: bool,
     can_metrics: bool,
     /// The server's metric series (`server:<id>`) and history route.
     series: String,
@@ -389,6 +390,7 @@ pub(crate) async fn server(
         can_chat: me.can(Permission::ServerChat, on),
         can_console: me.can(Permission::ServerConsole, on),
         can_config: me.can(Permission::ServerConfig, on),
+        can_instance: me.can(Permission::ServerInstance, on),
         can_metrics: me.can(Permission::ServerMetrics, on),
         series: crate::live::server_series(server.id),
         metrics_url: format!("/admin/api/servers/{}/metrics", server.slug),

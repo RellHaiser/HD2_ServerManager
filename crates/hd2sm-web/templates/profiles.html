@@ -2,7 +2,7 @@
 {% import "macros.html" as m %}
 {% block content %}
 <h1>{{ page.title }} <span class="muted">· {{ slug }}</span></h1>
-{% call m::server_tabs(slug, "profiles", true) %}{% endcall %}
+{% call m::server_tabs(slug, "profiles", true, can_instance) %}{% endcall %}
 <section class="panel">
   <p class="hint">A profile is a set of game settings and a map rotation. The server runs the active one. Changes to it that the game takes while running are typed in at once; the others wait for a restart.</p>
   <div class="table-wrap">

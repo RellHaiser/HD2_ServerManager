@@ -175,13 +175,14 @@ impl Store {
     pub async fn delete_base_install(&self, id: i64) -> Result<(), StoreError> {
         self.run(move |c, _| {
             let instances: i64 = c.query_row(
-                "SELECT COUNT(*) FROM instances WHERE base_id = ?1",
+                "SELECT COUNT(*) FROM (SELECT server_id FROM instances WHERE base_id = ?1
+                     UNION SELECT server_id FROM instance_plans WHERE base_id = ?1)",
                 [id],
                 |row| row.get(0),
             )?;
             if instances > 0 {
                 return Err(StoreError::Conflict(format!(
-                    "{instances} server instance(s) are built from it; rebuild them from another base install first"
+                    "{instances} server instance(s) are built from it or planned to be; rebuild them from another base install first"
                 )));
             }
             let changed = c.execute("DELETE FROM base_installs WHERE id = ?1", [id])?;
