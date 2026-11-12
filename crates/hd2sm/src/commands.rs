@@ -276,6 +276,7 @@ async fn ban(store: &Store, command: BanCommand) -> anyhow::Result<()> {
             minutes,
             hours,
             days,
+            until,
         } => {
             let minutes = minutes
                 .or(hours.map(|h| h * 60))
@@ -287,6 +288,7 @@ async fn ban(store: &Store, command: BanCommand) -> anyhow::Result<()> {
                 match_all,
                 reason,
                 minutes,
+                until,
                 server,
             };
             let draft = request.into_draft(store).await?;
@@ -297,18 +299,50 @@ async fn ban(store: &Store, command: BanCommand) -> anyhow::Result<()> {
             );
             println!("a running hd2sm applies it within 30 seconds");
         }
+        BanCommand::Extend {
+            id,
+            minutes,
+            hours,
+            days,
+        } => {
+            let minutes = minutes
+                .or(hours.map(|h| h * 60))
+                .or(days.map(|d| d * 24 * 60))
+                .context("give --minutes, --hours or --days")?;
+            let mut ban = store.ban(BanId(id)).await?.ban;
+            let end = ban.extend(jiff::SignedDuration::from_mins(minutes), now)?;
+            store.save_ban(ban).await?;
+            println!(
+                "ban {id} now ends {}; a running hd2sm applies it within 30 seconds",
+                end.to_zoned(TimeZone::system()).strftime("%Y-%m-%d %H:%M")
+            );
+        }
+        BanCommand::Permanent { id } => {
+            let mut ban = store.ban(BanId(id)).await?.ban;
+            ban.make_permanent()?;
+            store.save_ban(ban).await?;
+            println!("ban {id} is now permanent");
+        }
         BanCommand::List { status, search } => {
+            let mut ends_by = None;
             let status = match status.as_str() {
                 "active" => Some(BanStatus::Active),
+                "expiring" => {
+                    ends_by = Some(now.checked_add(hd2sm_web::control::EXPIRING_WITHIN)?);
+                    Some(BanStatus::Active)
+                }
                 "expired" => Some(BanStatus::Expired),
                 "revoked" => Some(BanStatus::Revoked),
                 "all" => None,
-                other => bail!("unknown status {other:?} (active, expired, revoked, all)"),
+                other => {
+                    bail!("unknown status {other:?} (active, expiring, expired, revoked, all)")
+                }
             };
             let query = BanQuery {
                 status,
                 scope: None,
                 search,
+                ends_by,
                 limit: 1000,
             };
             let names = slugs(store).await?;

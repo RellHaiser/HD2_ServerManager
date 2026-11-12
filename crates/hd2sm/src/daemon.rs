@@ -9,12 +9,15 @@
 //!   for takeover current, counts ban hits, and keeps the player history (visits open on a join, are
 //!   marked by a kick, and close when the player leaves or the server stops; visits left open by a
 //!   previous run close when hd2sm starts, since what happened meanwhile is unknown).
-//! - Bans in force are reloaded on a timer and after every ban change.
+//! - Bans in force are reloaded on a timer and after every ban change. When a timed ban ends, a
+//!   `ban_expired` event is written (once per ban, within one reconcile tick) and the bans are reloaded;
+//!   the matcher itself stops matching at the exact end.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use hd2sm_core::bans::BanScope;
 use hd2sm_core::config::ServerSpec;
 use hd2sm_core::host::DsHost;
 use hd2sm_core::model::ServerId;
@@ -96,6 +99,9 @@ impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
             if let Err(error) = daemon.reconcile().await {
                 tracing::error!("reconciling with the store failed: {error:#}");
             }
+            if let Err(error) = daemon.note_expired_bans().await {
+                tracing::error!("noting ended bans failed: {error:#}");
+            }
             if last_bans.elapsed() >= BANS_EVERY {
                 last_bans = tokio::time::Instant::now();
                 if let Err(error) = daemon.reload_bans().await {
@@ -162,6 +168,39 @@ impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
             tracing::info!(server = id.0, "no longer supervised");
         }
         Ok(())
+    }
+
+    /// Writes a `ban_expired` event for each timed ban that has ended since the last call (on its server,
+    /// or installation-wide for a global ban) and reloads the bans. Returns how many ended.
+    pub async fn note_expired_bans(&self) -> anyhow::Result<usize> {
+        let now = self.clock.now();
+        let ended = self.store.note_expired_bans(now).await?;
+        if ended.is_empty() {
+            return Ok(0);
+        }
+        let events = ended
+            .iter()
+            .map(|ban| {
+                tracing::info!(ban = ban.id.0, "ban ended: {}", ban.reason);
+                NewEvent {
+                    server: match ban.scope {
+                        BanScope::Server(id) => Some(id),
+                        BanScope::Global => None,
+                    },
+                    at: ban.expires_at.unwrap_or(now),
+                    kind: "ban_expired".to_owned(),
+                    data: serde_json::json!({
+                        "ban": ban.id,
+                        "name": ban.name.as_ref().map(|n| n.value().to_owned()),
+                        "ip": ban.ip.map(|ip| ip.to_string()),
+                        "reason": ban.reason,
+                    }),
+                }
+            })
+            .collect();
+        self.store.append_events(events).await?;
+        self.reload_bans().await?;
+        Ok(ended.len())
     }
 
     pub async fn reload_bans(&self) -> anyhow::Result<()> {

@@ -16,7 +16,8 @@
       <label class="check"><input type="checkbox" name="match_all"> With both a name and an IP: only when both match</label>
     </div>
     <div class="grid2">
-      <label>Reason <input name="reason" maxlength="200" required autocomplete="off"{% if prefill.is_set() %} autofocus{% endif %}>
+      <label>Reason <input name="reason" maxlength="200" required autocomplete="off" list="ban-reasons"{% if prefill.is_set() %} autofocus{% endif %}>
+        <datalist id="ban-reasons">{% for r in reasons %}<option value="{{ r }}"></option>{% endfor %}</datalist>
         <span class="hint">Shown to the player in game (cut to 43 characters).</span></label>
       <div class="grid2">
         <label>Where <select name="server">{% for t in targets %}<option value="{{ t.0 }}"{% if prefill.is_set() && prefill.server == t.0 %} selected{% endif %}>{{ t.1 }}</option>{% endfor %}</select></label>
@@ -29,6 +30,10 @@
         </select></label>
       </div>
     </div>
+    <div class="actions">
+      <label>Or until <input type="datetime-local" name="until"></label>
+      <span class="hint">An end date and time (host time) wins over the length.</span>
+    </div>
     <div><button class="primary">Ban</button></div>
   </form>
 </section>
@@ -36,7 +41,7 @@
 <section class="panel">
   <form class="inline" method="get" action="/admin/bans">
     <label>Status <select name="status">
-      {% for s in statuses %}<option value="{{ s }}"{% if self.status_is(s) %} selected{% endif %}>{{ s }}</option>{% endfor %}
+      {% for s in statuses %}<option value="{{ s.0 }}"{% if self.status_is(s.0) %} selected{% endif %}>{{ s.1 }}</option>{% endfor %}
     </select></label>
     <label>Server <select name="server">
       <option value="">all I can see</option>
@@ -60,7 +65,14 @@
       <td>{{ b.created }}</td>
       <td>{% if b.status != "active" %}<span class="state">{{ b.status }}</span> {% endif %}{{ b.ends }}</td>
       <td class="num">{{ b.hits }}{% if !b.last_hit.is_empty() %} <span class="detail">last {{ b.last_hit }}</span>{% endif %}</td>
-      <td>{% if b.revocable %}<button class="small" hx-post="/admin/api/bans/{{ b.id }}/revoke" hx-vals='{"reason": "lifted from the admin site"}' hx-swap="none" hx-confirm="Lift ban #{{ b.id }}?" data-then="reload">Lift</button>{% endif %}</td>
+      <td><div class="row-actions">
+        {% if b.extendable %}<form class="row-form" hx-post="/admin/api/bans/{{ b.id }}/extend" hx-swap="none" data-then="reload" data-done="Ban #{{ b.id }} extended.">
+          <select name="minutes" data-number aria-label="Extend by"><option value="60">+1 hour</option><option value="1440" selected>+1 day</option><option value="10080">+7 days</option><option value="43200">+30 days</option></select>
+          <button class="small">Extend</button>
+        </form>
+        <button class="small" hx-post="/admin/api/bans/{{ b.id }}/permanent" hx-swap="none" hx-confirm="Make ban #{{ b.id }} permanent?" data-then="reload" data-done="Ban #{{ b.id }} is permanent.">Permanent</button>{% endif %}
+        {% if b.revocable %}<button class="small" hx-post="/admin/api/bans/{{ b.id }}/revoke" hx-vals='{"reason": "lifted from the admin site"}' hx-swap="none" hx-confirm="Lift ban #{{ b.id }}?" data-then="reload">Lift</button>{% endif %}
+      </div></td>
     </tr>
     {% else %}
     <tr><td colspan="10" class="empty">No bans match.</td></tr>

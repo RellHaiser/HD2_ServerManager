@@ -26,6 +26,8 @@ pub struct BanQuery {
     pub scope: Option<BanScope>,
     /// Matched against the name, IP and reason, ignoring case.
     pub search: Option<String>,
+    /// Only timed bans ending by then, soonest first ("expiring soon" with the active status).
+    pub ends_by: Option<Timestamp>,
     /// 0 means 100; at most [`BAN_PAGE_MAX`].
     pub limit: usize,
 }
@@ -57,6 +59,7 @@ fn scope_server(scope: BanScope) -> Option<i64> {
 fn write_ban(c: &Connection, ban: &Ban) -> Result<(), StoreError> {
     let changed = c.execute(
         "UPDATE bans SET server_id = ?1, data = ?2, reason = ?3, name_value = ?4, ip_value = ?5, \
+         expiry_noted = CASE WHEN expires_at IS ?6 THEN expiry_noted ELSE NULL END, \
          expires_at = ?6, revoked_at = ?7 WHERE id = ?8",
         params![
             scope_server(ban.scope),
@@ -160,7 +163,8 @@ impl Store {
                  AND (?3 = 0 OR (?3 = 1 AND server_id IS NULL) OR (?3 = 2 AND server_id = ?4)) \
                  AND (?5 IS NULL OR name_value LIKE ?5 ESCAPE '\\' OR ip_value LIKE ?5 ESCAPE '\\' \
                       OR reason LIKE ?5 ESCAPE '\\') \
-                 ORDER BY id DESC LIMIT ?6"
+                 AND (?7 IS NULL OR (expires_at IS NOT NULL AND expires_at <= ?7)) \
+                 ORDER BY CASE WHEN ?7 IS NULL THEN 0 ELSE expires_at END, id DESC LIMIT ?6"
             );
             let mut statement = c.prepare(&sql)?;
             let mut rows = statement.query(params![
@@ -169,7 +173,8 @@ impl Store {
                 scope_kind,
                 scope_server,
                 search,
-                i64::try_from(limit).unwrap_or(100)
+                i64::try_from(limit).unwrap_or(100),
+                query.ends_by.map(millis)
             ])?;
             let mut bans = Vec::new();
             while let Some(row) = rows.next()? {
@@ -194,6 +199,49 @@ impl Store {
                 bans.push(ban_from_row(row)?.ban);
             }
             Ok(bans)
+        })
+        .await
+    }
+
+    /// Timed bans that have ended by `now` and were not noted yet: marks them noted and returns them
+    /// (each one once, for its `ban_expired` event). Extending a ban clears the mark.
+    pub async fn note_expired_bans(&self, now: Timestamp) -> Result<Vec<Ban>, StoreError> {
+        self.run(move |c, _| {
+            let transaction = c.transaction()?;
+            let mut bans = Vec::new();
+            {
+                let sql = format!(
+                    "SELECT {BAN_COLUMNS} FROM bans WHERE revoked_at IS NULL AND expires_at <= ?1 \
+                     AND expiry_noted IS NULL ORDER BY expires_at, id"
+                );
+                let mut statement = transaction.prepare(&sql)?;
+                let mut rows = statement.query([millis(now)])?;
+                while let Some(row) = rows.next()? {
+                    bans.push(ban_from_row(row)?.ban);
+                }
+                let mut mark =
+                    transaction.prepare("UPDATE bans SET expiry_noted = ?1 WHERE id = ?2")?;
+                for ban in &bans {
+                    mark.execute(params![millis(now), ban.id.0])?;
+                }
+            }
+            transaction.commit()?;
+            Ok(bans)
+        })
+        .await
+    }
+
+    /// The reasons given most often (imported ones left out), most used first.
+    pub async fn ban_reasons(&self, limit: usize) -> Result<Vec<String>, StoreError> {
+        self.run(move |c, _| {
+            let mut statement = c.prepare(
+                "SELECT reason FROM bans WHERE reason NOT LIKE 'Imported%' \
+                 GROUP BY reason ORDER BY COUNT(*) DESC, MAX(id) DESC LIMIT ?1",
+            )?;
+            let reasons = statement
+                .query_map([i64::try_from(limit).unwrap_or(20)], |row| row.get(0))?
+                .collect::<Result<Vec<String>, _>>()?;
+            Ok(reasons)
         })
         .await
     }

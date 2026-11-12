@@ -148,15 +148,30 @@ pub enum BanCommand {
         /// Ban on this server only (its URL name); global without.
         #[arg(long)]
         server: Option<String>,
-        #[arg(long, conflicts_with_all = ["hours", "days"])]
+        #[arg(long, conflicts_with_all = ["hours", "days", "until"])]
+        minutes: Option<i64>,
+        #[arg(long, conflicts_with_all = ["days", "until"])]
+        hours: Option<i64>,
+        #[arg(long, conflicts_with = "until")]
+        days: Option<i64>,
+        /// When the ban ends: RFC 3339 (2026-11-13T18:00:00Z) or local time (2026-11-13T18:00).
+        #[arg(long)]
+        until: Option<String>,
+    },
+    /// Make a timed ban end later (from now if it has already expired).
+    Extend {
+        id: i64,
+        #[arg(long, conflicts_with_all = ["hours", "days"], required_unless_present_any = ["hours", "days"])]
         minutes: Option<i64>,
         #[arg(long, conflicts_with = "days")]
         hours: Option<i64>,
         #[arg(long)]
         days: Option<i64>,
     },
+    /// Make a timed ban permanent.
+    Permanent { id: i64 },
     List {
-        /// active, expired, revoked or all.
+        /// active, expiring (ending within a day), expired, revoked or all.
         #[arg(long, default_value = "active")]
         status: String,
         #[arg(long)]
@@ -296,6 +311,31 @@ mod tests {
             "2",
         ]);
         assert!(ok.is_ok());
+        assert!(
+            Cli::try_parse_from(["hd2sm", "ban", "extend", "3", "--days", "7"]).is_ok(),
+            "extend by days"
+        );
+        assert!(
+            Cli::try_parse_from(["hd2sm", "ban", "extend", "3"]).is_err(),
+            "extend needs a length"
+        );
+        assert!(
+            Cli::try_parse_from([
+                "hd2sm",
+                "ban",
+                "add",
+                "--ip",
+                "198.51.100.7",
+                "--reason",
+                "x",
+                "--days",
+                "1",
+                "--until",
+                "2030-01-01T00:00",
+            ])
+            .is_err(),
+            "a length or an end, not both"
+        );
         let both = Cli::try_parse_from([
             "hd2sm",
             "ban",

@@ -281,7 +281,7 @@ async fn the_players_page_and_the_ban_form() {
     );
     assert!(html.contains("value=\"198.51.100.7\""));
     assert!(html.contains("<option value=\"alpha\" selected>"));
-    assert!(html.contains("required autocomplete=\"off\" autofocus"));
+    assert!(html.contains("list=\"ban-reasons\" autofocus"));
     let (_, plain) = rig.raw("GET", "/admin/bans", Some(&admin)).await;
     assert!(!plain.contains(" selected>Alpha") && !plain.contains("autofocus"));
 

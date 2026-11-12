@@ -166,6 +166,13 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     CREATE INDEX player_sessions_by_time ON player_sessions (joined_at);
     CREATE INDEX player_sessions_open ON player_sessions (server_id, left_at);
     "#,
+    // 5: ban workflow (Phase 3b): when the end of a timed ban was noted (its `ban_expired` event). Bans
+    // that had already ended when this ran count as noted, so upgrading does not announce old bans.
+    r#"
+    ALTER TABLE bans ADD COLUMN expiry_noted INTEGER;
+    UPDATE bans SET expiry_noted = expires_at
+        WHERE revoked_at IS NULL AND expires_at <= CAST(strftime('%s', 'now') AS INTEGER) * 1000;
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

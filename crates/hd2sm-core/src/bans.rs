@@ -22,6 +22,16 @@ pub const REASON_MAX_LEN: usize = 200;
 pub const CONTAINS_MIN_LEN: usize = 3;
 /// Widest IP range a ban may cover (`/8`).
 pub const MIN_PREFIX: u8 = 8;
+/// Reasons offered when banning (the admin site adds the reasons used most). Short enough to fit the
+/// in-game ban message.
+pub const COMMON_REASONS: [&str; 6] = [
+    "Cheating",
+    "Team killing",
+    "Abusive language",
+    "Spawn killing",
+    "Impersonating an admin",
+    "Ignoring admin warnings",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum BanError {
@@ -39,6 +49,10 @@ pub enum BanError {
     NotInFuture,
     #[error("the ban has already been revoked")]
     AlreadyRevoked,
+    #[error("the ban is already permanent")]
+    AlreadyPermanent,
+    #[error("the extension must be longer than zero")]
+    NotPositive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -357,6 +371,38 @@ impl Ban {
             return Err(BanError::NotInFuture);
         }
         self.expires_at = expires_at;
+        Ok(())
+    }
+
+    /// Moves the end of a timed ban `by` later: from its current end, or from `now` if it has already
+    /// expired (which makes it active again). Returns the new end.
+    pub fn extend(&mut self, by: SignedDuration, now: Timestamp) -> Result<Timestamp, BanError> {
+        if self.revoked.is_some() {
+            return Err(BanError::AlreadyRevoked);
+        }
+        let Some(end) = self.expires_at else {
+            return Err(BanError::AlreadyPermanent);
+        };
+        if !by.is_positive() {
+            return Err(BanError::NotPositive);
+        }
+        let new_end = end
+            .max(now)
+            .checked_add(by)
+            .map_err(|_| BanError::NotInFuture)?;
+        self.expires_at = Some(new_end);
+        Ok(new_end)
+    }
+
+    /// Makes a timed ban permanent (an expired one becomes active again).
+    pub fn make_permanent(&mut self) -> Result<(), BanError> {
+        if self.revoked.is_some() {
+            return Err(BanError::AlreadyRevoked);
+        }
+        if self.expires_at.is_none() {
+            return Err(BanError::AlreadyPermanent);
+        }
+        self.expires_at = None;
         Ok(())
     }
 
@@ -727,6 +773,44 @@ mod tests {
             Err(BanError::AlreadyRevoked)
         );
         assert_eq!(b.set_expiry(None, now), Err(BanError::AlreadyRevoked));
+    }
+
+    #[test]
+    fn bans_extend_and_become_permanent() {
+        let now = ts(NOW);
+        let mut b = ban(1, BanScope::Global, Some("Griefer"), None);
+        assert_eq!(
+            b.extend(SignedDuration::from_hours(1), now),
+            Err(BanError::AlreadyPermanent)
+        );
+        b.set_expiry(Some(ts("2026-11-11T13:00:00Z")), now).unwrap();
+        assert_eq!(
+            b.extend(SignedDuration::from_hours(24), now),
+            Ok(ts("2026-11-12T13:00:00Z")),
+            "from the current end"
+        );
+        assert_eq!(
+            b.extend(SignedDuration::ZERO, now),
+            Err(BanError::NotPositive)
+        );
+        // Expired: extending starts from now and makes it active again.
+        let later = ts("2026-11-20T00:00:00Z");
+        assert_eq!(b.status(later), BanStatus::Expired);
+        assert_eq!(
+            b.extend(SignedDuration::from_hours(2), later),
+            Ok(ts("2026-11-20T02:00:00Z"))
+        );
+        assert_eq!(b.status(later), BanStatus::Active);
+        b.make_permanent().unwrap();
+        assert_eq!(b.expires_at, None);
+        assert_eq!(b.make_permanent(), Err(BanError::AlreadyPermanent));
+        b.revoke(Actor::System, now, "appeal").unwrap();
+        assert_eq!(b.make_permanent(), Err(BanError::AlreadyRevoked));
+        assert_eq!(
+            b.extend(SignedDuration::from_hours(1), now),
+            Err(BanError::AlreadyRevoked)
+        );
+        assert!(COMMON_REASONS.iter().all(|r| r.len() <= 30));
     }
 
     #[test]

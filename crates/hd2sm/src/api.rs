@@ -198,7 +198,7 @@ async fn events(
 
 #[derive(Deserialize)]
 struct BansQuery {
-    /// `active` (default), `expired`, `revoked` or `all`.
+    /// `active` (default), `expiring`, `expired`, `revoked` or `all`.
     status: Option<String>,
     search: Option<String>,
     server: Option<String>,
@@ -209,7 +209,7 @@ async fn bans(
     State(backend): Shared,
     Query(query): Query<BansQuery>,
 ) -> ApiResult<Json<Vec<BanView>>> {
-    let status = control::ban_status(query.status.as_deref())?;
+    let (status, ends_by) = control::ban_filter(query.status.as_deref(), backend.now())?;
     let scope = match query.server {
         Some(slug) => Some(BanScope::Server(
             control::server_by_slug(&*backend, &slug).await?.id,
@@ -224,6 +224,7 @@ async fn bans(
                 status,
                 scope,
                 search: query.search,
+                ends_by,
                 limit: query.limit.unwrap_or(0),
             },
             now,

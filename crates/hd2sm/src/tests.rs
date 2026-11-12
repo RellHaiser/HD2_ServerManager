@@ -7,7 +7,9 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use hd2sm_core::bans::{BanDraft, BanLength, BanScope, BanSource, Combine, IpRange};
+use hd2sm_core::bans::{
+    BanDraft, BanLength, BanScope, BanSource, Combine, IpRange, NameMatcher, NameMode,
+};
 use hd2sm_core::console::{MapName, SessionName};
 use hd2sm_core::host::{PlayerTable, SlotPlayer};
 use hd2sm_core::model::{Actor, DesiredState, GamePort, Profile, ServerId, Style};
@@ -286,6 +288,70 @@ async fn stored_bans_kick_and_count_hits() {
     let visits = rig.visits().await;
     assert_eq!(visits[0].ended, Some(VisitEnd::Kicked));
     assert!(visits[0].left_at.is_some());
+    daemon.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_two_minute_ban_lifts_on_its_own() {
+    let rig = Rig::new().await;
+    let daemon = rig.daemon().await;
+    wait(1).await;
+    let ban = rig
+        .store
+        .create_ban(
+            BanDraft {
+                scope: BanScope::Server(rig.server),
+                name: Some(NameMatcher::new(NameMode::Exact, "Griefer").unwrap()),
+                ip: None,
+                combine: Combine::Any,
+                reason: "Cooling off".into(),
+                length: BanLength::For(jiff::SignedDuration::from_mins(2)),
+                source: BanSource::Manual,
+            },
+            Actor::System,
+            daemon.now(),
+        )
+        .await
+        .unwrap();
+    daemon.reload_bans().await.unwrap();
+    rig.set_players(&[(2, "Griefer", [198, 51, 100, 9])]);
+    wait(6).await;
+    assert!(rig.typed().contains(&"kickplayer 2".to_owned()));
+    rig.set_players(&[]);
+    wait(6).await;
+    assert!(!rig.event_kinds().await.contains(&"ban_expired".to_owned()));
+
+    // Two minutes after it was made, the ban ends: an event, and the player may stay.
+    wait(115).await;
+    let expired = rig
+        .store
+        .events(EventQuery {
+            server: Some(rig.server),
+            ..EventQuery::default()
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "ban_expired")
+        .collect::<Vec<_>>();
+    assert_eq!(expired.len(), 1, "written once");
+    assert_eq!(expired[0].data["ban"], ban.id.0);
+    assert_eq!(expired[0].data["name"], "Griefer");
+    let kicks = rig
+        .typed()
+        .iter()
+        .filter(|l| l.starts_with("kickplayer"))
+        .count();
+    rig.set_players(&[(2, "Griefer", [198, 51, 100, 9])]);
+    wait(20).await;
+    assert_eq!(
+        rig.typed()
+            .iter()
+            .filter(|l| l.starts_with("kickplayer"))
+            .count(),
+        kicks,
+        "not kicked after the ban ended"
+    );
     daemon.shutdown().await;
 }
 

@@ -334,6 +334,23 @@ impl Rig {
             .unwrap()
     }
 
+    /// A 7-day ban of "Timed" in that scope.
+    pub async fn timed_ban(&self, scope: BanScope) -> Ban {
+        let draft = BanDraft {
+            scope,
+            name: Some(NameMatcher::new(NameMode::Exact, "Timed").unwrap()),
+            ip: None,
+            combine: Combine::Any,
+            reason: "Testing".into(),
+            length: BanLength::For(SignedDuration::from_hours(24 * 7)),
+            source: BanSource::Manual,
+        };
+        self.store()
+            .create_ban(draft, Actor::System, self.now())
+            .await
+            .unwrap()
+    }
+
     /// A valid profile for the server; the first one becomes active.
     pub async fn add_profile(&self, server: ServerId, name: &str) -> i64 {
         let profile = Profile::new(

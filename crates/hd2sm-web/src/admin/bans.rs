@@ -2,6 +2,9 @@
 //! `bans.server.manage` on that server, or `bans.global.manage` (who may ban from every server may ban
 //! from one). `bans.view` lists every ban; without it a user lists the bans of the servers they manage.
 //! Banned IPs are shown only with `players.view_ip` for the ban's scope.
+//!
+//! Extending a ban, making it permanent and revoking it need the same rights as creating it in its
+//! scope. `status=expiring` lists active bans ending within a day, soonest first.
 
 use std::sync::Arc;
 
@@ -12,7 +15,8 @@ use hd2sm_core::bans::{Ban, BanScope};
 use hd2sm_core::model::{BanId, ServerId};
 use hd2sm_core::rbac::{On, Permission};
 use hd2sm_store::bans::BAN_PAGE_MAX;
-use hd2sm_store::{BanQuery, StoreError};
+use hd2sm_store::{BanQuery, BanRecord, StoreError};
+use jiff::SignedDuration;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -24,7 +28,7 @@ use crate::error::{ApiError, ApiResult};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct BansQuery {
-    /// `active` (default), `expired`, `revoked` or `all`.
+    /// `active` (default), `expiring`, `expired`, `revoked` or `all`.
     pub status: Option<String>,
     pub search: Option<String>,
     /// A server's URL name: only its bans.
@@ -96,7 +100,8 @@ pub(crate) async fn visible_bans(
     me: &SignedIn,
     query: &BansQuery,
 ) -> ApiResult<Vec<VisibleBan>> {
-    let status = control::ban_status(query.status.as_deref())?;
+    let now = admin.now();
+    let (status, ends_by) = control::ban_filter(query.status.as_deref(), now)?;
     let sees_all = me.can(Permission::BansView, On::Installation);
     let scopes: Vec<Option<BanScope>> = match &query.server {
         Some(slug) => {
@@ -129,18 +134,22 @@ pub(crate) async fn visible_bans(
         0 => 100,
         n => n.min(BAN_PAGE_MAX),
     };
-    let now = admin.now();
     let mut records = Vec::new();
     for scope in scopes {
         let page = BanQuery {
             status,
             scope,
             search: query.search.clone(),
+            ends_by,
             limit,
         };
         records.extend(admin.store().bans(page, now).await?);
     }
-    records.sort_by_key(|r| std::cmp::Reverse(r.ban.id));
+    if ends_by.is_some() {
+        records.sort_by_key(|r| (r.ban.expires_at, r.ban.id));
+    } else {
+        records.sort_by_key(|r| std::cmp::Reverse(r.ban.id));
+    }
     records.truncate(limit);
     Ok(records
         .into_iter()
@@ -184,12 +193,9 @@ pub struct RevokeBody {
     reason: String,
 }
 
-pub async fn revoke(
-    State(admin): State<Arc<Admin>>,
-    me: CurrentUser,
-    Path(id): Path<i64>,
-    Json(body): Json<RevokeBody>,
-) -> ApiResult<Json<Ban>> {
+/// A ban the user may change: 404 for bans that do not exist or whose server the user cannot see, 403
+/// without the right to manage bans in its scope.
+async fn manageable_ban(admin: &Admin, me: &SignedIn, id: i64) -> ApiResult<BanRecord> {
     let no_ban = || ApiError::not_found(format!("no ban {id}"));
     let record = match admin.store().ban(BanId(id)).await {
         Ok(record) => record,
@@ -202,9 +208,77 @@ pub async fn revoke(
             if !me.visibility().includes(server) {
                 return Err(no_ban());
             }
-            require_manages(&me, server)?;
+            require_manages(me, server)?;
         }
     }
+    Ok(record)
+}
+
+/// Longest extension at once: ten years.
+const EXTEND_MAX_MINUTES: i64 = 10 * 365 * 24 * 60;
+
+#[derive(Deserialize)]
+pub struct ExtendBody {
+    minutes: i64,
+}
+
+/// `POST /admin/api/bans/{id}/extend` `{minutes}`: the ban ends that much later (from now if it had
+/// already expired).
+pub async fn extend(
+    State(admin): State<Arc<Admin>>,
+    me: CurrentUser,
+    Path(id): Path<i64>,
+    Json(body): Json<ExtendBody>,
+) -> ApiResult<Json<Ban>> {
+    if !(1..=EXTEND_MAX_MINUTES).contains(&body.minutes) {
+        return Err(ApiError::bad_request(format!(
+            "minutes must be between 1 and {EXTEND_MAX_MINUTES}"
+        )));
+    }
+    let record = manageable_ban(&admin, &me, id).await?;
+    let from = record.ban.expires_at;
+    let ban = control::extend_ban(
+        admin.backend(),
+        record.ban,
+        SignedDuration::from_mins(body.minutes),
+    )
+    .await?;
+    admin
+        .audit(
+            me.audit(admin.now(), "ban.extend")
+                .on(format!("ban:{id}"))
+                .with(json!({ "from": from, "to": ban.expires_at })),
+        )
+        .await;
+    Ok(Json(ban))
+}
+
+/// `POST /admin/api/bans/{id}/permanent`: a timed ban never ends.
+pub async fn make_permanent(
+    State(admin): State<Arc<Admin>>,
+    me: CurrentUser,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Ban>> {
+    let record = manageable_ban(&admin, &me, id).await?;
+    let from = record.ban.expires_at;
+    let ban = control::make_ban_permanent(admin.backend(), record.ban).await?;
+    admin
+        .audit(
+            me.audit(admin.now(), "ban.permanent")
+                .on(format!("ban:{id}"))
+                .with(json!({ "from": from })),
+        )
+        .await;
+    Ok(Json(ban))
+}
+
+pub async fn revoke(
+    State(admin): State<Arc<Admin>>,
+    me: CurrentUser,
+    Path(id): Path<i64>,
+    Json(body): Json<RevokeBody>,
+) -> ApiResult<Json<Ban>> {
+    let record = manageable_ban(&admin, &me, id).await?;
     let ban =
         control::revoke_ban(admin.backend(), record.ban, me.actor(), body.reason.clone()).await?;
     admin

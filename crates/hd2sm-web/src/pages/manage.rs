@@ -47,6 +47,8 @@ pub(crate) struct BanRow {
     pub hits: u32,
     pub last_hit: String,
     pub revocable: bool,
+    /// Active, timed, and the user may change it: extend or make permanent.
+    pub extendable: bool,
 }
 
 #[derive(Template)]
@@ -61,7 +63,9 @@ struct BansPage {
     servers: Vec<(String, String)>,
     /// Where the user may ban: ("", "Every server") for global bans, then servers.
     targets: Vec<(String, String)>,
-    statuses: [&'static str; 4],
+    statuses: [(&'static str, &'static str); 5],
+    /// Reasons to pick from (the common ones, then those used most).
+    reasons: Vec<String>,
     /// The ban form filled in from a player list (`ban_name`, `ban_ip`, `ban_server`).
     prefill: Prefill,
 }
@@ -122,6 +126,20 @@ pub(crate) async fn bans(
         Ok(page) => render(&page),
         Err(error) => error_page(Some(&me), error),
     }
+}
+
+/// The common reasons, then the ones used most, without repeats (ignoring case).
+async fn ban_reasons(admin: &Admin) -> ApiResult<Vec<String>> {
+    let mut reasons: Vec<String> = hd2sm_core::bans::COMMON_REASONS
+        .iter()
+        .map(|r| (*r).to_owned())
+        .collect();
+    for reason in admin.store().ban_reasons(12).await? {
+        if !reasons.iter().any(|r| r.eq_ignore_ascii_case(&reason)) {
+            reasons.push(reason);
+        }
+    }
+    Ok(reasons)
 }
 
 async fn bans_page(
@@ -190,6 +208,9 @@ async fn bans_page(
                 hits: b.view.hits,
                 last_hit: b.view.last_hit_at.map(when).unwrap_or_default(),
                 revocable: b.manageable && b.view.status == BanStatus::Active,
+                extendable: b.manageable
+                    && b.view.status == BanStatus::Active
+                    && ban.expires_at.is_some(),
             }
         })
         .collect();
@@ -204,7 +225,14 @@ async fn bans_page(
             .map(|s| (s.settings.slug, s.settings.name))
             .collect(),
         targets,
-        statuses: ["active", "expired", "revoked", "all"],
+        statuses: [
+            ("active", "active"),
+            ("expiring", "ending within a day"),
+            ("expired", "expired"),
+            ("revoked", "revoked"),
+            ("all", "all"),
+        ],
+        reasons: ban_reasons(admin).await?,
         prefill,
     })
 }

@@ -72,6 +72,8 @@ struct World {
     global_ban: i64,
     alpha_ban: i64,
     bravo_ban: i64,
+    /// Timed bans (7 days): global, alpha, bravo.
+    timed_bans: (i64, i64, i64),
     /// (active, spare) profiles of alpha and bravo.
     alpha_profiles: (i64, i64),
     bravo_profiles: (i64, i64),
@@ -117,6 +119,11 @@ async fn world() -> World {
     let global_ban = rig.ban(BanScope::Global).await.id.0;
     let alpha_ban = rig.ban(BanScope::Server(rig.alpha)).await.id.0;
     let bravo_ban = rig.ban(BanScope::Server(rig.bravo)).await.id.0;
+    let timed_bans = (
+        rig.timed_ban(BanScope::Global).await.id.0,
+        rig.timed_ban(BanScope::Server(rig.alpha)).await.id.0,
+        rig.timed_ban(BanScope::Server(rig.bravo)).await.id.0,
+    );
     let mut profiles = Vec::new();
     for server in [rig.alpha, rig.bravo] {
         profiles.push((
@@ -134,6 +141,7 @@ async fn world() -> World {
         global_ban,
         alpha_ban,
         bravo_ban,
+        timed_bans,
     }
 }
 
@@ -178,6 +186,19 @@ fn cases(w: &World) -> Vec<Case> {
             Some(json!({ "reason": "Lifted" })),
             Perm(P::BansGlobalManage, Installation),
         ),
+        case(
+            "POST",
+            format!("/admin/api/bans/{}/extend", w.timed_bans.0),
+            Some(json!({ "minutes": 60 })),
+            Perm(P::BansGlobalManage, Installation),
+        ),
+        case(
+            "POST",
+            format!("/admin/api/bans/{}/permanent", w.timed_bans.0),
+            None,
+            Perm(P::BansGlobalManage, Installation),
+        ),
+        case("GET", "/admin/api/bans?status=expiring", None, BanList),
         case(
             "GET",
             "/admin/api/users",
@@ -235,9 +256,21 @@ fn cases(w: &World) -> Vec<Case> {
             Perm(P::InstallUsers, Installation),
         ));
     }
-    for (slug, target, ban, (main, spare)) in [
-        ("alpha", Alpha, w.alpha_ban, w.alpha_profiles),
-        ("bravo", Bravo, w.bravo_ban, w.bravo_profiles),
+    for (slug, target, ban, timed, (main, spare)) in [
+        (
+            "alpha",
+            Alpha,
+            w.alpha_ban,
+            w.timed_bans.1,
+            w.alpha_profiles,
+        ),
+        (
+            "bravo",
+            Bravo,
+            w.bravo_ban,
+            w.timed_bans.2,
+            w.bravo_profiles,
+        ),
     ] {
         let server = format!("/admin/api/servers/{slug}");
         let config =
@@ -359,6 +392,18 @@ fn cases(w: &World) -> Vec<Case> {
                 "POST",
                 format!("/admin/api/bans/{ban}/revoke"),
                 Some(json!({ "reason": "Lifted" })),
+                ServerBanManage(target),
+            ),
+            case(
+                "POST",
+                format!("/admin/api/bans/{timed}/extend"),
+                Some(json!({ "minutes": 60 })),
+                ServerBanManage(target),
+            ),
+            case(
+                "POST",
+                format!("/admin/api/bans/{timed}/permanent"),
+                None,
                 ServerBanManage(target),
             ),
         ]);

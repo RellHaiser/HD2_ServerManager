@@ -5,7 +5,8 @@ use hd2sm_core::bans::{
     BanDraft, BanLength, BanScope, BanSource, Combine, IpRange, NameMatcher, NameMode,
 };
 use hd2sm_store::Store;
-use jiff::SignedDuration;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -21,10 +22,25 @@ pub struct BanRequest {
     #[serde(default)]
     pub match_all: bool,
     pub reason: String,
-    /// Length in minutes; none means permanent.
+    /// Length in minutes; none (and no `until`) means permanent.
     pub minutes: Option<i64>,
+    /// The end of the ban: an RFC 3339 time, or a local date and time of the host (`2026-11-13T18:00`,
+    /// as a browser's date-time field sends it). Given, it wins over `minutes`.
+    pub until: Option<String>,
     /// A server's URL name, for a ban on that server only.
     pub server: Option<String>,
+}
+
+/// An RFC 3339 time, or a date and time in the host's time zone.
+pub fn parse_until(text: &str) -> anyhow::Result<Timestamp> {
+    let text = text.trim();
+    if let Ok(at) = text.parse::<Timestamp>() {
+        return Ok(at);
+    }
+    let local: jiff::civil::DateTime = text
+        .parse()
+        .with_context(|| format!("{text:?} is not a date and time"))?;
+    Ok(local.to_zoned(TimeZone::system())?.timestamp())
 }
 
 impl BanRequest {
@@ -68,9 +84,13 @@ impl BanRequest {
                 Combine::Any
             },
             reason: self.reason,
-            length: match self.minutes {
-                Some(minutes) => BanLength::For(SignedDuration::from_mins(minutes)),
-                None => BanLength::Permanent,
+            length: match (
+                self.until.as_deref().filter(|u| !u.trim().is_empty()),
+                self.minutes,
+            ) {
+                (Some(until), _) => BanLength::Until(parse_until(until)?),
+                (None, Some(minutes)) => BanLength::For(SignedDuration::from_mins(minutes)),
+                (None, None) => BanLength::Permanent,
             },
             source: BanSource::Manual,
         })

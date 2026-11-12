@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 4);
+        assert_eq!(store.schema_version().await.unwrap(), 5);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 4);
+    assert_eq!(store.schema_version().await.unwrap(), 5);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 4
+            known: 5
         })
     ));
 }
@@ -449,6 +449,7 @@ async fn bans_by_status_scope_and_search() {
         status,
         scope,
         search: search.map(str::to_owned),
+        ends_by: None,
         limit: 0,
     };
     let found = |records: Vec<hd2sm_store::BanRecord>| {
@@ -954,5 +955,91 @@ async fn player_aliases_link_names_through_ips() {
             .await
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn ended_bans_are_noted_once_and_extending_resets_that() {
+    let store = memory().await;
+    let draft = || BanDraft {
+        name: Some(NameMatcher::new(NameMode::Exact, "Someone").unwrap()),
+        ..draft()
+    };
+    let timed = |minutes: i64, reason: &str| BanDraft {
+        length: BanLength::For(SignedDuration::from_mins(minutes)),
+        reason: reason.into(),
+        ..draft()
+    };
+    let two = store
+        .create_ban(timed(2, "Cheating"), Actor::System, t(0))
+        .await
+        .unwrap();
+    let hour = store
+        .create_ban(timed(60, "Cheating"), Actor::System, t(0))
+        .await
+        .unwrap();
+    store
+        .create_ban(
+            BanDraft {
+                reason: "Team killing".into(),
+                ..draft()
+            },
+            Actor::System,
+            t(0),
+        )
+        .await
+        .unwrap();
+    store
+        .create_ban(
+            BanDraft {
+                reason: "Imported: old list".into(),
+                ..draft()
+            },
+            Actor::System,
+            t(0),
+        )
+        .await
+        .unwrap();
+
+    assert!(store.note_expired_bans(t(119)).await.unwrap().is_empty());
+    let ended = store.note_expired_bans(t(120)).await.unwrap();
+    assert_eq!(ended.iter().map(|b| b.id).collect::<Vec<_>>(), [two.id]);
+    assert!(
+        store.note_expired_bans(t(500)).await.unwrap().is_empty(),
+        "noted once"
+    );
+
+    // Extending the ended ban makes it active again and lets its new end be noted.
+    let mut again = store.ban(two.id).await.unwrap().ban;
+    again.extend(SignedDuration::from_mins(10), t(600)).unwrap();
+    store.save_ban(again).await.unwrap();
+    assert!(store.note_expired_bans(t(1199)).await.unwrap().is_empty());
+    assert_eq!(store.note_expired_bans(t(1200)).await.unwrap().len(), 1);
+
+    // Expiring soon: active timed bans ending by then, soonest first.
+    let mut later = store.ban(hour.id).await.unwrap().ban;
+    later.set_expiry(Some(t(1100)), t(0)).unwrap();
+    store.save_ban(later).await.unwrap();
+    let expiring = store
+        .bans(
+            BanQuery {
+                status: Some(BanStatus::Active),
+                ends_by: Some(t(2000)),
+                ..BanQuery::default()
+            },
+            t(1000),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        expiring.iter().map(|r| r.ban.id).collect::<Vec<_>>(),
+        [hour.id, two.id],
+        "permanent bans are never expiring"
+    );
+
+    assert_eq!(
+        store.ban_reasons(10).await.unwrap(),
+        ["Cheating", "Team killing"],
+        "most used first, imported ones left out"
     );
 }

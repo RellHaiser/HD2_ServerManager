@@ -46,8 +46,10 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   left, kicked by a ban, server stopped). The Players page searches it by name or IP and shows the other
   names seen from a player's IPs. IPs and IP searches need `players.view_ip`. Visits are kept 90 days.
   A Ban… button on the live player list and in the history opens the ban form already filled in.
-- **Next:** 3b, the ban workflow (extend, make permanent, expiring soon, reason picker). Then the
-  whitelist and clan mode, importers, and a real-server check with a game client.
+- **Step 3b, ban workflow:** bans can be extended or made permanent (admin site, API and CLI), listed as
+  "ending within a day", and given an end date and time. The ban form offers common reasons and the
+  ones in use. When a timed ban ends, an event records it.
+- **Next:** 3c, the whitelist and clan mode. Then importers, and a real-server check with a game client.
 
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and

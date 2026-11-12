@@ -1,7 +1,7 @@
 //! Server and ban actions shared by the admin API and the loopback control API. Who may do them, and the
 //! audit entries, are the caller's business.
 
-use hd2sm_core::bans::{Ban, BanDraft, BanStatus};
+use hd2sm_core::bans::{Ban, BanDraft, BanError, BanStatus};
 use hd2sm_core::console::{ConsoleLine, Keyword, vet_admin_line};
 use hd2sm_core::model::{Actor, DesiredState, ServerId};
 use hd2sm_store::{BanRecord, EventQuery, ServerRecord, StoreError};
@@ -109,6 +109,27 @@ pub async fn events(backend: &dyn Backend, query: EventQuery) -> ApiResult<Vec<E
         .collect())
 }
 
+/// How soon an active ban must end to count as "expiring".
+pub const EXPIRING_WITHIN: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
+
+/// A ban list filter: the status, and for `expiring` (active and ending within [`EXPIRING_WITHIN`]) the
+/// time by which the ban must end.
+pub fn ban_filter(
+    text: Option<&str>,
+    now: Timestamp,
+) -> ApiResult<(Option<BanStatus>, Option<Timestamp>)> {
+    match text {
+        Some("expiring") => Ok((
+            Some(BanStatus::Active),
+            Some(
+                now.checked_add(EXPIRING_WITHIN)
+                    .map_err(ApiError::internal)?,
+            ),
+        )),
+        other => Ok((ban_status(other)?, None)),
+    }
+}
+
 /// `active` (the default), `expired`, `revoked` or `all`.
 pub fn ban_status(text: Option<&str>) -> ApiResult<Option<BanStatus>> {
     match text.unwrap_or("active") {
@@ -159,6 +180,33 @@ pub async fn revoke_ban(
 ) -> ApiResult<Ban> {
     ban.revoke(actor, backend.now(), reason)
         .map_err(|e| ApiError::conflict(e.to_string()))?;
+    backend.store().save_ban(ban.clone()).await?;
+    bans_changed(backend).await?;
+    Ok(ban)
+}
+
+/// A refused ban change: a bad length is the request's fault, the rest conflict with the ban's state.
+fn ban_change_error(error: BanError) -> ApiError {
+    match error {
+        BanError::NotPositive | BanError::NotInFuture => ApiError::bad_request(error),
+        other => ApiError::conflict(other.to_string()),
+    }
+}
+
+/// Moves a timed ban's end `by` later (from now if it has expired, which makes it active again).
+pub async fn extend_ban(
+    backend: &dyn Backend,
+    mut ban: Ban,
+    by: jiff::SignedDuration,
+) -> ApiResult<Ban> {
+    ban.extend(by, backend.now()).map_err(ban_change_error)?;
+    backend.store().save_ban(ban.clone()).await?;
+    bans_changed(backend).await?;
+    Ok(ban)
+}
+
+pub async fn make_ban_permanent(backend: &dyn Backend, mut ban: Ban) -> ApiResult<Ban> {
+    ban.make_permanent().map_err(ban_change_error)?;
     backend.store().save_ban(ban.clone()).await?;
     bans_changed(backend).await?;
     Ok(ban)
