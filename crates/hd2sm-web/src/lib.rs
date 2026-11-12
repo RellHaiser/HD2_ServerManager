@@ -28,6 +28,7 @@ pub mod control;
 pub mod error;
 pub mod listener;
 pub mod live;
+pub mod mods;
 mod pages;
 pub mod roles;
 pub mod tls;

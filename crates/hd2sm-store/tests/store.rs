@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 8);
+        assert_eq!(store.schema_version().await.unwrap(), 9);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 8);
+    assert_eq!(store.schema_version().await.unwrap(), 9);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 8
+            known: 9
         })
     ));
 }
@@ -1277,4 +1277,113 @@ async fn instances_move_their_server_and_hold_their_base() {
     store.delete_server(alpha.id).await.unwrap();
     assert!(store.instances().await.unwrap().is_empty());
     store.delete_base_install(base.id).await.unwrap();
+}
+
+#[tokio::test]
+async fn mods_keep_versions_and_files() {
+    use hd2sm_core::instance::FileEntry;
+    use hd2sm_core::mods::{ClientPackage, ModInfo};
+    use hd2sm_store::NewModVersion;
+
+    let store = memory().await;
+    let file = |path: &str, size: u64| FileEntry {
+        path: path.into(),
+        size,
+        sha256: format!("{size:064x}"),
+    };
+    let info = ModInfo {
+        name: " Combined Mod Pack ".into(),
+        description: "Maps.".into(),
+        author: "Someone".into(),
+        homepage: Some("https://example.org/cmp".into()),
+    };
+    let version = |v: &str| NewModVersion {
+        version: v.into(),
+        notes: " first ".into(),
+        executable: vec![],
+        client: ClientPackage::Server {
+            size: 10,
+            sha256: "ab".repeat(32),
+        },
+        added_by: "admin".into(),
+        files: vec![file("maps/a.dta", 7), file("mpmaplist.txt", 3)],
+    };
+    assert!(matches!(
+        store
+            .add_mod_version("cmp".into(), None, version("1.0"), t(0))
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    let (cmp, first) = store
+        .add_mod_version("cmp".into(), Some(info.clone()), version("1.0"), t(0))
+        .await
+        .unwrap();
+    assert_eq!(cmp.info.name, "Combined Mod Pack");
+    assert_eq!(
+        (first.files, first.bytes, first.notes.as_str()),
+        (2, 10, "first")
+    );
+    assert_eq!(
+        store.mod_files(first.id).await.unwrap(),
+        vec![file("maps/a.dta", 7), file("mpmaplist.txt", 3)]
+    );
+    assert!(matches!(
+        store
+            .add_mod_version("cmp".into(), None, version("1.0"), t(1))
+            .await,
+        Err(StoreError::Conflict(_))
+    ));
+    for (slug, v) in [("CMP x", "2.0"), ("cmp", "2 0")] {
+        assert!(matches!(
+            store
+                .add_mod_version(slug.into(), None, version(v), t(1))
+                .await,
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    let (_, second) = store
+        .add_mod_version("cmp".into(), None, version("2.0"), t(5))
+        .await
+        .unwrap();
+    let versions = store.mod_versions(cmp.id).await.unwrap();
+    assert_eq!(
+        versions
+            .iter()
+            .map(|v| v.version.as_str())
+            .collect::<Vec<_>>(),
+        ["2.0", "1.0"],
+        "newest first"
+    );
+    assert_eq!(
+        store.mod_version(cmp.id, "2.0".into()).await.unwrap(),
+        second
+    );
+
+    let renamed = store
+        .update_mod_info(
+            "cmp".into(),
+            ModInfo {
+                name: "CMP".into(),
+                ..info
+            },
+            t(9),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (renamed.info.name.as_str(), renamed.updated_at),
+        ("CMP", t(9))
+    );
+    assert_eq!(store.mods().await.unwrap(), vec![renamed.clone()]);
+
+    store.delete_mod_version(first.id).await.unwrap();
+    assert!(store.mod_files(first.id).await.unwrap().is_empty());
+    assert_eq!(store.mod_versions(cmp.id).await.unwrap().len(), 1);
+    store.delete_mod(cmp.id).await.unwrap();
+    assert!(store.mods().await.unwrap().is_empty());
+    assert!(store.mod_files(second.id).await.unwrap().is_empty());
+    assert!(matches!(
+        store.mod_by_slug("cmp".into()).await,
+        Err(StoreError::NotFound(_))
+    ));
 }

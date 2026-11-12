@@ -221,6 +221,7 @@ async fn pages_follow_the_roles() {
                 allowed(P::InstallBaseInstalls, On::Installation),
                 403,
             ),
+            ("/admin/mods", allowed(P::ModsManage, On::Installation), 403),
             (
                 "/admin/players?aliases=Player1",
                 [rig.alpha, rig.bravo]
@@ -286,6 +287,7 @@ async fn pages_follow_the_roles() {
                 P::InstallBaseInstalls,
                 On::Installation,
             ),
+            ("href=\"/admin/mods\"", P::ModsManage, On::Installation),
         ] {
             assert_eq!(
                 dashboard.contains(link),

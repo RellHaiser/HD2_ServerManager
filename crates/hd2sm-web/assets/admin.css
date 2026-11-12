@@ -184,6 +184,7 @@ td.mono { white-space: nowrap; }
 .roles th:first-child, .roles td:first-child { text-align: left; }
 
 details > summary { cursor: pointer; color: var(--accent); }
+.pre { white-space: pre-line; }
 details[open] > summary { margin-bottom: 0.5rem; }
 
 .qr { width: 220px; height: 220px; background: #fff; border-radius: 8px; }

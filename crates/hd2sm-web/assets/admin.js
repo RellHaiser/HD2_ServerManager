@@ -23,6 +23,9 @@
 //   host tiles and the 1-hour charts and refresh the server fragments; server events refresh the event
 //   lists; the end of the session goes to the sign-in page. Polling stays as a slow fallback.
 // - [data-charts] panels draw a series' history with uPlot for the chosen range.
+// - form[data-upload="<url>"] (the Mods page): each chosen file of its input[type=file][data-upload-field]
+//   is first sent to that URL as the request body (with a progress bar), the answer's upload id goes into
+//   the hidden field of that name, and then htmx sends the form (hx-trigger="uploaded").
 (function () {
   "use strict";
 
@@ -148,6 +151,85 @@
     var type = evt.detail.xhr.getResponseHeader("Content-Type") || "";
     if (type.indexOf("application/json") === 0) evt.detail.shouldSwap = false;
   });
+
+  function csrfToken() {
+    try {
+      return JSON.parse(document.body.getAttribute("hx-headers") || "{}")["X-CSRF-Token"] || "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  document.addEventListener(
+    "submit",
+    function (evt) {
+      var form = evt.target;
+      if (!form.matches || !form.matches("form[data-upload]")) return;
+      evt.preventDefault();
+      var inputs = Array.prototype.filter.call(
+        form.querySelectorAll("input[type=file][data-upload-field]"),
+        function (input) {
+          return input.files && input.files.length;
+        }
+      );
+      var bar = form.querySelector("progress");
+      var button = form.querySelector("button:not([type=button])");
+      var total = inputs.reduce(function (sum, input) {
+        return sum + input.files[0].size;
+      }, 0);
+      var done = 0;
+      form.querySelectorAll("input[type=hidden]").forEach(function (hidden) {
+        if (form.querySelector('[data-upload-field="' + hidden.name + '"]')) hidden.value = "";
+      });
+      function stop() {
+        if (bar) bar.hidden = true;
+        if (button) button.disabled = false;
+      }
+      function next(index) {
+        if (index >= inputs.length) {
+          stop();
+          htmx.trigger(form, "uploaded");
+          return;
+        }
+        var input = inputs[index];
+        var file = input.files[0];
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", form.getAttribute("data-upload"));
+        xhr.setRequestHeader("Content-Type", "application/zip");
+        xhr.setRequestHeader("X-CSRF-Token", csrfToken());
+        xhr.upload.onprogress = function (e) {
+          if (bar) bar.value = done + e.loaded;
+        };
+        xhr.onload = function () {
+          var body = parse(xhr);
+          if (xhr.status >= 200 && xhr.status < 300 && body && body.upload) {
+            var field = form.querySelector(
+              'input[type=hidden][name="' + CSS.escape(input.getAttribute("data-upload-field")) + '"]'
+            );
+            if (field) field.value = body.upload;
+            done += file.size;
+            next(index + 1);
+          } else {
+            stop();
+            failed(xhr.status, body);
+          }
+        };
+        xhr.onerror = function () {
+          stop();
+          flash("The upload failed: hd2sm did not answer.", "error");
+        };
+        xhr.send(file);
+      }
+      if (bar) {
+        bar.max = total || 1;
+        bar.value = 0;
+        bar.hidden = false;
+      }
+      if (button) button.disabled = true;
+      next(0);
+    },
+    true
+  );
 
   function parse(xhr) {
     try {

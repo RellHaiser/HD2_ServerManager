@@ -17,6 +17,8 @@
 //! - [`probes`] — read-only looks at the host for `doctor`: session, registry values, DirectPlay, hosts.
 //! - [`instances`] — building a server's instance folder from a base install with hard links (§8.2), and
 //!   deleting links without unprotecting the base (Windows part in `win::links`).
+//! - [`packages`] — mod packages: unpacking a zip or copying a folder with every entry checked, writing a
+//!   zip for players (portable).
 //!
 //! Still to come: the changes `hd2sm setup` makes (§14).
 
@@ -25,6 +27,7 @@ pub mod files;
 pub mod host_metrics;
 pub mod instances;
 pub mod mock;
+pub mod packages;
 pub mod probes;
 #[cfg(windows)]
 mod win;

@@ -71,7 +71,12 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   another drive), with `instance.json` listing every file. The server then runs from it. `hd2sm instance
   verify` re-reads every file and shows what changed; a rebuild puts the folder back as the base has it.
   Set `[paths] instances` in `hd2sm.toml` to a folder on the same drive as the base installs.
-- **Next:** 4c, the mod library.
+- **Step 4c, mod library:** mods and their versions, uploaded on the admin site's Mods page (a zip) or added
+  at the host with `hd2sm mod add <mod> <version> <folder or zip> --client …`. Every file is checked first
+  (no paths outside the game folder, no Windows device names or alternate streams, size and file-count
+  limits); programs and libraries are refused from the web and only accepted at the host, where they are
+  listed. Each version says what players need: nothing, the same files, a package of their own, or a link.
+- **Next:** 4d, putting mods on servers (instances built with their mods, in order).
 
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and

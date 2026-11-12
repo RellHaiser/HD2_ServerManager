@@ -18,6 +18,7 @@ mod base;
 mod config;
 mod format;
 mod manage;
+mod mods;
 mod players;
 mod servers;
 
@@ -64,6 +65,7 @@ pub(crate) fn routes() -> Router<Arc<Admin>> {
         .route("/admin/audit", get(manage::audit))
         .route("/admin/doctor", get(manage::doctor))
         .route("/admin/base-installs", get(base::base_installs))
+        .route("/admin/mods", get(mods::mods_page))
         .route("/admin/assets/{name}", get(assets::serve))
 }
 
@@ -113,6 +115,9 @@ impl PageMeta {
         }
         if me.can(Permission::InstallBaseInstalls, On::Installation) {
             links.push(("/admin/base-installs", "Base installs"));
+        }
+        if me.can(Permission::ModsManage, On::Installation) {
+            links.push(("/admin/mods", "Mods"));
         }
         if me.can(Permission::InstallSettings, On::Installation) {
             links.push(("/admin/doctor", "Doctor"));

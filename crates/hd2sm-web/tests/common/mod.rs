@@ -490,6 +490,37 @@ impl Rig {
         self.call_with(method, path, session, body, &[]).await
     }
 
+    /// A request with a raw body (an upload).
+    pub async fn call_raw(&self, path: &str, session: &Session, body: Vec<u8>) -> Reply {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .body(Body::from(body))
+            .unwrap();
+        let map = request.headers_mut();
+        map.insert(header::HOST, "admin.test".parse().unwrap());
+        map.insert(header::CONTENT_TYPE, "application/zip".parse().unwrap());
+        map.insert(
+            header::COOKIE,
+            format!("{COOKIE}={}", session.token).parse().unwrap(),
+        );
+        map.insert(CSRF_HEADER, session.csrf.parse().unwrap());
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from((CLIENT, 50_000))));
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        Reply {
+            status,
+            headers,
+            json: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
     pub async fn login(&self, username: &str, password: &str) -> Reply {
         self.call(
             "POST",

@@ -43,6 +43,7 @@ pub mod legacy;
 pub mod maplist;
 pub mod metrics;
 pub mod model;
+pub mod mods;
 pub mod rbac;
 pub mod rules;
 pub mod schedule;

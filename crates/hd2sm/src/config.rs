@@ -7,6 +7,7 @@
 //! exe_profiles = "exe_profiles.toml" # extra server builds; relative paths are relative to `data`
 //! instances = "instances"            # servers' own game folders (default); keep it on the same NTFS
 //!                                    # volume as the base installs so instances are hard links
+//! mods = "mods"                      # the mod library (default); same volume as the instances too
 //!
 //! [api]
 //! bind = "127.0.0.1:8730"            # the control API for scripts on this machine: loopback only
@@ -26,6 +27,10 @@
 //! require_totp_for_admins = true     # installation admins must set up TOTP before anything else
 //! extra_origins = []                 # e.g. ["https://admin.example.org"] behind a proxy that changes Host
 //!
+//! [mods]
+//! max_upload_mb = 1024               # the largest mod upload through the admin site (1–16384); larger
+//!                                    # mods can be added at the host with `hd2sm mod add`
+//!
 //! [log]
 //! level = "info"                     # overridden by RUST_LOG
 //! ```
@@ -43,7 +48,22 @@ struct File {
     paths: PathsSection,
     api: ApiSection,
     admin: AdminSection,
+    mods: ModsSection,
     log: LogSection,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct ModsSection {
+    max_upload_mb: u64,
+}
+
+impl Default for ModsSection {
+    fn default() -> Self {
+        Self {
+            max_upload_mb: 1024,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -52,6 +72,7 @@ struct PathsSection {
     data: Option<PathBuf>,
     exe_profiles: Option<PathBuf>,
     instances: Option<PathBuf>,
+    mods: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -156,6 +177,10 @@ pub struct Settings {
     pub exe_profiles: Option<PathBuf>,
     /// Where servers' instance folders are built (`<instances>\<server>\game`).
     pub instances_dir: PathBuf,
+    /// The mod library (`<mods>\<mod>\<version>\files`).
+    pub mods_dir: PathBuf,
+    /// The largest mod upload through the admin site.
+    pub max_mod_upload_bytes: u64,
     pub api_bind: SocketAddr,
     pub admin: AdminSettings,
     pub log_level: String,
@@ -209,10 +234,16 @@ impl Settings {
         let in_data = |p: PathBuf| if p.is_absolute() { p } else { data_dir.join(p) };
         let exe_profiles = file.paths.exe_profiles.map(in_data);
         let instances_dir = in_data(file.paths.instances.unwrap_or_else(|| "instances".into()));
+        let mods_dir = in_data(file.paths.mods.unwrap_or_else(|| "mods".into()));
+        if !(1..=16384).contains(&file.mods.max_upload_mb) {
+            bail!("mods.max_upload_mb must be 1–16384");
+        }
         let admin = Self::admin(file.admin, file.api.bind, &in_data)?;
         Ok(Self {
             exe_profiles,
             instances_dir,
+            mods_dir,
+            max_mod_upload_bytes: file.mods.max_upload_mb * 1024 * 1024,
             api_bind: file.api.bind,
             admin,
             log_level: file.log.level,
@@ -332,6 +363,18 @@ mod tests {
         assert_eq!(
             settings.instances_dir,
             Path::new("conf").join("data").join("instances")
+        );
+        assert_eq!(
+            settings.mods_dir,
+            Path::new("conf").join("data").join("mods")
+        );
+        assert_eq!(settings.max_mod_upload_bytes, 1024 * 1024 * 1024);
+        assert!(parse("[mods]\nmax_upload_mb = 0").is_err());
+        assert_eq!(
+            parse("[mods]\nmax_upload_mb = 50")
+                .unwrap()
+                .max_mod_upload_bytes,
+            50 * 1024 * 1024
         );
         assert_eq!(settings.log_level, "info");
         let admin = &settings.admin;

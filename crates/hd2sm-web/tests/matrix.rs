@@ -84,7 +84,38 @@ struct World {
 /// The same installation every time (so ids match): servers alpha and bravo, one user per role, a victim
 /// for user management (viewer on bravo), and a global, an alpha and a bravo ban.
 async fn world() -> World {
-    let rig = Rig::relaxed().await;
+    let rig = Rig::new(hd2sm_web::admin::AdminConfig {
+        require_totp_for_admins: false,
+        // Never created: removing a version whose folder is missing only forgets it.
+        mods_dir: Some(std::env::temp_dir().join("hd2sm-matrix-mods-unused")),
+        ..Default::default()
+    })
+    .await;
+    rig.store()
+        .add_mod_version(
+            "cmp".into(),
+            Some(hd2sm_core::mods::ModInfo {
+                name: "Combined Mod Pack".into(),
+                description: String::new(),
+                author: String::new(),
+                homepage: None,
+            }),
+            hd2sm_store::NewModVersion {
+                version: "1.0".into(),
+                notes: String::new(),
+                executable: vec![],
+                client: hd2sm_core::mods::ClientPackage::None,
+                added_by: "test".into(),
+                files: vec![hd2sm_core::instance::FileEntry {
+                    path: "maps/a.dta".into(),
+                    size: 1,
+                    sha256: "00".repeat(32),
+                }],
+            },
+            rig.now(),
+        )
+        .await
+        .unwrap();
     let alpha = Scope::Server(rig.alpha);
     let roles: [(&'static str, Vec<Assignment>); 7] = [
         ("installation admin", vec![Assignment::installation_admin()]),
@@ -273,6 +304,31 @@ fn cases(w: &World) -> Vec<Case> {
             "/admin/api/base-installs",
             None,
             Perm(P::InstallBaseInstalls, Installation),
+        ),
+        // Uploading and adding mods are checked in tests/mods.rs (they need a real zip).
+        case(
+            "GET",
+            "/admin/api/mods",
+            None,
+            Perm(P::ModsManage, Installation),
+        ),
+        case(
+            "PATCH",
+            "/admin/api/mods/cmp",
+            Some(json!({ "name": "CMP" })),
+            Perm(P::ModsManage, Installation),
+        ),
+        case(
+            "DELETE",
+            "/admin/api/mods/cmp/versions/1.0",
+            None,
+            Perm(P::ModsManage, Installation),
+        ),
+        case(
+            "DELETE",
+            "/admin/api/mods/cmp",
+            None,
+            Perm(P::ModsManage, Installation),
         ),
     ];
     for action in ["disable", "enable", "link", "reset-totp", "sign-out"] {

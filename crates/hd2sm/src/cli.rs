@@ -70,6 +70,47 @@ pub enum Command {
     /// Build and check servers' own game folders (instances) from base installs.
     #[command(subcommand)]
     Instance(InstanceCommand),
+    /// Manage the mod library: mods and their versions.
+    #[command(subcommand)]
+    Mod(ModCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModCommand {
+    /// Add a version of a mod from a folder or a zip of its server files (paths as in the game folder).
+    /// Unlike uploads through the admin site, programs and libraries are accepted here, and listed.
+    Add {
+        /// The mod's URL name: lower-case letters, digits and dashes.
+        slug: String,
+        version: String,
+        /// A folder or a .zip.
+        source: PathBuf,
+        /// What players need: `none`, `server` (the same files), a .zip of their own, or an https:// link.
+        #[arg(long)]
+        client: String,
+        /// Needed for a new mod; for an existing one, changes its name.
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        author: Option<String>,
+        #[arg(long)]
+        homepage: Option<String>,
+        /// Notes on this version.
+        #[arg(long, default_value = "")]
+        notes: String,
+    },
+    List,
+    /// A mod's details and versions.
+    Show {
+        slug: String,
+    },
+    /// Delete a version (or, without one, the whole mod) with its files.
+    Remove {
+        slug: String,
+        version: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

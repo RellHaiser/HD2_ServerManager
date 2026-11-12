@@ -216,6 +216,31 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX instances_by_base ON instances (base_id);
     "#,
+    // 9: the mod library (Phase 4c): mods, their versions and every server file of each version.
+    r#"
+    CREATE TABLE mods (
+        id         INTEGER PRIMARY KEY,
+        slug       TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        data       TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE mod_versions (
+        id       INTEGER PRIMARY KEY,
+        mod_id   INTEGER NOT NULL REFERENCES mods (id) ON DELETE CASCADE,
+        version  TEXT NOT NULL COLLATE NOCASE,
+        data     TEXT NOT NULL,
+        added_at INTEGER NOT NULL,
+        UNIQUE (mod_id, version)
+    ) STRICT;
+    CREATE TABLE mod_files (
+        version_id INTEGER NOT NULL REFERENCES mod_versions (id) ON DELETE CASCADE,
+        path       TEXT NOT NULL COLLATE NOCASE,
+        size       INTEGER NOT NULL,
+        sha256     TEXT NOT NULL,
+        PRIMARY KEY (version_id, path)
+    ) STRICT, WITHOUT ROWID;
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

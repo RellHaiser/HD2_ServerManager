@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Mods</h1>
+{% if !library %}
+<section class="panel">
+  <p class="flash warn">The mod library is not set up on this installation, so nothing can be uploaded.</p>
+</section>
+{% else %}
+<section class="panel">
+  <h2>Add a version</h2>
+  <form class="stack" data-upload="/admin/api/mods/uploads" hx-post="/admin/api/mods" hx-trigger="uploaded" hx-swap="none" data-then="reload" data-done="Version added.">
+    <div class="grid2">
+      <label>Server files (zip) <input type="file" accept=".zip,application/zip" data-upload-field="upload" required>
+        <span class="hint">Paths in the zip are paths in the game folder (maps/…, mpmaplist.txt). At most {{ max_upload_mb }} MB. Programs and libraries (.exe, .dll, .asi …) are refused here: add such mods at the host with <span class="mono">hd2sm mod add</span>.</span></label>
+      <input type="hidden" name="upload">
+      <div class="grid2">
+        <label>URL name <input name="slug" required maxlength="40" pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" autocomplete="off" list="mod-slugs">
+          <datalist id="mod-slugs">{% for m in rows %}<option value="{{ m.slug }}">{{ m.name }}</option>{% endfor %}</datalist>
+          <span class="hint">An existing mod's, to add a version to it.</span></label>
+        <label>Version <input name="version" required maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._+\-]*" autocomplete="off"></label>
+      </div>
+    </div>
+    <div class="grid2">
+      <label>Name <input name="name" maxlength="64" autocomplete="off">
+        <span class="hint">Needed for a new mod; for an existing one it replaces the details below.</span></label>
+      <label>Author <input name="author" maxlength="64" autocomplete="off"></label>
+    </div>
+    <div class="grid2">
+      <label>Homepage <input name="homepage" type="url" maxlength="300" placeholder="https://…" autocomplete="off"></label>
+      <label>Players need <select name="client">
+        <option value="server">the same files (offered as a download)</option>
+        <option value="zip">a package of their own</option>
+        <option value="url">a download elsewhere</option>
+        <option value="none">nothing (server only)</option>
+      </select></label>
+    </div>
+    <div class="grid2">
+      <label>Players' package (zip, if their own) <input type="file" accept=".zip,application/zip" data-upload-field="client_upload"></label>
+      <input type="hidden" name="client_upload">
+      <label>Download link (if elsewhere) <input name="client_url" type="url" maxlength="300" placeholder="https://…" autocomplete="off"></label>
+    </div>
+    <div class="grid2">
+      <label>Description <textarea name="description" rows="3" maxlength="4000"></textarea>
+        <span class="hint">Markdown, shown on the public site later.</span></label>
+      <label>Notes on this version <textarea name="notes" rows="3" maxlength="2000"></textarea></label>
+    </div>
+    <div class="actions">
+      <button>Upload and add</button>
+      <progress hidden value="0" max="1"></progress>
+    </div>
+  </form>
+</section>
+{% endif %}
+{% for m in rows %}
+<section class="panel">
+  <h2>{{ m.name }} <span class="muted mono">{{ m.slug }}</span></h2>
+  <p class="detail">{% if !m.author.is_empty() %}By {{ m.author }}. {% endif %}{% if !m.homepage.is_empty() %}<a href="{{ m.homepage }}" rel="noopener noreferrer">{{ m.homepage }}</a>{% endif %}</p>
+  {% if !m.description.is_empty() %}<p class="pre">{{ m.description }}</p>{% endif %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Version</th><th>Files</th><th class="num">Size</th><th>Players need</th><th>Added</th><th>Notes</th><th></th></tr></thead>
+    <tbody>
+    {% for v in m.versions %}
+    <tr>
+      <td class="mono">{{ v.version }}</td>
+      <td>{{ v.files }} <span class="detail">{{ v.contents }}</span>{% if !v.executable.is_empty() %}<div class="detail">Runs code: {% for e in v.executable %}<span class="mono">{{ e }}</span> {% endfor %}(added at the host)</div>{% endif %}</td>
+      <td class="num">{{ v.size }}</td>
+      <td>{% if let Some(link) = v.client_link %}<a href="{{ link }}" rel="noopener noreferrer">{{ v.client }}</a>{% else %}{{ v.client }}{% endif %}</td>
+      <td>{{ v.added }} <span class="detail">{{ v.added_by }}</span></td>
+      <td>{{ v.notes }}</td>
+      <td>{% if library %}<button class="small danger" hx-delete="/admin/api/mods/{{ m.slug }}/versions/{{ v.version }}" hx-swap="none" hx-confirm="Delete {{ m.name }} {{ v.version }} and its files?" data-then="reload" data-done="Version deleted.">Delete</button>{% endif %}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="7" class="empty">No versions left: add one above, or delete the mod.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <details>
+    <summary>Edit details</summary>
+    <form class="stack" hx-patch="/admin/api/mods/{{ m.slug }}" hx-swap="none" data-then="reload" data-done="Details saved.">
+      <div class="grid2">
+        <label>Name <input name="name" required maxlength="64" value="{{ m.name }}"></label>
+        <label>Author <input name="author" maxlength="64" value="{{ m.author }}" data-send-empty></label>
+      </div>
+      <label>Homepage <input name="homepage" type="url" maxlength="300" value="{{ m.homepage }}" placeholder="https://…"></label>
+      <label>Description <textarea name="description" rows="3" maxlength="4000" data-send-empty>{{ m.description }}</textarea></label>
+      <div class="actions">
+        <button>Save</button>
+        {% if library %}<button type="button" class="danger" hx-delete="/admin/api/mods/{{ m.slug }}" hx-swap="none" hx-confirm="Delete {{ m.name }} with all its versions and files?" data-then="reload" data-done="Mod deleted.">Delete the mod</button>{% endif %}
+      </div>
+    </form>
+  </details>
+</section>
+{% else %}
+<section class="panel"><p class="empty">No mods yet.</p></section>
+{% endfor %}
+{% endblock %}

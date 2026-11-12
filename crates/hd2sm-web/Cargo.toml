@@ -11,6 +11,7 @@ publish.workspace = true
 hd2sm-core.workspace = true
 hd2sm-store.workspace = true
 hd2sm-supervisor.workspace = true
+hd2sm-win.workspace = true
 anyhow.workspace = true
 argon2.workspace = true
 askama.workspace = true
@@ -29,12 +30,13 @@ serde_json.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "net"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "net", "fs", "io-util"] }
 totp-rs = { workspace = true, features = ["otpauth"] }
 tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+zip.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 tokio-rustls = { workspace = true, default-features = false, features = ["ring", "tls12", "logging"] }
 tower = { workspace = true, features = ["util"] }

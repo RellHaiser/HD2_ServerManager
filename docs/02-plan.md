@@ -508,7 +508,8 @@ Listing: `bans.view` lists every ban; without it, a user lists the bans of the s
 
 ```
 <data>\base\<id>\                     (or a registered external path) pristine install, files set read-only
-<data>\mods\<mod>\<version>\          server.zip, optional client.zip, mod.json
+<mods>\<mod>\<version>\               paths.mods, default <data>\mods: files\ (unpacked, read-only),
+                                      mod.json, server.zip or client.zip when players download one
 <instances>\<server-slug>\          paths.instances in hd2sm.toml, default <data>\instances
     game\                             HD2DS_SabreSquadron.exe + data (hard links + overlay copies)
     game\hd2sm_start.txt              generated per start
@@ -551,13 +552,24 @@ any server ran. hd2sm starts the helper itself, from its own system folder, befo
 
 ### 8.3 Mod packages
 
-- Uploaded zip (web, `mods.manage`) or registered from a folder (CLI). Metadata: name, version, description
-  (Markdown), author, homepage, whether clients need it, client package (same zip, separate zip, or an https
-  URL), SHA-256 and size of each file.
-- **Executable content** (`.exe .dll .asi .bat .cmd .ps1 .vbs .js .scr`, or any file starting with `MZ`) is
-  rejected from web uploads: a replaced DLL in an instance is code execution on the host. Such mods can only be
-  added from the host's CLI, which records it in the audit log.
-- Size limits on upload; zip-bomb guard (total uncompressed size and entry count).
+- Uploaded zip (web, `mods.manage`) or a folder or zip at the host (`hd2sm mod add`). Metadata: name, version,
+  description (Markdown), author, homepage, notes per version, what players need (nothing, the same files as
+  `server.zip`, a `client.zip` of their own, or an https URL), SHA-256 and size of each file.
+- Web uploads take two steps: the zip is streamed to `.uploads` (at most `[mods] max_upload_mb`, default
+  1024), then a JSON request adds it as a version, unpacking and checking it in `.staging` before it is moved
+  into place and recorded. Unused uploads are swept after a day.
+- Every entry is checked before anything is written: relative, no `..`, no `:` (drives, alternate streams), no
+  Windows device names, no trailing dot or space, no characters Windows refuses, at most 160 characters (the
+  2004 server has no long-path support), no two paths that differ only in case, no links, no encryption.
+  Stored, Deflate and Deflate64 entries are read.
+- **Executable content** (`.exe .dll .asi .bat .cmd .com .cpl .ocx .sys .drv .msi .ps1 .psm1 .vbs .vbe .js
+  .jse .wsf .hta .lnk`, or any file starting with `MZ`) is rejected from web uploads: a replaced DLL in an
+  instance is code execution on the host. Such mods can only be added at the host, where the files are listed,
+  stored with the version and written to the audit log. **Not `.scr`** (the plan's first list had it): the
+  game's mission scripts use that extension (18,334 of CMP 2.4.8's files); a real screensaver starts with
+  `MZ` and is caught by that.
+- Zip-bomb guard: at most 100,000 files and 8 GiB, counted from the bytes actually unpacked, not from what the
+  zip claims.
 
 ### 8.4 Ports
 
@@ -1047,8 +1059,8 @@ Steps:
 |---|---|---|
 | 4a Base installs | Core `instance`: file entries (relative `/` path, size, SHA-256), the base install record, the exes found and their builds, `drift` (missing, changed, added; paths compared without case). `hd2sm-win::files`: scanning a folder (every file hashed, links refused), setting and clearing read-only. Store schema 7: `base_installs` and `base_files`. `hd2sm base add <name> <folder>` (refuses folders inside the data folder or another base, needs a server exe at the top, sets the files read-only unless `--no-protect`), `list`, `verify` (drift, changes nothing), `rescan` (records the folder as it is), `remove` (refused while a server runs from it; `--unprotect` clears the attribute). Audited as done at the host. API `GET /admin/api/base-installs` and a Base installs page (`install.base_installs`), read-only: registering scans the host's disk, so it stays with the CLI for now. Tests: drift, scanning and read-only, store, page and API, matrix 98 routes. Tried on a scratch copy of fake-ds: registered, read-only enforced, drift reported, rescan, remove with `--unprotect`. | **done 2026-11-12** |
 | 4b Instances | Core `instance`: the `instance.json` manifest (format 1: the base as it was, every file with its source, hash and whether it is a link), the files a server writes while it runs (`log.txt`, `XDServer_*.txt`, `hd2sm_start.txt`: never taken from the base, ignored by verify). `hd2sm-win::instances`: build into `game.new` with hard links (copies across volumes or with `--copy`), every placed file re-read and checked against the base's manifest, swap via `game.old` (renames retried for 5 s), deleting links without clearing the shared read-only attribute, volume and link-count checks. `win::directplay`: DirectPlay's helper `dpnsvr.exe` is started from its own folder before each server launch (found on the real server: it kept the first server's game folder open). Store schema 8: `instances` (a server's base, folder, counts, build time); a base install with instances cannot be removed (also no longer unprotected first). `hd2sm instance build <server> [--base <name>] [--copy]` (server stopped; the server's folder moves to the instance), `verify`, `list`; `[paths] instances` in `hd2sm.toml`. Doctor: per base, whether instances can be links; per server, its instance. SHA-256 optimised in dev builds. Times in `base`/`instance` output are local. Tests: core, build/rebuild/remove keeping the base protected, a changed base refused, a held file during the swap, store, the CLI flow; an ignored live test (`HD2SM_LIVE_GAME_DIR`). Tried on the real install (run 6): 585 links, the real server ran from them, verify and rebuild. | **done 2026-11-12** |
-| 4c Mod library | (next) Mods and versions (`mods`, `mod_versions`): register from a folder (CLI) or upload a zip (web, `mods.manage`); validation (no absolute paths, `..`, alternate streams, reserved names, length limits), executable content refused from the web, size and zip-bomb limits; client package (same zip, separate zip or an https URL); hashes and sizes. | planned |
-| 4d Mods on servers | Per-server mod list and order, applied as overlays when the instance is built (unlink before writing, conflicts between mods recorded and shown), the instance's own map catalogue from its `mpmaplist.txt`, rebuild workflow (stop, rebuild, start) and an Instance tab. | planned |
+| 4c Mod library | Core `mods`: mod details, versions, what players need (`ClientPackage`), the package rules (paths, executables, limits, case collisions), `mod.json`. `hd2sm-win::packages`: unzip (or only check) and folder copy with every entry checked, sizes counted from what is unpacked, zip writing for players; `zip` 9.5 with Deflate (zlib-rs) and Deflate64 only. `hd2sm-web::mods`: the library on disk (staging, `files` read-only, `server.zip`/`client.zip`, uploads swept after a day), shared by the API and the CLI. Store schema 9: `mods`, `mod_versions`, `mod_files`. API (`mods.manage`): list, two-step upload, add, edit details, delete a version or a mod; audited. Mods page with an upload form (progress bar), details editor and delete buttons. `hd2sm mod add|list|show|remove` (executables allowed and listed). `[paths] mods`, `[mods] max_upload_mb`. Tests: core rules, packages (traversal, streams, collisions, executables, file and size caps, a compressible bomb), store, API (three kinds of player package, bad packages, permissions, no library), page, CLI; matrix 102 routes. Tried in the browser (upload, refusal of a DLL, details, delete) and at the host with CMP 2.4.8's `Scripts` (18,343 files: 31 s warm, 2 min 18 s from a cold hard disk; removal 11 s), which showed the `.scr` clash. | **done 2026-11-12** |
+| 4d Mods on servers | (next) Per-server mod list and order, applied as overlays when the instance is built (unlink before writing, conflicts between mods recorded and shown), the instance's own map catalogue from its `mpmaplist.txt`, rebuild workflow (stop, rebuild, start) and an Instance tab. | planned |
 | 4e Real-host acceptance | A vanilla and a modded server at the same time on the real host; the vanilla instance verifies identical to the base; removing the mod and rebuilding restores vanilla. Needs the user and a mod to test with. | planned |
 
 ### Phase 5 — Public site (M)
@@ -1095,7 +1107,8 @@ Phases 2 and 4 are independent once Phase 1 is in, and could be developed in par
 4. **Self-service defaults**: thresholds and cooldowns in §11.1 OK? Should "next map" ever let the visitor pick
    a map from the rotation? Is a third-party CAPTCHA acceptable if abuse appears?
 5. **Mod hosting**: serve client downloads from the manager (bandwidth) or link to external hosting? Upload size
-   cap?
+   cap? *As built in 4c:* both (a version's players' package is a stored zip or an https link); uploads are
+   capped at 1 GiB by default (`[mods] max_upload_mb`), larger mods are added at the host.
 6. **Sign-in**: local accounts only, or Discord/OIDC sign-in for clan admins later?
 7. **Privacy**: how long to keep player IP history and public-action logs (EU players → GDPR)?
 8. **Metrics retention**: 7 days at 1 min and 90 days at 15 min — enough?

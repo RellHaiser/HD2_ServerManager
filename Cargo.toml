@@ -66,7 +66,8 @@ hmac = "0.13"
 subtle = "2.6"
 ammonia = "4.2"
 pulldown-cmark = "0.13"
-zip = "9.5"
+# Deflate (pure-Rust zlib-rs) and deflate64 (Windows Explorer's "compressed folder") only.
+zip = { version = "9.5", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 ipnet = "2.12"
 
 # Windows host layer: raw Win32 bindings (light to compile, plain C signatures)

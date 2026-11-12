@@ -177,6 +177,8 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             setup_token_file: Some(settings.setup_token_file()),
             allow_ips: settings.admin.allow_ips.clone(),
             trusted_proxies: settings.admin.trusted_proxies.clone(),
+            mods_dir: Some(settings.mods_dir.clone()),
+            max_upload_bytes: settings.max_mod_upload_bytes,
             ..AdminConfig::default()
         },
         Some(Arc::new(doctor)),

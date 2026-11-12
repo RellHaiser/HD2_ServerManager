@@ -33,12 +33,14 @@
 //! | `GET /admin/api/servers/{slug}/metrics?range=1h\|24h\|7d\|90d` · `GET /admin/api/host/metrics?range=` | `server.metrics` (every server for the host) |
 //! | `GET /admin/api/doctor` | `install.settings` |
 //! | `GET /admin/api/base-installs` (registering them is `hd2sm base` on the host) | `install.base_installs` |
+//! | `GET/POST /admin/api/mods` · `POST …/mods/uploads` (zip body) · `PATCH/DELETE …/mods/{slug}` · `DELETE …/mods/{slug}/versions/{version}` (see `mods`) | `mods.manage` |
 
 pub(crate) mod access;
 pub mod account;
 pub(crate) mod bans;
 mod base;
 pub(crate) mod config;
+pub(crate) mod mods;
 mod monitor;
 pub mod players;
 pub(crate) mod servers;
@@ -51,7 +53,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use hd2sm_core::rbac;
 use hd2sm_store::{NewAudit, Store, StoreError, UserRecord};
 use ipnet::IpNet;
@@ -81,6 +83,10 @@ pub struct AdminConfig {
     pub allow_ips: Vec<IpNet>,
     /// Reverse proxies whose `X-Forwarded-For` is believed.
     pub trusted_proxies: Vec<IpNet>,
+    /// The mod library's folder; without one, mod uploads are refused.
+    pub mods_dir: Option<PathBuf>,
+    /// The largest mod upload accepted.
+    pub max_upload_bytes: u64,
 }
 
 impl Default for AdminConfig {
@@ -93,6 +99,8 @@ impl Default for AdminConfig {
             setup_token_file: None,
             allow_ips: Vec::new(),
             trusted_proxies: Vec::new(),
+            mods_dir: None,
+            max_upload_bytes: 1024 * 1024 * 1024,
         }
     }
 }
@@ -131,6 +139,7 @@ pub struct Admin {
     throttle: LoginThrottle,
     live: Arc<Live>,
     doctor: Option<Arc<dyn Doctor>>,
+    mod_library: Option<crate::mods::Library>,
 }
 
 impl Admin {
@@ -143,12 +152,14 @@ impl Admin {
         config: AdminConfig,
         doctor: Option<Arc<dyn Doctor>>,
     ) -> Arc<Self> {
+        let mod_library = config.mods_dir.clone().map(crate::mods::Library::new);
         Arc::new(Self {
             backend,
             config,
             throttle: LoginThrottle::default(),
             live: Arc::new(Live::new()),
             doctor,
+            mod_library,
         })
     }
 
@@ -159,6 +170,11 @@ impl Admin {
 
     pub(crate) fn doctor(&self) -> Option<&Arc<dyn Doctor>> {
         self.doctor.as_ref()
+    }
+
+    /// The mod library, when the installation has one.
+    pub fn mod_library(&self) -> Option<&crate::mods::Library> {
+        self.mod_library.as_ref()
     }
 
     pub fn backend(&self) -> &dyn Backend {
@@ -356,6 +372,19 @@ pub fn router(admin: Arc<Admin>) -> Router {
         )
         .route("/admin/api/doctor", get(monitor::doctor))
         .route("/admin/api/base-installs", get(base::list))
+        .route("/admin/api/mods", get(mods::list).post(mods::add))
+        .route(
+            "/admin/api/mods/uploads",
+            post(mods::upload).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/admin/api/mods/{slug}",
+            patch(mods::update).delete(mods::remove),
+        )
+        .route(
+            "/admin/api/mods/{slug}/versions/{version}",
+            delete(mods::remove_version),
+        )
         .merge(crate::pages::routes())
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(
