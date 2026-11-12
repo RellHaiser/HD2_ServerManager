@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Query, State};
+use hd2sm_core::access::KickRule;
 use hd2sm_core::model::{BanId, ServerId};
 use hd2sm_core::rbac::{On, Permission};
 use hd2sm_store::{Alias, PlayerQuery, ServerRecord, Store, StoreError, VisitEnd};
@@ -74,6 +75,8 @@ pub struct VisitView {
     /// `None` while the player is still on the server.
     pub left_at: Option<Timestamp>,
     pub ended: Option<VisitEnd>,
+    /// Why the player was kicked during the visit.
+    pub kick_rule: Option<KickRule>,
     /// The ban the player was kicked for during the visit.
     pub kicked_ban: Option<BanId>,
 }
@@ -156,6 +159,7 @@ pub(crate) async fn visible_visits(
                 joined_at: visit.joined_at,
                 left_at: visit.left_at,
                 ended: visit.ended,
+                kick_rule: visit.kick_rule,
                 kicked_ban: visit.kicked_ban,
             })
         })

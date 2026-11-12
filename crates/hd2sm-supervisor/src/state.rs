@@ -2,6 +2,7 @@
 //! serialise to JSON for the API and the event log; durations are given in milliseconds (`_ms`) or
 //! seconds (`_s`).
 
+use hd2sm_core::access::{KickRule, Side};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -175,22 +176,32 @@ pub enum EventKind {
         name: String,
         ip: Option<Ipv4Addr>,
     },
-    /// A banned player is still loading; they are messaged and kicked once in the game.
+    /// A player to be kicked is still loading; they are messaged and kicked once in the game.
     KickDeferred {
         name: String,
         ip: Option<Ipv4Addr>,
-        ban: BanId,
+        rule: KickRule,
+        /// The ban, for [`KickRule::Ban`].
+        ban: Option<BanId>,
     },
     PlayerKicked {
         name: String,
         ip: Option<Ipv4Addr>,
-        ban: BanId,
+        rule: KickRule,
+        /// The ban, for [`KickRule::Ban`].
+        ban: Option<BanId>,
         attempt: u32,
     },
     /// Kicked three times and still there.
     KickFailed {
         name: String,
-        ban: BanId,
+        rule: KickRule,
+        ban: Option<BanId>,
+    },
+    /// A player on the clan's side without the clan tag was told to switch sides.
+    ClanWarned {
+        name: String,
+        side: Side,
     },
     MapChanged {
         from: String,
@@ -226,6 +237,7 @@ impl EventKind {
             Self::KickDeferred { .. } => "kick_deferred",
             Self::PlayerKicked { .. } => "player_kicked",
             Self::KickFailed { .. } => "kick_failed",
+            Self::ClanWarned { .. } => "clan_warned",
             Self::MapChanged { .. } => "map_changed",
             Self::Announced { .. } => "announced",
             Self::ConsoleSent { .. } => "console_sent",

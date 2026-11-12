@@ -138,6 +138,18 @@ pub const PROFILE_NAME_MAX: usize = 64;
 pub fn check_profile(profile: &Profile) -> Vec<Issue> {
     let mut issues = Vec::new();
 
+    if let Some(clan) = &profile.clan {
+        if let Err(error) = clan.check() {
+            issues.push(Issue::error(ProfileField::ClanMode, error.to_string()));
+        }
+        if profile.style.is_cooperative() {
+            issues.push(Issue::warning(
+                ProfileField::ClanMode,
+                "clan mode has no effect in cooperative games (everyone is on one side)",
+            ));
+        }
+    }
+
     let name = profile.name.trim();
     if name.is_empty() {
         issues.push(Issue::error(ProfileField::Name, "the profile needs a name"));

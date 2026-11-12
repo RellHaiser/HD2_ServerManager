@@ -15,6 +15,7 @@
 //! - [`metrics`] — metric points, recent history and minute / quarter-hour rollups (§5.5).
 //! - [`bans`] — global and per-server bans by name and/or IP with expiry, the matcher, kick messages,
 //!   legacy ban list entries (§7).
+//! - [`access`] — the whitelist and clan mode, what enforces them besides bans (§6.4, §7).
 //! - [`rbac`] — permissions, built-in roles, scoped assignments, visibility, granting rules (§9).
 //! - [`schedule`] — restart schedules, the restart countdown, maintenance windows (§6.3).
 //! - [`host`] — the [`host::DsHost`] / [`host::DsProcess`] traits that `hd2sm-win` implements, so the
@@ -28,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod access;
 pub mod bans;
 pub mod config;
 pub mod console;

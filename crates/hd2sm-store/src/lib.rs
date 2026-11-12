@@ -14,6 +14,7 @@
 //! - [`audit`] — the append-only audit log (Phase 2).
 //! - [`metrics`] — minute and quarter-hour metric rollups (Phase 2).
 //! - [`players`] — player history: visits with name, IP and how they ended; aliases (Phase 3).
+//! - [`whitelist`] — each server's whitelist entries (Phase 3).
 //!
 //! Still to come: mods and instances (Phase 4).
 
@@ -28,6 +29,7 @@ mod schema;
 pub mod servers;
 pub mod settings;
 pub mod users;
+pub mod whitelist;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};

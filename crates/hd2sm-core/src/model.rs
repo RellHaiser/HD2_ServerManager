@@ -290,6 +290,8 @@ pub enum ProfileField {
     MaxInactivity,
     VoiceChat,
     Rotation,
+    WhitelistOnly,
+    ClanMode,
 }
 
 /// A named set of game settings for one server (ServerManager's `<config>`, spectre's `ServerConfig`).
@@ -337,6 +339,12 @@ pub struct Profile {
     pub voice_chat: VoiceCodec,
     /// Map rotation, in order. The server will not start with an empty rotation.
     pub rotation: Vec<MapName>,
+    /// Only players on the server's whitelist may stay (Phase 3c; not sent to the server).
+    #[serde(default)]
+    pub whitelist_only: bool,
+    /// Clan mode: one side is for a clan (Phase 3c; not sent to the server).
+    #[serde(default)]
+    pub clan: Option<crate::access::ClanMode>,
 }
 
 impl Profile {
@@ -377,6 +385,8 @@ impl Profile {
             max_inactivity: 0,
             voice_chat: VoiceCodec::None,
             rotation,
+            whitelist_only: false,
+            clan: None,
         }
     }
 

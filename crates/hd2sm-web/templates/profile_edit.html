@@ -54,6 +54,25 @@
   </div>
 
   <section class="panel">
+    <h2>Who may play</h2>
+    <div class="actions">
+      <label class="check"><input type="checkbox" name="whitelist_only" data-bool{% if whitelist_only %} checked{% endif %}> Only players on the server's whitelist</label>
+    </div>
+    <p class="hint">The whitelist has {{ whitelist_count }} entr{% if whitelist_count == 1 %}y{% else %}ies{% endif %}; edit it on the <a href="/admin/servers/{{ slug }}/settings#whitelist">Settings</a> tab. Others are told and kicked once they are in the game.</p>
+    <div class="actions">
+      <label class="check"><input type="checkbox" name="clan_enabled" data-bool{% if clan_on %} checked{% endif %}> Clan mode: one side is for a clan</label>
+    </div>
+    <div class="fields">
+      <label>Clan tag <input name="clan_tag" maxlength="16" value="{{ clan_tag }}" autocomplete="off" data-send-empty>
+        <span class="hint">part of every member's name, e.g. =XX=</span></label>
+      <label>Clan side <select name="clan_side">{% call m::choice_options(clan_sides) %}{% endcall %}</select></label>
+      <label>Warning time <input name="clan_grace_seconds" type="number" min="10" max="300" value="{{ clan_grace }}">
+        <span class="hint">seconds between the warning and the kick</span></label>
+    </div>
+    <p class="hint">A player on the clan side without the tag is warned, then kicked if still there. Which of the server's team numbers is Axis has not been checked on a real server yet.</p>
+  </section>
+
+  <section class="panel">
     <h2>Map rotation</h2>
     <div class="grid2" data-rotation>
       <div>

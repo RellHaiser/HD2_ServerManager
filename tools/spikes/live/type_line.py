@@ -1,7 +1,8 @@
 """Type one raw line into a dedicated server's console window (live check, docs/04-live-check.md).
 
 Types the way hd2sm and both reference managers do: one posted WM_CHAR per character, then WM_KEYDOWN
-VK_RETURN, to the process's top-level window whose title contains "console". Nothing is vetted: this is
+VK_RETURN, to the process's top-level window whose title contains "console", or starts with "hd2sm - " (the
+title hd2sm gives the windows of the servers it runs). Nothing is vetted: this is
 for deliberate tests (`kickplayer 0`, `quit`, `listplayers`) on a scratch server, never for a real one.
 
 usage: type_line.py <pid> <line>
@@ -31,7 +32,8 @@ def console_window(pid):
         if owner.value == pid:
             title = ctypes.create_unicode_buffer(256)
             user32.GetWindowTextW(hwnd, title, 256)
-            if "console" in title.value.lower():
+            text = title.value.lower()
+            if "console" in text or text.startswith("hd2sm - "):
                 found.append((hwnd, title.value))
         return True
 
@@ -45,7 +47,7 @@ def main():
     pid, line = int(sys.argv[1]), sys.argv[2]
     hwnd, title = console_window(pid)
     if not hwnd:
-        sys.exit(f"process {pid} has no window titled ...console...")
+        sys.exit(f"process {pid} has no window titled ...console... or hd2sm - ...")
     for c in line:
         if not user32.PostMessageW(hwnd, WM_CHAR, ord(c), 0):
             sys.exit(f"PostMessageW failed: {ctypes.get_last_error()}")

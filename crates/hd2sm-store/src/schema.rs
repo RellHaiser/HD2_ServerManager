@@ -173,6 +173,19 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     UPDATE bans SET expiry_noted = expires_at
         WHERE revoked_at IS NULL AND expires_at <= CAST(strftime('%s', 'now') AS INTEGER) * 1000;
     "#,
+    // 6: whitelist and clan mode (Phase 3c): each server's whitelist entries, and why a visit's player was
+    // kicked (`ban`, `whitelist`, `clan`).
+    r#"
+    CREATE TABLE whitelist (
+        id        INTEGER PRIMARY KEY,
+        server_id INTEGER NOT NULL REFERENCES servers (id) ON DELETE CASCADE,
+        data      TEXT NOT NULL,
+        added_at  INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX whitelist_by_server ON whitelist (server_id);
+    ALTER TABLE player_sessions ADD COLUMN kick_rule TEXT;
+    UPDATE player_sessions SET kick_rule = 'ban' WHERE kicked_ban IS NOT NULL;
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

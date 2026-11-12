@@ -24,6 +24,7 @@
 //! | `GET /admin/api/players?search=&server=&before=&limit=` (player history) | `server.view` per server (IPs and IP searches: `players.view_ip`) |
 //! | `GET /admin/api/players/aliases?name=` | `players.view_ip`, on the servers where the user has it |
 //! | `GET/POST …/servers/{slug}/profiles` · `GET/PUT/DELETE …/profiles/{id}` · `POST …/activate` · `…/duplicate` | `server.config` |
+//! | `GET/POST …/servers/{slug}/whitelist` · `DELETE …/whitelist/{id}` (entries; enforcing it and clan mode are profile settings) | `server.config` (entry IPs: `players.view_ip`) |
 //! | `GET …/maps` · `GET …/settings` · `PATCH /admin/api/servers/{slug}` · `PUT …/announcements` · `PUT …/watchdog` · `POST/DELETE …/schedules` | `server.config` |
 //! | `GET /admin/api/users[/{id}]` | `install.users` |
 //! | `POST /admin/api/users` · `PUT …/{id}/roles` · `POST …/{id}/disable` · `enable` · `link` · `reset-totp` · `sign-out` · `DELETE …/{id}` | `install.users` + sudo |
@@ -32,6 +33,7 @@
 //! | `GET /admin/api/servers/{slug}/metrics?range=1h\|24h\|7d\|90d` · `GET /admin/api/host/metrics?range=` | `server.metrics` (every server for the host) |
 //! | `GET /admin/api/doctor` | `install.settings` |
 
+pub(crate) mod access;
 pub mod account;
 pub(crate) mod bans;
 pub(crate) mod config;
@@ -281,6 +283,14 @@ pub fn router(admin: Arc<Admin>) -> Router {
             post(config::duplicate_profile),
         )
         .route("/admin/api/servers/{slug}/maps", get(config::maps))
+        .route(
+            "/admin/api/servers/{slug}/whitelist",
+            get(access::list).post(access::add),
+        )
+        .route(
+            "/admin/api/servers/{slug}/whitelist/{id}",
+            delete(access::remove),
+        )
         .route("/admin/api/servers/{slug}/settings", get(config::settings))
         .route(
             "/admin/api/servers/{slug}/announcements",

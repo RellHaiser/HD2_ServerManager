@@ -74,6 +74,8 @@ struct World {
     bravo_ban: i64,
     /// Timed bans (7 days): global, alpha, bravo.
     timed_bans: (i64, i64, i64),
+    /// A whitelist entry of alpha and of bravo.
+    whitelist: (i64, i64),
     /// (active, spare) profiles of alpha and bravo.
     alpha_profiles: (i64, i64),
     bravo_profiles: (i64, i64),
@@ -119,6 +121,24 @@ async fn world() -> World {
     let global_ban = rig.ban(BanScope::Global).await.id.0;
     let alpha_ban = rig.ban(BanScope::Server(rig.alpha)).await.id.0;
     let bravo_ban = rig.ban(BanScope::Server(rig.bravo)).await.id.0;
+    let mut whitelist = Vec::new();
+    for server in [rig.alpha, rig.bravo] {
+        let draft = hd2sm_core::access::WhitelistDraft {
+            name: Some(
+                hd2sm_core::bans::NameMatcher::new(hd2sm_core::bans::NameMode::Exact, "Member")
+                    .unwrap(),
+            ),
+            ip: None,
+            note: String::new(),
+        };
+        whitelist.push(
+            rig.store()
+                .add_whitelist_entry(server, draft, hd2sm_core::model::Actor::System, rig.now())
+                .await
+                .unwrap()
+                .id,
+        );
+    }
     let timed_bans = (
         rig.timed_ban(BanScope::Global).await.id.0,
         rig.timed_ban(BanScope::Server(rig.alpha)).await.id.0,
@@ -142,6 +162,7 @@ async fn world() -> World {
         alpha_ban,
         bravo_ban,
         timed_bans,
+        whitelist: (whitelist[0], whitelist[1]),
     }
 }
 
@@ -256,12 +277,13 @@ fn cases(w: &World) -> Vec<Case> {
             Perm(P::InstallUsers, Installation),
         ));
     }
-    for (slug, target, ban, timed, (main, spare)) in [
+    for (slug, target, ban, timed, entry, (main, spare)) in [
         (
             "alpha",
             Alpha,
             w.alpha_ban,
             w.timed_bans.1,
+            w.whitelist.0,
             w.alpha_profiles,
         ),
         (
@@ -269,6 +291,7 @@ fn cases(w: &World) -> Vec<Case> {
             Bravo,
             w.bravo_ban,
             w.timed_bans.2,
+            w.whitelist.1,
             w.bravo_profiles,
         ),
     ] {
@@ -297,6 +320,13 @@ fn cases(w: &World) -> Vec<Case> {
             ),
             config("DELETE", format!("{profiles}/{spare}"), None),
             config("GET", format!("{server}/maps"), None),
+            config("GET", format!("{server}/whitelist"), None),
+            config(
+                "POST",
+                format!("{server}/whitelist"),
+                Some(json!({ "name": "Friend", "note": "test" })),
+            ),
+            config("DELETE", format!("{server}/whitelist/{entry}"), None),
             case(
                 "GET",
                 format!("{server}/metrics?range=24h"),

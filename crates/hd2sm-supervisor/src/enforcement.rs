@@ -1,6 +1,10 @@
 //! Who joined, who left, and who must be kicked (`docs/02-plan.md` §6.4, §7). Pure logic: the actor
 //! feeds it each player read and carries out the actions.
 //!
+//! Besides bans, the tracker enforces the server's access rules (`hd2sm-core::access`): a player shut out
+//! by the whitelist is kicked like a banned one, and a player on the clan's side without the tag is warned
+//! first and kicked if still there after the clan mode's grace period.
+//!
 //! A banned player is only messaged and kicked once they are in the game. The live check
 //! (`docs/04-live-check.md`) showed that a `kickplayer` sent while the player is still loading does
 //! nothing, that their client then hung and crashed, and that a message sent then is never seen. A player who
@@ -10,6 +14,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use hd2sm_core::access::{
+    AccessRules, ClanMode, KickRule, clan_kick_messages, clan_warning, whitelist_messages,
+};
 use hd2sm_core::bans::{Ban, BanMatcher, PlayerIdentity, kick_messages};
 use hd2sm_core::console::AsayLine;
 use hd2sm_core::model::{BanId, ServerId};
@@ -34,33 +41,66 @@ pub struct Observed {
     pub ip: Option<Ipv4Addr>,
     /// `false` while the player is still loading.
     pub in_game: bool,
+    /// The `team_` value the status reply gives for this name, when known.
+    pub team: Option<i32>,
+}
+
+/// Why a player is to be kicked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cause {
+    Ban(Box<Ban>),
+    Whitelist,
+    Clan(ClanMode),
+}
+
+impl Cause {
+    pub fn rule(&self) -> KickRule {
+        match self {
+            Self::Ban(_) => KickRule::Ban,
+            Self::Whitelist => KickRule::Whitelist,
+            Self::Clan(_) => KickRule::Clan,
+        }
+    }
+
+    pub fn ban_id(&self) -> Option<BanId> {
+        match self {
+            Self::Ban(ban) => Some(ban.id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Joined(Observed),
     Left(Observed),
-    /// A banned player is still loading; the kick waits until they are in the game.
+    /// A player to be kicked is still loading; the kick waits until they are in the game.
     KickDeferred {
         player: Observed,
-        ban: BanId,
+        cause: Cause,
     },
     /// Send `messages` (only on the first attempt), then kick.
     Kick {
         player: Observed,
-        ban: Box<Ban>,
+        cause: Cause,
         messages: Vec<AsayLine>,
         attempt: u32,
     },
     KickFailed {
         player: Observed,
-        ban: BanId,
+        cause: Cause,
+    },
+    /// Tell a player on the clan's side without the tag to switch sides.
+    ClanWarn {
+        player: Observed,
+        clan: ClanMode,
+        messages: Vec<AsayLine>,
     },
 }
 
 #[derive(Debug)]
 struct KickState {
-    ban: Box<Ban>,
+    cause: Cause,
     /// When the banned player was first seen in this visit.
     first_seen: Timestamp,
     last_at: Option<Timestamp>,
@@ -72,13 +112,76 @@ struct KickState {
 pub struct PlayerTracker {
     present: BTreeSet<(String, Option<Ipv4Addr>)>,
     kicks: HashMap<String, KickState>,
+    /// Players warned for being on the clan's side, and when.
+    clan_warned: HashMap<String, Timestamp>,
+    access: AccessRules,
 }
 
 impl PlayerTracker {
+    /// What to enforce besides bans (from the server's spec); kept across [`Self::reset`].
+    pub fn set_access(&mut self, access: AccessRules) {
+        if access.clan != self.access.clan {
+            self.clan_warned.clear();
+        }
+        self.access = access;
+    }
+
+    /// Why the player must go, if they must: a ban, else the whitelist, else clan mode once the warning
+    /// has run out (warning first, as an action).
+    fn cause(
+        &mut self,
+        now: Timestamp,
+        player: &Observed,
+        ban: Option<&Ban>,
+        actions: &mut Vec<Action>,
+    ) -> Option<Cause> {
+        let identity = PlayerIdentity {
+            name: &player.name,
+            ip: player.ip,
+        };
+        let other = match ban {
+            Some(ban) => Some(Cause::Ban(Box::new(ban.clone()))),
+            None if self.access.excludes(&identity) => Some(Cause::Whitelist),
+            None => None,
+        };
+        let clan = self.access.clan.clone();
+        match (other, clan) {
+            (Some(cause), _) => {
+                self.clan_warned.remove(&player.name);
+                Some(cause)
+            }
+            (None, Some(clan)) if player.in_game && clan.violated_by(&player.name, player.team) => {
+                match self.clan_warned.get(&player.name) {
+                    None => {
+                        self.clan_warned.insert(player.name.clone(), now);
+                        actions.push(Action::ClanWarn {
+                            player: player.clone(),
+                            messages: clan_warning(&player.name, &clan),
+                            clan,
+                        });
+                        None
+                    }
+                    Some(at)
+                        if since(now, *at)
+                            >= Duration::from_secs(u64::from(clan.grace_seconds)) =>
+                    {
+                        Some(Cause::Clan(clan))
+                    }
+                    Some(_) => None,
+                }
+            }
+            (None, _) => {
+                self.clan_warned.remove(&player.name);
+                None
+            }
+        }
+    }
+
     /// Forget everything (a new server process).
     pub fn reset(&mut self) {
         self.present.clear();
         self.kicks.clear();
+        self.clan_warned.clear();
     }
 
     pub fn update(
@@ -104,10 +207,13 @@ impl PlayerTracker {
                 name: name.clone(),
                 ip: *ip,
                 in_game: false,
+                team: None,
             }));
         }
         self.present = current;
         self.kicks
+            .retain(|name, _| players.iter().any(|p| &p.name == name));
+        self.clan_warned
             .retain(|name, _| players.iter().any(|p| &p.name == name));
 
         for player in players {
@@ -115,26 +221,27 @@ impl PlayerTracker {
                 name: &player.name,
                 ip: player.ip,
             };
-            let ban = bans.check(server, &identity, now);
+            let ban = bans.check(server, &identity, now).cloned();
+            let cause = self.cause(now, player, ban.as_ref(), &mut actions);
             match self.kicks.get(&player.name) {
-                // Not kicked yet: follow the ban list (a ban lifted while they load ends the wait).
-                Some(kick) if kick.attempts == 0 && ban.is_none() => {
+                // Not kicked yet: follow the rules (a ban lifted while they load ends the wait).
+                Some(kick) if kick.attempts == 0 && cause.is_none() => {
                     self.kicks.remove(&player.name);
                     continue;
                 }
                 Some(_) => {}
                 None => {
-                    let Some(ban) = ban else { continue };
+                    let Some(cause) = cause else { continue };
                     if !player.in_game {
                         actions.push(Action::KickDeferred {
                             player: player.clone(),
-                            ban: ban.id,
+                            cause: cause.clone(),
                         });
                     }
                     self.kicks.insert(
                         player.name.clone(),
                         KickState {
-                            ban: Box::new(ban.clone()),
+                            cause,
                             first_seen: now,
                             last_at: None,
                             attempts: 0,
@@ -157,20 +264,21 @@ impl PlayerTracker {
                 kick.gave_up = true;
                 actions.push(Action::KickFailed {
                     player: player.clone(),
-                    ban: kick.ban.id,
+                    cause: kick.cause.clone(),
                 });
                 continue;
             }
             kick.attempts += 1;
             kick.last_at = Some(now);
-            let messages = if kick.attempts == 1 {
-                kick_messages(&kick.ban, &player.name, now, appeal_hint)
-            } else {
-                Vec::new()
+            let messages = match (&kick.cause, kick.attempts) {
+                (Cause::Ban(ban), 1) => kick_messages(ban, &player.name, now, appeal_hint),
+                (Cause::Whitelist, 1) => whitelist_messages(&player.name, appeal_hint),
+                (Cause::Clan(clan), 1) => clan_kick_messages(&player.name, clan),
+                _ => Vec::new(),
             };
             actions.push(Action::Kick {
                 player: player.clone(),
-                ban: kick.ban.clone(),
+                cause: kick.cause.clone(),
                 messages,
                 attempt: kick.attempts,
             });
@@ -203,7 +311,138 @@ mod tests {
             name: name.into(),
             ip: Some(Ipv4Addr::from(ip)),
             in_game: true,
+            team: None,
         }
+    }
+
+    fn on_team(mut player: Observed, team: i32) -> Observed {
+        player.team = Some(team);
+        player
+    }
+
+    #[test]
+    fn whitelist_shuts_out_everyone_else() {
+        use hd2sm_core::access::{WhitelistDraft, WhitelistEntry};
+        use hd2sm_core::bans::{NameMatcher, NameMode};
+
+        let entry = |name: &str| -> WhitelistEntry {
+            WhitelistDraft {
+                name: Some(NameMatcher::new(NameMode::Contains, name).unwrap()),
+                ip: None,
+                note: String::new(),
+            }
+            .into_entry(1, Actor::System, t(0))
+            .unwrap()
+        };
+        let mut tracker = PlayerTracker::default();
+        tracker.set_access(AccessRules {
+            whitelist: Some(vec![entry("[TAG]")]),
+            clan: None,
+        });
+        let none = BanMatcher::default();
+        let member = player(0, "[TAG] Ace", [192, 0, 2, 1]);
+        let stranger = player(1, "Stranger", [192, 0, 2, 2]);
+        let a = tracker.update(
+            t(0),
+            SERVER,
+            &[member.clone(), loading(stranger.clone())],
+            &none,
+            None,
+        );
+        assert_eq!(
+            kinds(&a),
+            ["joined [TAG] Ace", "joined Stranger", "deferred Stranger"]
+        );
+        let a = tracker.update(
+            t(2),
+            SERVER,
+            &[member.clone(), stranger.clone()],
+            &none,
+            None,
+        );
+        assert_eq!(kinds(&a), ["kick Stranger #1 (1 lines)"]);
+        match &a[0] {
+            Action::Kick {
+                cause, messages, ..
+            } => {
+                assert_eq!(cause.rule(), KickRule::Whitelist);
+                assert_eq!(cause.ban_id(), None);
+                assert_eq!(messages[0].as_str(), "Stranger: whitelisted players only");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Whitelist off: nobody is kicked any more (the pending retry is dropped only before the first kick).
+        tracker.set_access(AccessRules::default());
+        let fresh = player(2, "Newcomer", [192, 0, 2, 3]);
+        let a = tracker.update(t(4), SERVER, &[member, fresh], &none, None);
+        assert_eq!(kinds(&a), ["joined Newcomer", "left Stranger"]);
+    }
+
+    #[test]
+    fn clan_mode_warns_then_kicks_those_who_stay() {
+        use hd2sm_core::access::{ClanMode, Side};
+
+        let mut tracker = PlayerTracker::default();
+        tracker.set_access(AccessRules {
+            whitelist: None,
+            clan: Some(ClanMode {
+                tag: "=XX=".into(),
+                side: Side::Allied,
+                grace_seconds: 30,
+            }),
+        });
+        let none = BanMatcher::default();
+        let member = on_team(player(0, "=XX= Ace", [192, 0, 2, 1]), 1);
+        let intruder = on_team(player(1, "Rookie", [192, 0, 2, 2]), 1);
+        let switcher = on_team(player(2, "Switcher", [192, 0, 2, 3]), 1);
+        let a = tracker.update(
+            t(0),
+            SERVER,
+            &[member.clone(), intruder.clone(), switcher.clone()],
+            &none,
+            None,
+        );
+        assert_eq!(
+            kinds(&a),
+            [
+                "joined =XX= Ace",
+                "joined Rookie",
+                "joined Switcher",
+                "warned Rookie",
+                "warned Switcher"
+            ]
+        );
+        // The switcher moves to the other side; the intruder stays past the grace period.
+        let moved = on_team(switcher.clone(), 0);
+        let a = tracker.update(
+            t(20),
+            SERVER,
+            &[member.clone(), intruder.clone(), moved.clone()],
+            &none,
+            None,
+        );
+        assert!(kinds(&a).is_empty(), "{a:?}");
+        let a = tracker.update(
+            t(31),
+            SERVER,
+            &[member.clone(), intruder.clone(), moved.clone()],
+            &none,
+            None,
+        );
+        assert_eq!(kinds(&a), ["kick Rookie #1 (1 lines)"]);
+        match &a[0] {
+            Action::Kick {
+                cause, messages, ..
+            } => {
+                assert_eq!(cause.rule(), KickRule::Clan);
+                assert_eq!(messages[0].as_str(), "Rookie kicked: Allied is for =XX=");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Coming back to the clan's side later is warned again, not kicked at once.
+        let back = on_team(switcher, 1);
+        let a = tracker.update(t(40), SERVER, &[member, back], &none, None);
+        assert_eq!(kinds(&a), ["left Rookie", "warned Switcher"]);
     }
 
     fn loading(mut player: Observed) -> Observed {
@@ -242,6 +481,7 @@ mod tests {
                     ..
                 } => format!("kick {} #{attempt} ({} lines)", player.name, messages.len()),
                 Action::KickFailed { player, .. } => format!("gave up {}", player.name),
+                Action::ClanWarn { player, .. } => format!("warned {}", player.name),
             })
             .collect()
     }

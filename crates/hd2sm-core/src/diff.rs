@@ -40,6 +40,12 @@ pub fn diff_profiles(old: &Profile, new: &Profile) -> ProfileDiff {
     if old.name != new.name {
         diff.manager_only.push(ProfileField::Name);
     }
+    if old.whitelist_only != new.whitelist_only {
+        diff.manager_only.push(ProfileField::WhitelistOnly);
+    }
+    if old.clan != new.clan {
+        diff.manager_only.push(ProfileField::ClanMode);
+    }
 
     let restart_fields = [
         (

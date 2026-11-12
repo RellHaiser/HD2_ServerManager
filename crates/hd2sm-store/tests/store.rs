@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 5);
+        assert_eq!(store.schema_version().await.unwrap(), 6);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 5);
+    assert_eq!(store.schema_version().await.unwrap(), 6);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 5
+            known: 6
         })
     ));
 }
@@ -722,6 +722,7 @@ async fn metric_rollups_are_stored_queried_and_purged() {
 
 #[tokio::test]
 async fn player_visits_open_close_and_search() {
+    use hd2sm_core::access::KickRule;
     use hd2sm_store::{PlayerQuery, VisitEnd};
     use std::net::Ipv4Addr;
 
@@ -777,12 +778,12 @@ async fn player_visits_open_close_and_search() {
     // A kick marks the visit; leaving ends it as kicked.
     assert!(
         store
-            .player_kicked(alpha, "Rook_1".into(), ip2, BanId(7))
+            .player_kicked(alpha, "Rook_1".into(), ip2, KickRule::Ban, Some(BanId(7)))
             .await
             .unwrap()
     );
     store
-        .player_kicked(alpha, "Rook_1".into(), ip2, BanId(8))
+        .player_kicked(alpha, "Rook_1".into(), ip2, KickRule::Whitelist, None)
         .await
         .unwrap();
     store
@@ -1042,4 +1043,80 @@ async fn ended_bans_are_noted_once_and_extending_resets_that() {
         ["Cheating", "Team killing"],
         "most used first, imported ones left out"
     );
+}
+
+#[tokio::test]
+async fn whitelists_belong_to_their_server_and_reach_the_spec() {
+    use hd2sm_core::access::WhitelistDraft;
+
+    let store = memory().await;
+    let alpha = store
+        .create_server(server("alpha", 11001))
+        .await
+        .unwrap()
+        .id;
+    let bravo = store
+        .create_server(server("bravo", 12001))
+        .await
+        .unwrap()
+        .id;
+    let draft = |name: &str| WhitelistDraft {
+        name: Some(NameMatcher::new(NameMode::Contains, name).unwrap()),
+        ip: None,
+        note: "clan".into(),
+    };
+    let first = store
+        .add_whitelist_entry(alpha, draft("[TAG]"), Actor::System, t(0))
+        .await
+        .unwrap();
+    let second = store
+        .add_whitelist_entry(alpha, draft("=XX="), Actor::System, t(1))
+        .await
+        .unwrap();
+    assert!(second.id > first.id);
+    let empty = WhitelistDraft {
+        name: None,
+        ip: None,
+        note: String::new(),
+    };
+    assert!(matches!(
+        store
+            .add_whitelist_entry(alpha, empty, Actor::System, t(2))
+            .await,
+        Err(StoreError::Invalid(_))
+    ));
+    assert_eq!(
+        store.whitelist(alpha).await.unwrap(),
+        [first.clone(), second.clone()]
+    );
+    assert!(store.whitelist(bravo).await.unwrap().is_empty());
+    assert!(
+        matches!(
+            store.remove_whitelist_entry(bravo, first.id).await,
+            Err(StoreError::NotFound(_))
+        ),
+        "another server's entry"
+    );
+
+    let profile_id = store
+        .create_profile(alpha, profile("Main"))
+        .await
+        .unwrap()
+        .id;
+    store.set_active_profile(alpha, profile_id).await.unwrap();
+    let spec = store.server_spec(alpha).await.unwrap();
+    assert_eq!(spec.whitelist.len(), 2);
+    assert_eq!(
+        spec.access().whitelist,
+        None,
+        "not enforced by this profile"
+    );
+
+    assert_eq!(
+        store.remove_whitelist_entry(alpha, first.id).await.unwrap(),
+        first
+    );
+    assert_eq!(store.whitelist(alpha).await.unwrap(), [second]);
+    store.delete_server(alpha).await.unwrap();
+    assert!(store.whitelist(alpha).await.unwrap().is_empty());
 }

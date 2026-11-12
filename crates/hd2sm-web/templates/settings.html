@@ -64,6 +64,40 @@
   </form>
 </section>
 
+<section class="panel" id="whitelist">
+  <h2>Whitelist</h2>
+  <p class="hint">Enforced while the active profile allows only whitelisted players (profile, "Who may play"). An entry with both a name and an IP needs both to match.</p>
+  {% if !whitelist.is_empty() %}
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Name</th><th>IP</th><th>Note</th><th>Added</th><th></th></tr></thead>
+    <tbody>
+    {% for e in whitelist %}
+    <tr>
+      <td>{{ e.name }}</td>
+      <td class="mono">{% if e.ip_hidden %}<span class="muted">hidden</span>{% else %}{{ e.ip }}{% endif %}</td>
+      <td>{{ e.note }}</td>
+      <td>{{ e.added }}</td>
+      <td><button class="small danger" hx-delete="/admin/api/servers/{{ slug }}/whitelist/{{ e.id }}" hx-swap="none" hx-confirm="Remove this entry?" data-done="Removed." data-then="reload">Remove</button></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  <form class="stack" hx-post="/admin/api/servers/{{ slug }}/whitelist" hx-swap="none" data-then="reload" data-done="Added to the whitelist.">
+    <div class="grid2">
+      <label>Player name <input name="name" maxlength="64" autocomplete="off"></label>
+      <label>IP address or range <input name="ip" class="mono" maxlength="18" autocomplete="off" placeholder="198.51.100.7 or 198.51.100.0/24"></label>
+    </div>
+    <div class="actions">
+      <label class="check"><input type="checkbox" name="contains"> Any name containing it (a clan tag; at least 3 characters)</label>
+    </div>
+    <label>Note <input name="note" maxlength="200" autocomplete="off"></label>
+    <div><button>Add</button></div>
+  </form>
+</section>
+
 <section class="panel">
   <h2>Watchdog</h2>
   <form class="stack" hx-put="/admin/api/servers/{{ slug }}/watchdog" hx-swap="none" data-done="Saved." data-then="reload">

@@ -128,7 +128,7 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
     let (snapshot, snapshot_receiver) = watch::channel(view.clone());
     let now = env.clock.now();
     let policy = spec.policy.clone();
-    let actor = Actor {
+    let mut actor = Actor {
         bans: BanMatcher::new(bans.iter().cloned(), now),
         announcer: Announcer::new(spec.announcements.clone()),
         backoff: Backoff::new(policy.backoff_initial, policy.backoff_max),
@@ -158,6 +158,7 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         implausible_reported: false,
         foreign_reply_reported: false,
     };
+    actor.tracker.set_access(actor.spec.access());
     let task = tokio::spawn(actor.run(receiver, adopt));
     ServerHandle {
         id,
@@ -766,6 +767,13 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             Some(Ok(PlayerTable::Slots(slots))) if is_plausible(&slots) => {
                 self.implausible_reported = false;
                 self.view.slots_unavailable = None;
+                let teams: std::collections::HashMap<&str, i32> = self
+                    .view
+                    .status
+                    .iter()
+                    .flat_map(|s| &s.players)
+                    .map(|p| (p.name.as_str(), p.team))
+                    .collect();
                 let observed = slots
                     .iter()
                     .map(|s| Observed {
@@ -773,6 +781,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                         name: s.name.clone(),
                         ip: s.ip,
                         in_game: s.in_game,
+                        team: teams.get(s.name.as_str()).copied(),
                     })
                     .collect();
                 self.view.slots = Some(slots);
@@ -803,6 +812,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                         ip: None,
                         // The status query cannot tell a loading player apart.
                         in_game: true,
+                        team: Some(p.team),
                     })
                     .collect()
             }
@@ -830,14 +840,28 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 name: player.name,
                 ip: player.ip,
             }),
-            Action::KickDeferred { player, ban } => self.emit(EventKind::KickDeferred {
+            Action::KickDeferred { player, cause } => self.emit(EventKind::KickDeferred {
                 name: player.name,
                 ip: player.ip,
-                ban,
+                rule: cause.rule(),
+                ban: cause.ban_id(),
             }),
+            Action::ClanWarn {
+                player,
+                clan,
+                messages,
+            } => {
+                for line in messages {
+                    self.send_command(ConsoleCmd::Asay(line)).await;
+                }
+                self.emit(EventKind::ClanWarned {
+                    name: player.name,
+                    side: clan.side,
+                });
+            }
             Action::Kick {
                 player,
-                ban,
+                cause,
                 messages,
                 attempt,
             } => {
@@ -856,7 +880,8 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                             self.emit(EventKind::PlayerKicked {
                                 name: player.name,
                                 ip: player.ip,
-                                ban: ban.id,
+                                rule: cause.rule(),
+                                ban: cause.ban_id(),
                                 attempt,
                             });
                         } else {
@@ -872,9 +897,10 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                     )),
                 }
             }
-            Action::KickFailed { player, ban } => self.emit(EventKind::KickFailed {
+            Action::KickFailed { player, cause } => self.emit(EventKind::KickFailed {
                 name: player.name,
-                ban,
+                rule: cause.rule(),
+                ban: cause.ban_id(),
             }),
         }
     }
@@ -921,6 +947,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
     async fn apply_profile(&mut self, profile: Profile) {
         let diff = diff_profiles(&self.spec.profile, &profile);
         self.spec.profile = profile;
+        self.tracker.set_access(self.spec.access());
         if self.view.state.is_up() {
             for (_, command) in &diff.hot {
                 self.send_command(command.clone()).await;
@@ -1019,6 +1046,10 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.spec.exe = spec.exe;
         self.spec.game_dir = spec.game_dir;
         self.spec.appeal_hint = spec.appeal_hint;
+        if spec.whitelist != self.spec.whitelist {
+            self.spec.whitelist = spec.whitelist;
+            self.tracker.set_access(self.spec.access());
+        }
         self.spec.name = spec.name.clone();
         self.view.name = spec.name;
         if spec.desired != self.spec.desired {

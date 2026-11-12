@@ -140,6 +140,7 @@ impl Rig {
             announcements: Announcements::default(),
             schedules: Vec::new(),
             appeal_hint: None,
+            whitelist: Vec::new(),
         }
     }
 
@@ -618,7 +619,8 @@ async fn banned_players_are_kicked_until_the_ban_ends() {
     assert!(events.contains(&EventKind::PlayerKicked {
         name: "Griefer".into(),
         ip: Some(Ipv4Addr::new(198, 51, 100, 9)),
-        ban: BanId(1),
+        rule: hd2sm_core::access::KickRule::Ban,
+        ban: Some(BanId(1)),
         attempt: 1,
     }));
     assert!(

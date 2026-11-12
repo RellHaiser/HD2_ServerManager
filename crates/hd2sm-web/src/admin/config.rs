@@ -132,6 +132,30 @@ pub fn merge_profile(base: &Profile, body: Value) -> ApiResult<Profile> {
     for key in ["id", "active", "has_password", "has_admin_pass"] {
         changes.remove(key);
     }
+    // The profile form sends clan mode as flat fields; API clients may send `clan` itself.
+    let tag = changes.remove("clan_tag");
+    let side = changes.remove("clan_side");
+    let grace = changes.remove("clan_grace_seconds");
+    if let Some(enabled) = changes.remove("clan_enabled") {
+        let clan = if enabled.as_bool() == Some(true) {
+            let mut clan = serde_json::Map::new();
+            clan.insert(
+                "tag".into(),
+                tag.unwrap_or_else(|| Value::String(String::new())),
+            );
+            clan.insert(
+                "side".into(),
+                side.unwrap_or_else(|| Value::String("axis".into())),
+            );
+            if let Some(grace) = grace {
+                clan.insert("grace_seconds".into(), grace);
+            }
+            Value::Object(clan)
+        } else {
+            Value::Null
+        };
+        changes.insert("clan".into(), clan);
+    }
     merged.extend(changes);
     serde_json::from_value(Value::Object(merged))
         .map_err(|e| ApiError::bad_request(format!("invalid profile: {e}")))

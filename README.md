@@ -49,7 +49,12 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
 - **Step 3b, ban workflow:** bans can be extended or made permanent (admin site, API and CLI), listed as
   "ending within a day", and given an end date and time. The ban form offers common reasons and the
   ones in use. When a timed ban ends, an event records it.
-- **Next:** 3c, the whitelist and clan mode. Then importers, and a real-server check with a game client.
+- **Step 3c, whitelist and clan mode:** each server has a whitelist (names, clan tags, IP ranges). A
+  profile can let only whitelisted players in, and can turn on clan mode: a player without the clan tag
+  on the clan's side is warned, then kicked. Which team number is which side still needs checking on a
+  real server.
+- **Next:** 3d, importers for ServerManager and spectre configurations. Then a real-server check with a
+  game client (3e).
 
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and

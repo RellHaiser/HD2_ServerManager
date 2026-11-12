@@ -85,9 +85,10 @@ fn ended(visit: &VisitView) -> String {
     match visit.ended {
         None => "on now".into(),
         Some(VisitEnd::Left) => "left".into(),
-        Some(VisitEnd::Kicked) => match visit.kicked_ban {
-            Some(ban) => format!("kicked (ban #{})", ban.0),
-            None => "kicked".into(),
+        Some(VisitEnd::Kicked) => match (visit.kick_rule, visit.kicked_ban) {
+            (_, Some(ban)) => format!("kicked (ban #{})", ban.0),
+            (Some(rule), None) => format!("kicked ({})", rule.label()),
+            (None, None) => "kicked".into(),
         },
         Some(VisitEnd::ServerStopped) => "server stopped".into(),
         Some(VisitEnd::Unknown) => "unknown (hd2sm restarted)".into(),

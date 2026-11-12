@@ -7,6 +7,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::Response;
+use hd2sm_core::access::Side;
 use hd2sm_core::config::AnnounceMode;
 use hd2sm_core::console::{Password, SessionName};
 use hd2sm_core::model::{Difficulty, Domain, Profile, Style, VoiceCodec};
@@ -141,6 +142,12 @@ struct ProfileEditPage {
     catalog: Vec<CatalogEntry>,
     catalog_found: bool,
     issues: Vec<IssueView>,
+    whitelist_only: bool,
+    whitelist_count: usize,
+    clan_on: bool,
+    clan_tag: String,
+    clan_sides: Vec<Choice>,
+    clan_grace: u16,
 }
 
 fn number(key: &'static str, label: &'static str, value: u16, hint: &'static str) -> NumberField {
@@ -161,12 +168,19 @@ fn flag(key: &'static str, label: &'static str, checked: bool) -> BoolField {
 }
 
 async fn edit_page(
+    admin: &Admin,
     me: &SignedIn,
     server: &ServerRecord,
     id: Option<i64>,
     profile: &Profile,
 ) -> ProfileEditPage {
     let catalog = catalog(server).await;
+    let whitelist_count = admin
+        .store()
+        .whitelist(server.id)
+        .await
+        .map(|w| w.len())
+        .unwrap_or_default();
     let issues = if id.is_some() {
         check(profile, catalog.as_ref()).unwrap_or_default()
     } else {
@@ -292,6 +306,18 @@ async fn edit_page(
             flag("team_lives", "Team lives (cooperative)", p.team_lives),
         ],
         rotation: p.rotation.iter().map(|m| m.as_str().to_owned()).collect(),
+        whitelist_only: p.whitelist_only,
+        whitelist_count,
+        clan_on: p.clan.is_some(),
+        clan_tag: p.clan.as_ref().map(|c| c.tag.clone()).unwrap_or_default(),
+        clan_sides: choices(
+            &[(Side::Axis, "Axis"), (Side::Allied, "Allied")],
+            p.clan.as_ref().map_or(Side::Axis, |c| c.side),
+        ),
+        clan_grace: p
+            .clan
+            .as_ref()
+            .map_or(hd2sm_core::access::CLAN_GRACE_DEFAULT, |c| c.grace_seconds),
         catalog_found: catalog.is_some(),
         catalog: catalog
             .map(|c| {
@@ -319,7 +345,7 @@ pub(crate) async fn profile(
         let server = configurable(&admin, &me, &slug).await?;
         if id == "new" {
             let profile = crate::admin::config::new_profile(&server);
-            return Ok(edit_page(&me, &server, None, &profile).await);
+            return Ok(edit_page(&admin, &me, &server, None, &profile).await);
         }
         let number: i64 = id
             .parse()
@@ -335,7 +361,7 @@ pub(crate) async fn profile(
             }
             Err(error) => return Err(error.into()),
         };
-        Ok::<_, ApiError>(edit_page(&me, &server, Some(number), &record.profile).await)
+        Ok::<_, ApiError>(edit_page(&admin, &me, &server, Some(number), &record.profile).await)
     };
     match page.await {
         Ok(page) => render(&page),
@@ -382,6 +408,16 @@ struct SettingsPage {
     schedules: Vec<ScheduleRow>,
     days: Vec<DayChoice>,
     w: WatchdogForm,
+    whitelist: Vec<WhitelistRow>,
+}
+
+pub(crate) struct WhitelistRow {
+    pub id: i64,
+    pub name: String,
+    pub ip: String,
+    pub ip_hidden: bool,
+    pub note: String,
+    pub added: String,
 }
 
 fn schedule_text(schedule: &hd2sm_core::schedule::RestartSchedule) -> String {
@@ -425,6 +461,31 @@ pub(crate) async fn settings(
     let server = match configurable(&admin, &me, &slug).await {
         Ok(server) => server,
         Err(error) => return error_page(Some(&me), error),
+    };
+    let whitelist = match admin.store().whitelist(server.id).await {
+        Ok(entries) => entries
+            .into_iter()
+            .map(|entry| {
+                let view = crate::admin::access::entry_view(&me, server.id, entry);
+                let e = view.entry;
+                WhitelistRow {
+                    id: e.id,
+                    name: e
+                        .name
+                        .as_ref()
+                        .map(|n| match n.mode() {
+                            hd2sm_core::bans::NameMode::Exact => n.value().to_owned(),
+                            hd2sm_core::bans::NameMode::Contains => format!("*{}*", n.value()),
+                        })
+                        .unwrap_or_default(),
+                    ip: e.ip.map(|ip| ip.to_string()).unwrap_or_default(),
+                    ip_hidden: view.ip_hidden,
+                    note: e.note,
+                    added: super::format::when(e.added_at),
+                }
+            })
+            .collect(),
+        Err(error) => return error_page(Some(&me), error.into()),
     };
     let s = &server.settings;
     let optional =
@@ -476,5 +537,6 @@ pub(crate) async fn settings(
             crash_minutes: (policy.crash_loop.within.as_secs() / 60).max(1),
             stop_grace: policy.stop_grace.as_secs(),
         },
+        whitelist,
     })
 }

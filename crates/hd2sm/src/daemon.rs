@@ -386,14 +386,19 @@ async fn apply(store: &Store, event: &Event) {
         EventKind::PlayerKicked {
             name,
             ip,
+            rule,
             ban,
             attempt,
         } => {
             tracing::info!(server = server.0, "{detail}");
             if *attempt == 1 {
-                match store.record_ban_hit(*ban, server, event.at).await {
+                let hit = match ban {
+                    Some(ban) => store.record_ban_hit(*ban, server, event.at).await,
+                    None => Ok(()),
+                };
+                match hit {
                     Ok(()) => store
-                        .player_kicked(server, name.clone(), *ip, *ban)
+                        .player_kicked(server, name.clone(), *ip, *rule, *ban)
                         .await
                         .map(drop),
                     Err(error) => Err(error),

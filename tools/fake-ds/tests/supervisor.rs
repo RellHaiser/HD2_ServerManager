@@ -103,6 +103,7 @@ async fn supervises_fake_ds_end_to_end() {
         announcements: Announcements::default(),
         schedules: Vec::new(),
         appeal_hint: Some("Appeal: example.org".into()),
+        whitelist: Vec::new(),
     };
     supervisor.add(spec, UdpProbe::default(), None).unwrap();
     let snapshots = supervisor.server(SERVER).unwrap().watch();

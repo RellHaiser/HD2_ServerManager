@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
+use hd2sm_core::access::KickRule;
 use hd2sm_core::bans::normalize_name;
 use hd2sm_core::model::{BanId, ServerId};
 use jiff::Timestamp;
@@ -45,6 +46,8 @@ pub struct PlayerSession {
     pub joined_at: Timestamp,
     pub left_at: Option<Timestamp>,
     pub ended: Option<VisitEnd>,
+    /// Why the player was kicked during the visit (the first kick).
+    pub kick_rule: Option<KickRule>,
     pub kicked_ban: Option<BanId>,
 }
 
@@ -69,7 +72,8 @@ pub struct Alias {
     pub last_seen: Timestamp,
 }
 
-const COLUMNS: &str = "id, server_id, name, ip, slot, joined_at, left_at, ended, kicked_ban";
+const COLUMNS: &str =
+    "id, server_id, name, ip, slot, joined_at, left_at, ended, kicked_ban, kick_rule";
 
 /// The latest open visit of a player: `?1` server, `?2` name key, `?3` IP or NULL (an unknown IP on either
 /// side matches).
@@ -95,6 +99,10 @@ fn session_from_row(row: &Row<'_>) -> Result<PlayerSession, StoreError> {
             .map(enum_from)
             .transpose()?,
         kicked_ban: row.get::<_, Option<i64>>(8)?.map(BanId),
+        kick_rule: row
+            .get::<_, Option<String>>(9)?
+            .map(enum_from)
+            .transpose()?,
     })
 }
 
@@ -158,7 +166,7 @@ impl Store {
             let changed = c.execute(
                 &format!(
                     "UPDATE player_sessions
-                     SET left_at = ?4, ended = CASE WHEN kicked_ban IS NULL THEN ?5 ELSE ?6 END
+                     SET left_at = ?4, ended = CASE WHEN kick_rule IS NULL THEN ?5 ELSE ?6 END
                      WHERE id = ({OPEN_VISIT})"
                 ),
                 params![
@@ -175,23 +183,27 @@ impl Store {
         .await
     }
 
-    /// A banned player was kicked: their open visit is marked with the ban (the first kick's ban stays).
+    /// A player was kicked: their open visit is marked with why, and the ban for a ban (the first kick's
+    /// reason stays).
     pub async fn player_kicked(
         &self,
         server: ServerId,
         name: String,
         ip: Option<Ipv4Addr>,
-        ban: BanId,
+        rule: KickRule,
+        ban: Option<BanId>,
     ) -> Result<bool, StoreError> {
         self.run(move |c, _| {
             let key = normalize_name(&name);
             let ip = ip.map(|ip| ip.to_string());
             let changed = c.execute(
                 &format!(
-                    "UPDATE player_sessions SET kicked_ban = IFNULL(kicked_ban, ?4)
+                    "UPDATE player_sessions
+                     SET kicked_ban = CASE WHEN kick_rule IS NULL THEN ?4 ELSE kicked_ban END,
+                         kick_rule = IFNULL(kick_rule, ?5)
                      WHERE id = ({OPEN_VISIT})"
                 ),
-                params![server.0, key, ip, ban.0],
+                params![server.0, key, ip, ban.map(|b| b.0), enum_text(&rule)?],
             )?;
             Ok(changed > 0)
         })

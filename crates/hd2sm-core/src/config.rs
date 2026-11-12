@@ -26,6 +26,19 @@ pub struct ServerSpec {
     pub schedules: Vec<RestartSchedule>,
     /// Extra line shown to banned players, e.g. where to appeal.
     pub appeal_hint: Option<String>,
+    /// The server's whitelist entries (enforced when the profile has `whitelist_only`).
+    #[serde(default)]
+    pub whitelist: Vec<crate::access::WhitelistEntry>,
+}
+
+impl ServerSpec {
+    /// What the server enforces besides bans.
+    pub fn access(&self) -> crate::access::AccessRules {
+        crate::access::AccessRules {
+            whitelist: self.profile.whitelist_only.then(|| self.whitelist.clone()),
+            clan: self.profile.clan.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

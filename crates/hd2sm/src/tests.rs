@@ -292,6 +292,97 @@ async fn stored_bans_kick_and_count_hits() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_whitelist_keeps_strangers_out() {
+    use hd2sm_core::access::{KickRule, WhitelistDraft};
+
+    let rig = Rig::new().await;
+    let active = rig
+        .store
+        .server(rig.server)
+        .await
+        .unwrap()
+        .active_profile
+        .unwrap();
+    let mut members_only = profile();
+    members_only.whitelist_only = true;
+    rig.store
+        .update_profile(active, members_only)
+        .await
+        .unwrap();
+    let entry = |mode, name: &str| WhitelistDraft {
+        name: Some(NameMatcher::new(mode, name).unwrap()),
+        ip: None,
+        note: String::new(),
+    };
+    rig.store
+        .add_whitelist_entry(
+            rig.server,
+            entry(NameMode::Contains, "[TAG]"),
+            Actor::System,
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let daemon = rig.daemon().await;
+    wait(1).await;
+    rig.set_players(&[
+        (0, "[TAG] Ace", [192, 0, 2, 1]),
+        (1, "Stranger", [192, 0, 2, 2]),
+    ]);
+    wait(6).await;
+    assert!(
+        rig.typed().contains(&"kickplayer 1".to_owned()),
+        "{:?}",
+        rig.typed()
+    );
+    assert!(!rig.typed().contains(&"kickplayer 0".to_owned()));
+    assert!(
+        rig.typed()
+            .contains(&"asay Stranger: whitelisted players only".to_owned()),
+        "{:?}",
+        rig.typed()
+    );
+    rig.set_players(&[(0, "[TAG] Ace", [192, 0, 2, 1])]);
+    wait(6).await;
+    let visits = rig.visits().await;
+    let stranger = visits.iter().find(|v| v.name == "Stranger").unwrap();
+    assert_eq!(
+        (stranger.ended, stranger.kick_rule, stranger.kicked_ban),
+        (Some(VisitEnd::Kicked), Some(KickRule::Whitelist), None)
+    );
+
+    // Added to the whitelist while the server runs: the reconciler passes it on.
+    rig.store
+        .add_whitelist_entry(
+            rig.server,
+            entry(NameMode::Exact, "Stranger"),
+            Actor::System,
+            jiff::Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    daemon.reconcile().await.unwrap();
+    let kicks = rig
+        .typed()
+        .iter()
+        .filter(|l| l.starts_with("kickplayer"))
+        .count();
+    rig.set_players(&[
+        (0, "[TAG] Ace", [192, 0, 2, 1]),
+        (1, "Stranger", [192, 0, 2, 2]),
+    ]);
+    wait(20).await;
+    assert_eq!(
+        rig.typed()
+            .iter()
+            .filter(|l| l.starts_with("kickplayer"))
+            .count(),
+        kicks
+    );
+    daemon.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_two_minute_ban_lifts_on_its_own() {
     let rig = Rig::new().await;
     let daemon = rig.daemon().await;
