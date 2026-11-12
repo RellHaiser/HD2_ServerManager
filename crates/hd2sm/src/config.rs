@@ -5,6 +5,8 @@
 //! [paths]
 //! data = "C:\\ProgramData\\hd2sm"   # database, logs, backups; default: "data" next to this file
 //! exe_profiles = "exe_profiles.toml" # extra server builds; relative paths are relative to `data`
+//! instances = "instances"            # servers' own game folders (default); keep it on the same NTFS
+//!                                    # volume as the base installs so instances are hard links
 //!
 //! [api]
 //! bind = "127.0.0.1:8730"            # the control API for scripts on this machine: loopback only
@@ -49,6 +51,7 @@ struct File {
 struct PathsSection {
     data: Option<PathBuf>,
     exe_profiles: Option<PathBuf>,
+    instances: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -151,6 +154,8 @@ pub struct AdminSettings {
 pub struct Settings {
     pub data_dir: PathBuf,
     pub exe_profiles: Option<PathBuf>,
+    /// Where servers' instance folders are built (`<instances>\<server>\game`).
+    pub instances_dir: PathBuf,
     pub api_bind: SocketAddr,
     pub admin: AdminSettings,
     pub log_level: String,
@@ -203,9 +208,11 @@ impl Settings {
         };
         let in_data = |p: PathBuf| if p.is_absolute() { p } else { data_dir.join(p) };
         let exe_profiles = file.paths.exe_profiles.map(in_data);
+        let instances_dir = in_data(file.paths.instances.unwrap_or_else(|| "instances".into()));
         let admin = Self::admin(file.admin, file.api.bind, &in_data)?;
         Ok(Self {
             exe_profiles,
+            instances_dir,
             api_bind: file.api.bind,
             admin,
             log_level: file.log.level,
@@ -322,6 +329,10 @@ mod tests {
         );
         assert_eq!(settings.api_bind.to_string(), "127.0.0.1:8730");
         assert_eq!(settings.exe_profiles, None);
+        assert_eq!(
+            settings.instances_dir,
+            Path::new("conf").join("data").join("instances")
+        );
         assert_eq!(settings.log_level, "info");
         let admin = &settings.admin;
         assert_eq!(admin.bind.to_string(), "127.0.0.1:8443");
@@ -337,6 +348,7 @@ mod tests {
             [paths]
             data = "state"
             exe_profiles = "profiles.toml"
+            instances = 'H:\hd2sm\instances'
             [api]
             bind = "[::1]:9000"
             [admin]
@@ -353,6 +365,9 @@ mod tests {
         "#;
         let settings = parse(text).unwrap();
         assert_eq!(settings.data_dir, Path::new("conf").join("state"));
+        if cfg!(windows) {
+            assert_eq!(settings.instances_dir, Path::new(r"H:\hd2sm\instances"));
+        }
         assert_eq!(
             settings.exe_profiles,
             Some(Path::new("conf").join("state").join("profiles.toml"))

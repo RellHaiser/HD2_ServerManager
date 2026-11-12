@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 7);
+        assert_eq!(store.schema_version().await.unwrap(), 8);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 7);
+    assert_eq!(store.schema_version().await.unwrap(), 8);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 7
+            known: 8
         })
     ));
 }
@@ -1210,4 +1210,71 @@ async fn base_installs_keep_their_manifest() {
         store.delete_base_install(base.id).await,
         Err(StoreError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn instances_move_their_server_and_hold_their_base() {
+    use hd2sm_core::instance::FileEntry;
+    use hd2sm_store::NewInstance;
+
+    let store = memory().await;
+    let alpha = store.create_server(server("alpha", 11001)).await.unwrap();
+    let file = FileEntry {
+        path: "HD2DS_SabreSquadron.exe".into(),
+        size: 100,
+        sha256: "ab".repeat(32),
+    };
+    let base = store
+        .add_base_install(
+            "Vanilla".into(),
+            PathBuf::from("D:/HD2/Vanilla"),
+            vec![],
+            vec![file],
+            true,
+            t(0),
+        )
+        .await
+        .unwrap();
+    assert_eq!(store.instance(alpha.id).await.unwrap(), None);
+
+    let build = |files: u64, linked: u64| NewInstance {
+        base_id: base.id,
+        path: PathBuf::from("D:/hd2sm/instances/alpha"),
+        game_dir: PathBuf::from("D:/hd2sm/instances/alpha/game"),
+        files,
+        bytes: 100,
+        linked,
+    };
+    let first = store
+        .save_instance(alpha.id, build(1, 1), t(10))
+        .await
+        .unwrap();
+    assert_eq!(first.base_name, "Vanilla");
+    assert_eq!((first.files, first.linked, first.built_at), (1, 1, t(10)));
+    assert_eq!(
+        store.server(alpha.id).await.unwrap().settings.game_dir,
+        PathBuf::from("D:/hd2sm/instances/alpha/game"),
+        "the server runs from its instance now"
+    );
+
+    let again = store
+        .save_instance(alpha.id, build(1, 0), t(20))
+        .await
+        .unwrap();
+    assert_eq!((again.linked, again.built_at), (0, t(20)), "replaced");
+    assert_eq!(store.instances().await.unwrap(), vec![again.clone()]);
+    assert_eq!(store.instance(alpha.id).await.unwrap(), Some(again));
+
+    assert!(matches!(
+        store.delete_base_install(base.id).await,
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        store.save_instance(ServerId(999), build(1, 1), t(30)).await,
+        Err(StoreError::NotFound(_))
+    ));
+
+    store.delete_server(alpha.id).await.unwrap();
+    assert!(store.instances().await.unwrap().is_empty());
+    store.delete_base_install(base.id).await.unwrap();
 }

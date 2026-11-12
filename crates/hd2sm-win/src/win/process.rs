@@ -61,6 +61,9 @@ impl DsHost for WinHost {
             return Err(HostError::NotFound(exe.display().to_string()));
         }
         let layout = self.layout_for(&exe);
+        // Before the server can start DirectPlay's helper with its game folder as working directory,
+        // which would keep that folder from being rebuilt while any server runs (`directplay`).
+        super::directplay::ensure_helper();
         let application = wide(&exe);
         let directory = wide(&request.game_dir);
         let mut command_line = wide(format!("\"{}\" {}", exe.display(), request.args.join(" ")));

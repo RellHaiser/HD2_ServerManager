@@ -170,9 +170,20 @@ impl Store {
         .await
     }
 
-    /// Forgets a base install (its files on disk are not touched).
+    /// Forgets a base install (its files on disk are not touched). Refused while instances are built from
+    /// it: they link to its files.
     pub async fn delete_base_install(&self, id: i64) -> Result<(), StoreError> {
         self.run(move |c, _| {
+            let instances: i64 = c.query_row(
+                "SELECT COUNT(*) FROM instances WHERE base_id = ?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            if instances > 0 {
+                return Err(StoreError::Conflict(format!(
+                    "{instances} server instance(s) are built from it; rebuild them from another base install first"
+                )));
+            }
             let changed = c.execute("DELETE FROM base_installs WHERE id = ?1", [id])?;
             if changed == 0 {
                 return Err(StoreError::NotFound(format!("base install {id}")));

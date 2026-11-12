@@ -43,6 +43,10 @@ pub async fn dispatch(settings: Settings, command: Command) -> anyhow::Result<()
             let store = app::open_store(&settings).await?;
             crate::base_commands::run(&settings, &store, command).await
         }
+        Command::Instance(command) => {
+            let store = app::open_store(&settings).await?;
+            crate::instance_commands::run(&settings, &store, command).await
+        }
         other => Err(crate::cli::planned(&other).unwrap_or_else(|| anyhow!("unknown command"))),
     }
 }
@@ -213,7 +217,7 @@ async fn profile(store: &Store, command: ProfileCommand) -> anyhow::Result<()> {
 }
 
 /// Host-local time to the second, for the operator at the console.
-fn local(at: Timestamp) -> String {
+pub(crate) fn local(at: Timestamp) -> String {
     at.to_zoned(TimeZone::system())
         .strftime("%Y-%m-%d %H:%M:%S")
         .to_string()

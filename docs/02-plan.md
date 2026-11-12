@@ -509,30 +509,45 @@ Listing: `bans.view` lists every ban; without it, a user lists the bans of the s
 ```
 <data>\base\<id>\                     (or a registered external path) pristine install, files set read-only
 <data>\mods\<mod>\<version>\          server.zip, optional client.zip, mod.json
-<data>\instances\<server-slug>\
+<instances>\<server-slug>\          paths.instances in hd2sm.toml, default <data>\instances
     game\                             HD2DS_SabreSquadron.exe + data (hard links + overlay copies)
     game\hd2sm_start.txt              generated per start
-    instance.json                     manifest: base id + hash, mods + order, every file → source + hash
+    instance.json                     manifest: the base as it was, every file → source, hash, link or copy
 ```
 
 ### 8.2 Building an instance (server must be stopped)
 
-1. Create `game.new\`. For each base file: `CreateHardLinkW` if the instance root is on the same NTFS volume
-   (checked by `doctor`), otherwise copy. Files the DS writes (from spike S2, listed in the exe profile) are
-   always copied. Seen so far (live check), both in the game folder:
+1. Create `game.new\`. For each base file: a hard link if the instances folder is on the same volume and
+   the file system can link (checked by `doctor`), otherwise a copy. Each placed file is read again and
+   compared with the base's manifest; if the base changed since it was scanned, the build stops and
+   nothing changes. Files the server writes while it runs are **not taken from the base** at all (a base
+   may hold them from an earlier run) and verify ignores them. Seen so far (live checks), in the game folder:
    - `log.txt`: the engine log, rewritten at each start.
    - `XDServer_<port>.txt`: its settings with the password, present while it runs, deleted on `quit`, left
      behind after a kill or crash.
+   - `hd2sm_start.txt`: hd2sm's start script.
 2. Apply each mod's `server.zip` in order: validate every entry (no absolute paths, no `..`, no `:` alternate
    streams, no reserved device names, length limits), **unlink** any existing target before writing a fresh
    file (never write through a hard link), record overwrites between mods as conflicts shown in the UI.
-3. Write the manifest, swap `game.new` → `game` atomically (rename; keep `game.old` until success).
+3. Swap `game.new` → `game` (renames; `game` becomes `game.old` until the new folder is in place, then
+   `game.old` is deleted), write the manifest. A rename that Windows refuses because a file inside is in use
+   is retried for 5 s (a virus scanner may hold a file the server just wrote); if it still fails, `game.new`
+   is removed and the server's folder is as it was.
 4. Parse the instance's `mpmaplist.txt` into `map_catalog` (spectre's style tags), validate every profile's
    rotation against it, flag missing maps.
 
 Protection: base files carry the read-only attribute (shared by all links), so a DS that tries to modify a
-linked file in place fails loudly instead of corrupting the base and every other instance. `verify` re-hashes
-an instance against its manifest (drift detection). Vanilla servers get an instance with no mods.
+linked file in place fails loudly instead of corrupting the base and every other instance. The real server
+runs from read-only links (Phase 4b, `docs/04-live-check.md` run 6). Because the attribute belongs to the
+file, not the link, old instances are deleted with `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE`
+(Windows 10 1809 / Server 2019 or later), never by clearing the attribute. `verify` re-hashes an instance
+against its manifest (drift detection). Vanilla servers get an instance with no mods.
+
+**DirectPlay's helper** (run 6): a hosting server starts `dpnsvr.exe` when none runs, and the helper inherits
+the server's working directory, its game folder. The helper is shared by all DirectPlay programs and stays
+until about 20 s after the last one leaves, so that server's instance could not be renamed or rebuilt while
+any server ran. hd2sm starts the helper itself, from its own system folder, before each server launch
+(unless one runs already); the servers then use that one.
 
 ### 8.3 Mod packages
 
@@ -1031,8 +1046,8 @@ Steps:
 | Step | Contents | State |
 |---|---|---|
 | 4a Base installs | Core `instance`: file entries (relative `/` path, size, SHA-256), the base install record, the exes found and their builds, `drift` (missing, changed, added; paths compared without case). `hd2sm-win::files`: scanning a folder (every file hashed, links refused), setting and clearing read-only. Store schema 7: `base_installs` and `base_files`. `hd2sm base add <name> <folder>` (refuses folders inside the data folder or another base, needs a server exe at the top, sets the files read-only unless `--no-protect`), `list`, `verify` (drift, changes nothing), `rescan` (records the folder as it is), `remove` (refused while a server runs from it; `--unprotect` clears the attribute). Audited as done at the host. API `GET /admin/api/base-installs` and a Base installs page (`install.base_installs`), read-only: registering scans the host's disk, so it stays with the CLI for now. Tests: drift, scanning and read-only, store, page and API, matrix 98 routes. Tried on a scratch copy of fake-ds: registered, read-only enforced, drift reported, rescan, remove with `--unprotect`. | **done 2026-11-12** |
-| 4b Instances | Instance builder (`hd2sm-win`: NTFS hard links with `CreateHardLinkW`, copies across volumes and for the files the server writes, `game.new` → `game` swap keeping `game.old` until it succeeds), `instance.json` manifest (base, every file with its source and hash), verify (re-hash against the manifest: drift, missing and extra files). `hd2sm instance build|verify <server>` (server stopped), the server's folder moves to the instance. Doctor: instance root on the same NTFS volume as the base. | next |
-| 4c Mod library | Mods and versions (`mods`, `mod_versions`): register from a folder (CLI) or upload a zip (web, `mods.manage`); validation (no absolute paths, `..`, alternate streams, reserved names, length limits), executable content refused from the web, size and zip-bomb limits; client package (same zip, separate zip or an https URL); hashes and sizes. | planned |
+| 4b Instances | Core `instance`: the `instance.json` manifest (format 1: the base as it was, every file with its source, hash and whether it is a link), the files a server writes while it runs (`log.txt`, `XDServer_*.txt`, `hd2sm_start.txt`: never taken from the base, ignored by verify). `hd2sm-win::instances`: build into `game.new` with hard links (copies across volumes or with `--copy`), every placed file re-read and checked against the base's manifest, swap via `game.old` (renames retried for 5 s), deleting links without clearing the shared read-only attribute, volume and link-count checks. `win::directplay`: DirectPlay's helper `dpnsvr.exe` is started from its own folder before each server launch (found on the real server: it kept the first server's game folder open). Store schema 8: `instances` (a server's base, folder, counts, build time); a base install with instances cannot be removed (also no longer unprotected first). `hd2sm instance build <server> [--base <name>] [--copy]` (server stopped; the server's folder moves to the instance), `verify`, `list`; `[paths] instances` in `hd2sm.toml`. Doctor: per base, whether instances can be links; per server, its instance. SHA-256 optimised in dev builds. Times in `base`/`instance` output are local. Tests: core, build/rebuild/remove keeping the base protected, a changed base refused, a held file during the swap, store, the CLI flow; an ignored live test (`HD2SM_LIVE_GAME_DIR`). Tried on the real install (run 6): 585 links, the real server ran from them, verify and rebuild. | **done 2026-11-12** |
+| 4c Mod library | (next) Mods and versions (`mods`, `mod_versions`): register from a folder (CLI) or upload a zip (web, `mods.manage`); validation (no absolute paths, `..`, alternate streams, reserved names, length limits), executable content refused from the web, size and zip-bomb limits; client package (same zip, separate zip or an https URL); hashes and sizes. | planned |
 | 4d Mods on servers | Per-server mod list and order, applied as overlays when the instance is built (unlink before writing, conflicts between mods recorded and shown), the instance's own map catalogue from its `mpmaplist.txt`, rebuild workflow (stop, rebuild, start) and an Instance tab. | planned |
 | 4e Real-host acceptance | A vanilla and a modded server at the same time on the real host; the vanilla instance verifies identical to the base; removing the mod and rebuilding restores vanilla. Needs the user and a mod to test with. | planned |
 

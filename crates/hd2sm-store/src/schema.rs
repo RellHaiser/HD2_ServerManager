@@ -204,6 +204,18 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (base_id, path)
     ) STRICT, WITHOUT ROWID;
     "#,
+    // 8: instances (Phase 4b): the base install each server's own game folder was built from. A base
+    // install cannot be forgotten while instances link to it.
+    r#"
+    CREATE TABLE instances (
+        server_id INTEGER PRIMARY KEY REFERENCES servers (id) ON DELETE CASCADE,
+        base_id   INTEGER NOT NULL REFERENCES base_installs (id) ON DELETE RESTRICT,
+        path      TEXT NOT NULL,
+        data      TEXT NOT NULL,
+        built_at  INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX instances_by_base ON instances (base_id);
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

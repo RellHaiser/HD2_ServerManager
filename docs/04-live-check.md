@@ -3,7 +3,32 @@
 Status: **done (2026-11-11): Part A in runs 1–2, Part B and C in run 3.** The ban-enforcement finding from
 run 3 is fixed in hd2sm and passed a retest with the game client (run 4, at the end of "Run 3"). **Run 5
 (2026-11-12)** is the Phase 3 acceptance (3e): bans by name, IP and both, a 2-minute ban, a name with a
-space, and clan mode sides. All passed.
+space, and clan mode sides. All passed. **Run 6** (no client) tried Phase 4b's instances on the real server
+and found DirectPlay's helper holding a game folder open.
+
+## Run 6 (2026-11-12): instances on the real server (Phase 4b, no client)
+
+Setup: the scratch copy `H:\HD2_LiveCheck` from run 5 (586 files including run 5's `log.txt`), registered
+as base install `vanilla` (its files are now read-only); `paths.instances = H:\hd2sm_instances_check`, so on
+the same NTFS volume; server `live` stopped. The server was started by hand in LAN mode (`domain local`,
+never listed) wherever it had to run.
+
+| Step | Result |
+|---|---|
+| `hd2sm base add` | 586 files, 2.9 GB hashed in 1 min 47 s with a debug build: SHA-256 was unoptimised in dev builds, now fixed. |
+| `hd2sm doctor` | "Instances from vanilla: hard links: H:\hd2sm_instances_check is on the same NTFS volume". |
+| `hd2sm instance build live --base vanilla` | 585 hard links (`log.txt` left out), every file re-read and matched, 95 s with the slow hash; the server's folder moved to `H:\hd2sm_instances_check\live\game`. |
+| `hd2sm instance verify live` | All 585 files match, 5 s with the optimised hash (partly from the disk cache). |
+| The real server from read-only links | `Creating H&D2 Server v1.12`, `Loading mission Alps3`, `Game running`; `quit` exits with code 1. It wrote only `log.txt`, which verify ignores; my start script showed as "added". |
+| Rebuild right after the server quit | **Failed** three times out of three: "the process cannot access the file because it is being used by another process" when renaming `game` to `game.old`, even after 5 s of retries. It worked when run again a minute later. |
+| Cause | The server starts DirectPlay's helper `C:\WINDOWS\SysWOW64\dpnsvr.exe` (command line `"dpnsvr.exe"`), whose working directory is the server's game folder, read from its process environment block: `H:\hd2sm_instances_check\live\game\`. It lives until about 20–25 s after the last DirectPlay program exits, is shared by all of them (a second server start reused the running one), and Windows cannot rename a folder that is a process's working directory. So with several servers, the folder of whichever started the helper stays locked while any runs. |
+| Fix tried by hand | `dpnsvr.exe` started from `C:\Windows\SysWOW64` first (0.5 s or 1 s before the server): the server used it (one helper), hosted, and its folder could be renamed straight after `quit`. A helper with no clients exits by itself after about 20 s. |
+| Fix in hd2sm | `WinHost` starts the helper from its own folder before each launch unless one runs. The ignored live test `live_directplay` (`HD2SM_LIVE_GAME_DIR`) launches the server through `WinHost`, quits it and renames the folder at once: **passed**. |
+| Swap retries | Kept (5 s) for files held briefly by other programs; a failed swap now removes `game.new` and leaves the folder as it was. |
+| Base after all this | `hd2sm base verify vanilla`: all 586 files match. Its files stay read-only; a file's link count goes back to 2 (base and instance) after each rebuild. |
+
+Not covered here: running under `hd2sm run` from an instance (it needs `domain internet`, so a public
+listing), a second volume (copies), mods (4c/4d) and two servers at once (4e).
 
 ## Run 5 (2026-11-12): Phase 3 acceptance (3e)
 

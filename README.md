@@ -66,7 +66,12 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   file is listed with its SHA-256, the server exes and their builds are recorded, and the files are set
   read-only. `hd2sm base verify` shows what changed since; `rescan` and `remove` do the rest. The admin
   site lists them (Base installs page).
-- **Next:** 4b, building each server's own instance folder from a base install with hard links.
+- **Step 4b, instances:** `hd2sm instance build <server> --base <name>` gives a stopped server its own
+  game folder: hard links to the base install's files (no extra disk space; copies when the folder is on
+  another drive), with `instance.json` listing every file. The server then runs from it. `hd2sm instance
+  verify` re-reads every file and shows what changed; a rebuild puts the folder back as the base has it.
+  Set `[paths] instances` in `hd2sm.toml` to a folder on the same drive as the base installs.
+- **Next:** 4c, the mod library.
 
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and

@@ -118,17 +118,36 @@ pub async fn run(settings: &Settings, store: &Store, command: BaseCommand) -> an
         }
         BaseCommand::Remove { name, unprotect } => {
             let base = store.base_install(name).await?;
-            let users: Vec<String> = store
-                .servers()
-                .await?
-                .into_iter()
+            let servers = store.servers().await?;
+            let users: Vec<String> = servers
+                .iter()
                 .filter(|s| same_or_inside(&s.settings.game_dir, &base.path))
-                .map(|s| s.settings.slug)
+                .map(|s| s.settings.slug.clone())
                 .collect();
             if !users.is_empty() {
                 bail!(
                     "servers run from this folder: {}; move them first",
                     users.join(", ")
+                );
+            }
+            // Checked before anything changes: clearing read-only on the base would clear it on every
+            // instance's links too.
+            let built: Vec<String> = store
+                .instances()
+                .await?
+                .into_iter()
+                .filter(|i| i.base_id == base.id)
+                .map(|i| {
+                    servers.iter().find(|s| s.id == i.server).map_or_else(
+                        || format!("server {}", i.server.0),
+                        |s| s.settings.slug.clone(),
+                    )
+                })
+                .collect();
+            if !built.is_empty() {
+                bail!(
+                    "the instances of {} are built from it; rebuild them from another base install first (hd2sm instance build <server> --base <name>)",
+                    built.join(", ")
                 );
             }
             if unprotect {
@@ -157,7 +176,7 @@ pub fn describe(base: &BaseInstall) -> String {
         base.files,
         base.bytes as f64 / 1024.0 / 1024.0,
         if base.protected { ", read-only" } else { "" },
-        base.scanned_at.strftime("%Y-%m-%d %H:%M")
+        crate::commands::local(base.scanned_at)
     );
     for exe in &base.exes {
         out.push_str(&format!(
@@ -173,7 +192,7 @@ pub fn describe(base: &BaseInstall) -> String {
 }
 
 /// `inner` is `outer` or inside it (case-insensitive, as on Windows).
-fn same_or_inside(inner: &Path, outer: &Path) -> bool {
+pub(crate) fn same_or_inside(inner: &Path, outer: &Path) -> bool {
     let norm = |p: &Path| {
         std::path::absolute(p)
             .unwrap_or_else(|_| p.to_path_buf())
@@ -207,7 +226,7 @@ async fn check_folder(settings: &Settings, store: &Store, folder: &Path) -> anyh
     Ok(())
 }
 
-async fn scan(folder: &Path) -> anyhow::Result<files::Scan> {
+pub(crate) async fn scan(folder: &Path) -> anyhow::Result<files::Scan> {
     let root = folder.to_path_buf();
     println!("Reading {} …", root.display());
     let scan = tokio::task::spawn_blocking(move || {

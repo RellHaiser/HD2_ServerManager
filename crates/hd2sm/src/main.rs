@@ -11,6 +11,7 @@ mod config;
 mod daemon;
 mod doctor;
 mod import;
+mod instance_commands;
 mod run;
 #[cfg(test)]
 mod tests;

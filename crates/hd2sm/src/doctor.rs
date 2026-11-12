@@ -7,6 +7,7 @@ use std::net::UdpSocket;
 use std::sync::Arc;
 
 use hd2sm_core::doctor::{Check, Status, hosts_check};
+use hd2sm_core::instance::{INSTANCE_GAME_DIR, MANIFEST_FILE};
 use hd2sm_core::maplist::parse_mpmaplist;
 use hd2sm_core::model::{ExeKind, ServerId};
 use hd2sm_core::text::decode_cp1252;
@@ -14,7 +15,7 @@ use hd2sm_store::{ServerRecord, Store};
 use hd2sm_web::tls;
 use hd2sm_web::{Backend, BoxFuture, Doctor};
 use hd2sm_win::exe_profile::sha256_file;
-use hd2sm_win::{ExeProfiles, probes};
+use hd2sm_win::{ExeProfiles, instances, probes};
 use jiff::Timestamp;
 
 use crate::config::{AdminTls, Settings};
@@ -106,6 +107,7 @@ impl HostDoctor {
             ),
         });
         checks.push(self.data_folder_check().await);
+        checks.extend(self.instance_volume_checks().await);
         checks.extend(self.admin_checks());
         checks.push(
             Check::new("network", "Firewall rules", Status::Unknown, "not checked yet")
@@ -156,6 +158,58 @@ impl HostDoctor {
             .fix("let the account running hd2sm write to its data folder"),
             Err(error) => Check::new("hd2sm", "Data folder", Status::Unknown, error.to_string()),
         }
+    }
+
+    /// For each base install: whether instances built from it can be hard links (same volume as the
+    /// instances folder, a file system that links) or must be full copies.
+    async fn instance_volume_checks(&self) -> Vec<Check> {
+        let bases = self.store.base_installs().await.unwrap_or_default();
+        let mut checks = Vec::new();
+        for base in bases {
+            let name = format!("Instances from {}", base.name);
+            let (from, to) = (base.path.clone(), self.settings.instances_dir.clone());
+            let volumes = tokio::task::spawn_blocking(move || {
+                Ok::<_, std::io::Error>((instances::volume(&from)?, instances::volume(&to)?))
+            })
+            .await;
+            let root = self.settings.instances_dir.display();
+            checks.push(match volumes {
+                Ok(Ok((from, to))) if from.id != to.id => Check::new(
+                    "hd2sm",
+                    &name,
+                    Status::Warning,
+                    format!(
+                        "{} and the instances folder {root} are on different volumes: each instance is a full copy ({:.1} GiB)",
+                        base.path.display(),
+                        base.bytes as f64 / 1024.0 / 1024.0 / 1024.0
+                    ),
+                )
+                .fix("set paths.instances in hd2sm.toml to a folder on the base install's volume"),
+                Ok(Ok((from, _))) if !from.hard_links => Check::new(
+                    "hd2sm",
+                    &name,
+                    Status::Warning,
+                    format!(
+                        "the volume of {} ({}) cannot hard-link: each instance is a full copy",
+                        base.path.display(),
+                        from.file_system.as_deref().unwrap_or("unknown file system")
+                    ),
+                )
+                .fix("keep base installs and instances on an NTFS volume"),
+                Ok(Ok((from, _))) => Check::new(
+                    "hd2sm",
+                    &name,
+                    Status::Ok,
+                    format!(
+                        "hard links: {root} is on the same {}volume",
+                        from.file_system.map(|fs| format!("{fs} ")).unwrap_or_default()
+                    ),
+                ),
+                Ok(Err(error)) => Check::new("hd2sm", &name, Status::Unknown, error.to_string()),
+                Err(error) => Check::new("hd2sm", &name, Status::Unknown, error.to_string()),
+            });
+        }
+        checks
     }
 
     fn admin_checks(&self) -> Vec<Check> {
@@ -242,6 +296,47 @@ impl HostDoctor {
         let area = server.settings.slug.as_str();
         let mut checks = Vec::new();
         let dir = server.settings.game_dir.clone();
+        if let Ok(Some(instance)) = self.store.instance(server.id).await {
+            let game = instance.path.join(INSTANCE_GAME_DIR);
+            checks.push(if !instance.path.join(MANIFEST_FILE).is_file() {
+                Check::new(
+                    area,
+                    "Instance",
+                    Status::Problem,
+                    format!("{} has no {MANIFEST_FILE}", instance.path.display()),
+                )
+                .fix(format!(
+                    "hd2sm instance build {area} (with the server stopped)"
+                ))
+            } else if dir != game {
+                Check::new(
+                    area,
+                    "Instance",
+                    Status::Warning,
+                    format!(
+                        "the server runs from {}, not from its instance {}",
+                        dir.display(),
+                        game.display()
+                    ),
+                )
+                .fix(format!(
+                    "hd2sm instance build {area} (with the server stopped)"
+                ))
+            } else {
+                Check::new(
+                    area,
+                    "Instance",
+                    Status::Ok,
+                    format!(
+                        "built from {} on {}: {} files, {} hard links",
+                        instance.base_name,
+                        crate::commands::local(instance.built_at),
+                        instance.files,
+                        instance.linked
+                    ),
+                )
+            });
+        }
         if !dir.is_dir() {
             checks.push(
                 Check::new(

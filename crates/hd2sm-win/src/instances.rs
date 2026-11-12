@@ -1,0 +1,499 @@
+//! Building a server's instance folder from a base install (`docs/02-plan.md` §8.2, Phase 4b).
+//!
+//! [`build`] fills `<instance>\game.new` with a hard link to every base file (or a copy when the instance
+//! folder is on another volume, or when asked), re-reading each file to check it still matches the base's
+//! manifest. [`swap`] then puts it in place of `game`, keeping the old folder as `game.old` until the new
+//! one is there, and [`finish`] removes `game.old`.
+//!
+//! **Deleting links to read-only files.** A file's attributes belong to the file, not to a link: clearing
+//! the read-only attribute through an instance's link would clear it for the base and every other
+//! instance too. [`remove_tree`] therefore deletes each file with `FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE`
+//! (Windows 10 1809 / Server 2019 and later), which leaves the attribute alone. Elsewhere a read-only file
+//! can be unlinked as it is.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use hd2sm_core::instance::{
+    FileEntry, INSTANCE_GAME_DIR, INSTANCE_NEW_DIR, INSTANCE_OLD_DIR, instance_files,
+};
+
+use crate::exe_profile::{sha256_file, to_hex};
+
+/// How files get into an instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// Hard links, falling back to a copy for a file that cannot be linked (another volume).
+    Link,
+    /// Copies only.
+    Copy,
+}
+
+/// One file put into `game.new`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub file: FileEntry,
+    pub linked: bool,
+}
+
+/// The base files that no longer match the base's manifest, found while building.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Mismatch {
+    pub missing: Vec<String>,
+    pub changed: Vec<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum BuildError {
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error(
+        "the base install changed since it was scanned ({} missing, {} changed{})",
+        .0.missing.len(),
+        .0.changed.len(),
+        first(.0)
+    )]
+    BaseChanged(Mismatch),
+}
+
+fn first(mismatch: &Mismatch) -> String {
+    mismatch
+        .missing
+        .iter()
+        .chain(&mismatch.changed)
+        .next()
+        .map(|p| format!(", first: {p}"))
+        .unwrap_or_default()
+}
+
+fn at(path: &Path) -> impl FnOnce(io::Error) -> BuildError + '_ {
+    move |source| BuildError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+/// `root` joined with a manifest path (`/`-separated).
+pub fn join(root: &Path, relative: &str) -> PathBuf {
+    let mut path = root.to_path_buf();
+    path.extend(relative.split('/'));
+    path
+}
+
+/// Fills `<instance>\game.new` from the base: every base file but the files a server writes while it
+/// runs. A `game.new` left by an earlier failed build is removed first. `progress` is called with the
+/// number of files placed so far and the total, every 500 files. On failure `game.new` is removed again.
+pub fn build(
+    base_root: &Path,
+    base_files: &[FileEntry],
+    instance: &Path,
+    placement: Placement,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<Vec<Placed>, BuildError> {
+    let new = instance.join(INSTANCE_NEW_DIR);
+    if new.exists() {
+        remove_tree(&new).map_err(at(&new))?;
+    }
+    fs::create_dir_all(&new).map_err(at(&new))?;
+    let result = fill(base_root, base_files, &new, placement, &mut progress);
+    if result.is_err() {
+        let _ = remove_tree(&new);
+    }
+    result
+}
+
+fn fill(
+    base_root: &Path,
+    base_files: &[FileEntry],
+    new: &Path,
+    placement: Placement,
+    progress: &mut impl FnMut(usize, usize),
+) -> Result<Vec<Placed>, BuildError> {
+    let wanted = instance_files(base_files);
+    let mut placed = Vec::with_capacity(wanted.len());
+    let mut mismatch = Mismatch::default();
+    for (index, entry) in wanted.iter().enumerate() {
+        let source = join(base_root, &entry.path);
+        let target = join(new, &entry.path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(at(parent))?;
+        }
+        let linked = match place(&source, &target, placement) {
+            Ok(linked) => linked,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !source.exists() => {
+                mismatch.missing.push(entry.path.clone());
+                continue;
+            }
+            Err(error) => return Err(at(&target)(error)),
+        };
+        let size = fs::metadata(&target).map_err(at(&target))?.len();
+        let sha256 = to_hex(&sha256_file(&target).map_err(at(&target))?);
+        if size != entry.size || !sha256.eq_ignore_ascii_case(&entry.sha256) {
+            mismatch.changed.push(entry.path.clone());
+        }
+        placed.push(Placed {
+            file: FileEntry {
+                path: entry.path.clone(),
+                size,
+                sha256,
+            },
+            linked,
+        });
+        if (index + 1) % 500 == 0 {
+            progress(index + 1, wanted.len());
+        }
+    }
+    if mismatch.missing.is_empty() && mismatch.changed.is_empty() {
+        Ok(placed)
+    } else {
+        Err(BuildError::BaseChanged(mismatch))
+    }
+}
+
+/// Links `target` to `source`, or copies it. Returns whether it is a link.
+fn place(source: &Path, target: &Path, placement: Placement) -> io::Result<bool> {
+    if placement == Placement::Link {
+        match fs::hard_link(source, target) {
+            Ok(()) => return Ok(true),
+            Err(error) if cannot_link(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    fs::copy(source, target)?;
+    Ok(false)
+}
+
+/// Errors that mean "this volume cannot link here", for which a copy is the answer.
+fn cannot_link(error: &io::Error) -> bool {
+    // ERROR_INVALID_FUNCTION, ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED (Windows); EXDEV, EPERM (Unix).
+    let os = error.raw_os_error();
+    error.kind() == io::ErrorKind::CrossesDevices
+        || error.kind() == io::ErrorKind::Unsupported
+        || (cfg!(windows) && matches!(os, Some(1 | 17 | 50)))
+        || (cfg!(unix) && matches!(os, Some(1 | 18)))
+}
+
+/// How long a folder rename keeps trying while something holds a file inside open.
+pub const RENAME_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Renames a folder, trying again for up to [`RENAME_PATIENCE`] while Windows says a file inside is in
+/// use or access is denied: a virus scanner or the search indexer often holds a file the server has just
+/// written or run (seen on the real server in Phase 4b).
+fn rename_patiently(from: &Path, to: &Path) -> io::Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        match fs::rename(from, to) {
+            Err(error)
+                if cfg!(windows)
+                    && matches!(error.raw_os_error(), Some(5 | 32))
+                    && started.elapsed() < RENAME_PATIENCE =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Puts `game.new` in place of `game`: an existing `game` becomes `game.old` first (a stale `game.old`
+/// is removed), and comes back if the new folder cannot be moved in. If the swap fails, `game.new` is
+/// removed and `game` is as it was. Call [`finish`] once the manifest is written.
+pub fn swap(instance: &Path) -> io::Result<()> {
+    let game = instance.join(INSTANCE_GAME_DIR);
+    let new = instance.join(INSTANCE_NEW_DIR);
+    let old = instance.join(INSTANCE_OLD_DIR);
+    let result = (|| {
+        if old.exists() {
+            remove_tree(&old)?;
+        }
+        let had_game = game.exists();
+        if had_game {
+            rename_patiently(&game, &old)?;
+        }
+        if let Err(error) = rename_patiently(&new, &game) {
+            if had_game {
+                let _ = rename_patiently(&old, &game);
+            }
+            return Err(error);
+        }
+        Ok(())
+    })();
+    if result.is_err() && new.exists() {
+        let _ = remove_tree(&new);
+    }
+    result
+}
+
+/// Removes `game.old` after a [`swap`].
+pub fn finish(instance: &Path) -> io::Result<()> {
+    let old = instance.join(INSTANCE_OLD_DIR);
+    if old.exists() {
+        remove_tree(&old)?;
+    }
+    Ok(())
+}
+
+/// Deletes a folder and everything in it without clearing any read-only attribute (see the module
+/// notes): a link to a protected base file goes, the base file stays protected. Links and other reparse
+/// points inside are removed, never followed.
+pub fn remove_tree(root: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() && !kind.is_symlink() {
+            remove_tree(&path)?;
+        } else {
+            remove_file(&path)?;
+        }
+    }
+    fs::remove_dir(root)
+}
+
+/// Deletes one file (or link) without touching its attributes.
+pub fn remove_file(path: &Path) -> io::Result<()> {
+    os::remove_file(path)
+}
+
+/// How many names the file has (hard links), counting this one.
+pub fn link_count(path: &Path) -> io::Result<u32> {
+    os::link_count(path)
+}
+
+/// The volume a path is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Volume {
+    /// Equal for two paths on the same volume.
+    pub id: String,
+    /// Whether the file system can hard-link (NTFS can; FAT cannot).
+    pub hard_links: bool,
+    /// The file system's name where known ("NTFS").
+    pub file_system: Option<String>,
+}
+
+/// The volume of `path`, or of its nearest existing parent folder.
+pub fn volume(path: &Path) -> io::Result<Volume> {
+    let path = std::path::absolute(path)?;
+    let existing = path
+        .ancestors()
+        .find(|p| p.exists())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no existing parent folder"))?;
+    os::volume(existing)
+}
+
+#[cfg(windows)]
+use crate::win::links as os;
+
+#[cfg(not(windows))]
+mod os {
+    use std::io;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    use super::Volume;
+
+    pub fn remove_file(path: &Path) -> io::Result<()> {
+        std::fs::remove_file(path)
+    }
+
+    pub fn link_count(path: &Path) -> io::Result<u32> {
+        Ok(u32::try_from(std::fs::symlink_metadata(path)?.nlink()).unwrap_or(u32::MAX))
+    }
+
+    pub fn volume(path: &Path) -> io::Result<Volume> {
+        Ok(Volume {
+            id: format!("dev {}", std::fs::metadata(path)?.dev()),
+            hard_links: true,
+            file_system: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::{scan, set_read_only};
+
+    fn base(dir: &Path) -> Vec<FileEntry> {
+        fs::create_dir_all(dir.join("maps")).unwrap();
+        fs::write(dir.join("HD2DS_SabreSquadron.exe"), b"MZ fake").unwrap();
+        fs::write(dir.join("maps").join("Alps3.dta"), b"abc").unwrap();
+        fs::write(dir.join("log.txt"), b"old log").unwrap();
+        fs::write(dir.join("XDServer_11001.txt"), b"password").unwrap();
+        let files = scan(dir, |_| {}).unwrap().files;
+        set_read_only(dir, &files, true).unwrap();
+        files
+    }
+
+    fn paths(placed: &[Placed]) -> Vec<&str> {
+        placed.iter().map(|p| p.file.path.as_str()).collect()
+    }
+
+    #[test]
+    fn instances_link_rebuild_and_go_without_unprotecting_the_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_root = dir.path().join("base");
+        let files = base(&base_root);
+        let instance = dir.path().join("instances").join("alpha");
+        let exe = base_root.join("HD2DS_SabreSquadron.exe");
+
+        let placed = build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        assert_eq!(
+            paths(&placed),
+            ["HD2DS_SabreSquadron.exe", "maps/Alps3.dta"],
+            "runtime files are not taken"
+        );
+        assert!(placed.iter().all(|p| p.linked));
+        for p in &placed {
+            let recorded = files.iter().find(|f| f.path == p.file.path).unwrap();
+            assert_eq!(&p.file, recorded, "re-read and matched");
+        }
+        assert_eq!(link_count(&exe).unwrap(), 2);
+        swap(&instance).unwrap();
+        finish(&instance).unwrap();
+        let game = instance.join(INSTANCE_GAME_DIR);
+        assert!(game.join("maps").join("Alps3.dta").is_file());
+        assert!(!instance.join(INSTANCE_NEW_DIR).exists());
+        assert!(
+            fs::write(game.join("maps").join("Alps3.dta"), b"x").is_err(),
+            "links share the read-only attribute"
+        );
+        fs::write(game.join("log.txt"), b"server log").unwrap();
+
+        // A rebuild replaces the folder; the old links go, the base stays read-only.
+        build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        assert_eq!(link_count(&exe).unwrap(), 3, "old and new instance");
+        swap(&instance).unwrap();
+        assert!(instance.join(INSTANCE_OLD_DIR).is_dir());
+        finish(&instance).unwrap();
+        assert!(!instance.join(INSTANCE_OLD_DIR).exists());
+        assert!(
+            !game.join("log.txt").exists(),
+            "runtime files went with the old folder"
+        );
+        assert_eq!(link_count(&exe).unwrap(), 2);
+        assert!(fs::metadata(&exe).unwrap().permissions().readonly());
+
+        remove_tree(&instance).unwrap();
+        assert!(!instance.exists());
+        assert_eq!(link_count(&exe).unwrap(), 1);
+        assert!(
+            fs::metadata(&exe).unwrap().permissions().readonly(),
+            "deleting links leaves the base protected"
+        );
+        assert_eq!(fs::read(&exe).unwrap(), b"MZ fake");
+        set_read_only(&base_root, &files, false).unwrap();
+    }
+
+    #[test]
+    fn copies_and_a_changed_base_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_root = dir.path().join("base");
+        let files = base(&base_root);
+        let instance = dir.path().join("beta");
+
+        let placed = build(&base_root, &files, &instance, Placement::Copy, |_, _| {}).unwrap();
+        assert!(placed.iter().all(|p| !p.linked));
+        assert_eq!(
+            link_count(&base_root.join("HD2DS_SabreSquadron.exe")).unwrap(),
+            1
+        );
+        swap(&instance).unwrap();
+        finish(&instance).unwrap();
+
+        // The base changes behind hd2sm's back: the build stops and leaves the instance as it was.
+        set_read_only(&base_root, &files, false).unwrap();
+        fs::write(base_root.join("maps").join("Alps3.dta"), b"abd").unwrap();
+        fs::remove_file(base_root.join("HD2DS_SabreSquadron.exe")).unwrap();
+        let error = build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap_err();
+        match &error {
+            BuildError::BaseChanged(m) => {
+                assert_eq!(m.missing, ["HD2DS_SabreSquadron.exe"]);
+                assert_eq!(m.changed, ["maps/Alps3.dta"]);
+            }
+            other => panic!("{other}"),
+        }
+        assert!(
+            error.to_string().contains("1 missing, 1 changed"),
+            "{error}"
+        );
+        assert!(!instance.join(INSTANCE_NEW_DIR).exists(), "cleaned up");
+        assert_eq!(
+            fs::read(
+                instance
+                    .join(INSTANCE_GAME_DIR)
+                    .join("maps")
+                    .join("Alps3.dta")
+            )
+            .unwrap(),
+            b"abc",
+            "the copy kept the old content"
+        );
+        remove_tree(&instance).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_swap_waits_for_a_file_held_open_in_the_old_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let base_root = dir.path().join("base");
+        let files = base(&base_root);
+        let instance = dir.path().join("gamma");
+        build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        swap(&instance).unwrap();
+        finish(&instance).unwrap();
+        let log = instance.join(INSTANCE_GAME_DIR).join("log.txt");
+        fs::write(&log, b"server log").unwrap();
+
+        // Held without delete sharing, as a scanner might: the folder cannot be renamed meanwhile.
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&log)
+            .unwrap();
+        build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            drop(held);
+        });
+        swap(&instance).unwrap();
+        release.join().unwrap();
+        finish(&instance).unwrap();
+        assert!(!instance.join(INSTANCE_GAME_DIR).join("log.txt").exists());
+
+        // Held for longer than the patience: the swap gives up, the old folder stays, game.new goes.
+        let log = instance.join(INSTANCE_GAME_DIR).join("log.txt");
+        fs::write(&log, b"server log").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&log)
+            .unwrap();
+        build(&base_root, &files, &instance, Placement::Link, |_, _| {}).unwrap();
+        assert!(swap(&instance).is_err());
+        assert!(!instance.join(INSTANCE_NEW_DIR).exists());
+        assert!(log.exists(), "the old folder is still in place");
+        drop(held);
+        remove_tree(&instance).unwrap();
+        set_read_only(&base_root, &files, false).unwrap();
+    }
+
+    #[test]
+    fn volumes_and_joins() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = volume(dir.path()).unwrap();
+        let b = volume(&dir.path().join("not").join("there")).unwrap();
+        assert_eq!(a, b, "a missing path is on its parent's volume");
+        assert_eq!(
+            join(Path::new("root"), "maps/Alps3.dta"),
+            Path::new("root").join("maps").join("Alps3.dta")
+        );
+    }
+}

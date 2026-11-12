@@ -104,3 +104,7 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# Base installs and instances hash gigabytes of game files; unoptimised SHA-256 is several times slower.
+[profile.dev.package.sha2]
+opt-level = 3

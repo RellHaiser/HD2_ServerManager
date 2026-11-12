@@ -1,9 +1,14 @@
-//! Base installs and file manifests (`docs/02-plan.md` §8, Phase 4).
+//! Base installs, instances and their file manifests (`docs/02-plan.md` §8, Phase 4).
 //!
 //! A **base install** is a pristine game folder registered with hd2sm. Its manifest lists every file
-//! (path relative to the folder, size, SHA-256), so hd2sm can tell when it changed ([`drift`]) and, from
-//! Phase 4b, build instances from it with hard links. Paths use `/` and compare without regard to case,
-//! as Windows does.
+//! (path relative to the folder, size, SHA-256), so hd2sm can tell when it changed ([`drift`]).
+//!
+//! An **instance** is a server's own game folder, built from a base install: `<instances>\<server>\game`,
+//! mostly hard links to the base's files, with `instance.json` beside it ([`Manifest`]: the base, and
+//! every file with its source, hash and whether it is a link). Files the server writes while it runs
+//! ([`is_runtime_file`]) are never taken from the base and are ignored when an instance is verified.
+//!
+//! Paths use `/` and compare without regard to case, as Windows does.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -15,6 +20,98 @@ use crate::model::ExeKind;
 
 /// Longest base install name.
 pub const BASE_NAME_MAX: usize = 64;
+
+/// An instance's folder layout: `<instances>\<server>\` holds these.
+pub const INSTANCE_GAME_DIR: &str = "game";
+/// The folder a build fills before it replaces [`INSTANCE_GAME_DIR`].
+pub const INSTANCE_NEW_DIR: &str = "game.new";
+/// The previous game folder, kept until the new one is in place.
+pub const INSTANCE_OLD_DIR: &str = "game.old";
+/// The manifest beside the game folder.
+pub const MANIFEST_FILE: &str = "instance.json";
+/// The manifest's format version.
+pub const MANIFEST_FORMAT: u32 = 1;
+
+/// Files a server writes in its game folder while it runs (spike S2 and the live checks): its log, its
+/// settings file (which holds the join password and is left behind when the server is killed), and
+/// hd2sm's start script. Only top-level files count; the comparison ignores case.
+pub fn is_runtime_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.contains('/') {
+        return false;
+    }
+    lower == "log.txt"
+        || lower == crate::script::START_SCRIPT_FILE
+        || (lower.starts_with("xdserver_") && lower.ends_with(".txt"))
+}
+
+/// Where an instance file came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileSource {
+    /// The base install, same path.
+    Base,
+}
+
+/// One file of an instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceFile {
+    #[serde(flatten)]
+    pub file: FileEntry,
+    pub source: FileSource,
+    /// A hard link to the source (else a copy).
+    pub linked: bool,
+}
+
+/// The base install an instance was built from, as it was then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestBase {
+    pub id: i64,
+    pub name: String,
+    pub path: PathBuf,
+    pub scanned_at: Timestamp,
+}
+
+/// `instance.json`: what a build put into an instance's game folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub format: u32,
+    /// The server's URL name at build time.
+    pub server: String,
+    pub base: ManifestBase,
+    pub built_at: Timestamp,
+    pub files: Vec<InstanceFile>,
+}
+
+impl Manifest {
+    pub fn linked(&self) -> usize {
+        self.files.iter().filter(|f| f.linked).count()
+    }
+
+    pub fn entries(&self) -> Vec<FileEntry> {
+        self.files.iter().map(|f| f.file.clone()).collect()
+    }
+
+    /// How the game folder's files (as found) differ from the manifest, leaving out the files the server
+    /// writes while it runs.
+    pub fn drift(&self, found: &[FileEntry]) -> Drift {
+        let found: Vec<FileEntry> = found
+            .iter()
+            .filter(|f| !is_runtime_file(&f.path))
+            .cloned()
+            .collect();
+        drift(&self.entries(), &found)
+    }
+}
+
+/// The base files an instance takes: all but the files a server writes while it runs.
+pub fn instance_files(base_files: &[FileEntry]) -> Vec<FileEntry> {
+    base_files
+        .iter()
+        .filter(|f| !is_runtime_file(&f.path))
+        .cloned()
+        .collect()
+}
 
 /// One file of a manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +254,84 @@ mod tests {
         assert!(!d.is_empty());
         assert!(drift(&manifest, &manifest).is_empty());
         assert_eq!(total_bytes(&manifest), 31);
+    }
+
+    #[test]
+    fn runtime_files_stay_out_of_instances() {
+        for path in [
+            "log.txt",
+            "LOG.TXT",
+            "hd2sm_start.txt",
+            "XDServer_11101.txt",
+            "xdserver_.txt",
+        ] {
+            assert!(is_runtime_file(path), "{path}");
+        }
+        for path in [
+            "maps/log.txt",
+            "mpmaplist.txt",
+            "XDServer_11101.cfg",
+            "logs.txt",
+        ] {
+            assert!(!is_runtime_file(path), "{path}");
+        }
+        let base = [
+            file("HD2DS_SabreSquadron.exe", 10, "aa"),
+            file("log.txt", 1, "cc"),
+            file("XDServer_11001.txt", 2, "dd"),
+            file("maps/Alps3.dta", 20, "bb"),
+        ];
+        let taken: Vec<String> = instance_files(&base).into_iter().map(|f| f.path).collect();
+        assert_eq!(taken, ["HD2DS_SabreSquadron.exe", "maps/Alps3.dta"]);
+    }
+
+    #[test]
+    fn manifests_round_trip_and_ignore_runtime_files() {
+        let manifest = Manifest {
+            format: MANIFEST_FORMAT,
+            server: "alpha".into(),
+            base: ManifestBase {
+                id: 3,
+                name: "Vanilla".into(),
+                path: PathBuf::from(r"D:\HD2\Vanilla"),
+                scanned_at: Timestamp::from_second(1_700_000_000).unwrap(),
+            },
+            built_at: Timestamp::from_second(1_700_000_100).unwrap(),
+            files: vec![
+                InstanceFile {
+                    file: file("HD2DS_SabreSquadron.exe", 10, "aa"),
+                    source: FileSource::Base,
+                    linked: true,
+                },
+                InstanceFile {
+                    file: file("maps/Alps3.dta", 20, "bb"),
+                    source: FileSource::Base,
+                    linked: false,
+                },
+            ],
+        };
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(
+            json.contains(
+                r#""path":"maps/Alps3.dta","size":20,"sha256":"bb","source":"base","linked":false"#
+            ),
+            "{json}"
+        );
+        let back: Manifest = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, manifest);
+        assert_eq!(back.linked(), 1);
+
+        let found = [
+            file("hd2sm_start.txt", 5, "ee"),
+            file("log.txt", 7, "ff"),
+            file("HD2DS_SabreSquadron.exe", 10, "aa"),
+            file("maps/Alps3.dta", 20, "b0"),
+            file("maps/Extra.dta", 1, "11"),
+        ];
+        let d = manifest.drift(&found);
+        assert!(d.missing.is_empty());
+        assert_eq!(d.changed, ["maps/Alps3.dta"]);
+        assert_eq!(d.added, ["maps/Extra.dta"], "runtime files are not extra");
     }
 
     #[test]

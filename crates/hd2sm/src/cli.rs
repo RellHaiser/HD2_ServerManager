@@ -67,6 +67,29 @@ pub enum Command {
     /// Register and check base installs: pristine game folders that instances are built from.
     #[command(subcommand)]
     Base(BaseCommand),
+    /// Build and check servers' own game folders (instances) from base installs.
+    #[command(subcommand)]
+    Instance(InstanceCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum InstanceCommand {
+    /// Build (or rebuild) a stopped server's instance: hard links to the base install's files, then the
+    /// server runs from it.
+    Build {
+        /// The server's URL name.
+        server: String,
+        /// The base install to build from; default: the one its instance was built from.
+        #[arg(long)]
+        base: Option<String>,
+        /// Copy every file instead of linking (uses the base's size again on disk).
+        #[arg(long)]
+        copy: bool,
+    },
+    /// Re-read every file of a server's instance and compare it with its manifest (changes nothing).
+    Verify { server: String },
+    /// The servers' instances.
+    List,
 }
 
 #[derive(Debug, Subcommand)]
