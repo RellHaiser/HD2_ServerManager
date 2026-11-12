@@ -60,7 +60,7 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   lifting on its own, a name with a space, and clan mode on both sides all worked
   (`docs/04-live-check.md`, run 5).
 
-**Phase 4, instances and mods, has started** (steps in `docs/02-plan.md`, Phase 4):
+**Phase 4, instances and mods, is done** (steps in `docs/02-plan.md`, Phase 4):
 
 - **Step 4a, base installs:** `hd2sm base add <name> <folder>` registers a pristine game folder: every
   file is listed with its SHA-256, the server exes and their builds are recorded, and the files are set
@@ -81,8 +81,9 @@ A planned replacement for the Pascal **ServerManager** and the Rust **spectre** 
   runs, builds the new folder (later mods win where two provide the same file; those files are listed),
   starts it again, and warns about rotation maps the new `mpmaplist.txt` lacks. Mods and base installs a
   server uses cannot be deleted.
-- **Left in Phase 4:** 4e, the check on your host: a vanilla and a modded server at the same time, the
-  vanilla one identical to its base, and the modded one back to vanilla once its mod is removed.
+- **Step 4e, checked on this PC:** a vanilla and a modded server ran at the same time, the vanilla one
+  identical to its base; taking the mod out on the admin site rebuilt the modded server (stopped, rebuilt,
+  started again in 7 s) back to exactly vanilla while the other kept running (`docs/04-live-check.md`, run 8).
 
 **Phase 1:** `hd2sm-core` is complete for now: profile model, game-rule checks, console
 command builder and line vetting, start script, profile diff, `mpmaplist.txt` reader, bans, roles and

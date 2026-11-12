@@ -5,7 +5,29 @@ run 3 is fixed in hd2sm and passed a retest with the game client (run 4, at the 
 (2026-11-12)** is the Phase 3 acceptance (3e): bans by name, IP and both, a 2-minute ban, a name with a
 space, and clan mode sides. All passed. **Run 6** (no client) tried Phase 4b's instances on the real server
 and found DirectPlay's helper holding a game folder open. **Run 7** (no client) tried Phase 4d's mods on an
-instance.
+instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
+
+## Run 8 (2026-11-12): Phase 4 acceptance (4e), vanilla and modded side by side
+
+Setup:
+- the scratch base install from runs 6–7 (`H:\HD2_LiveCheck`, read-only), instances and mod library on `H:`;
+- hd2sm at commit `a5738e7`;
+- the mod: one of your released mods (pistol aiming: 75 model files, 2 table files and a readme), added at the
+  host from its release zip;
+- two servers:
+  - `live`, port 11101, session "hd2sm 4e vanilla", vanilla;
+  - `modded`, port 11201, session "hd2sm 4e modded", vanilla + the mod (663 files, all hard links);
+  - both `domain internet` with a password, listed publicly with your consent while they ran (13:54–13:56
+    local time).
+
+| Check | What happened | Result |
+|---|---|---|
+| Both at once | `hd2sm run`, both started: hosting after 3 s and 2 s, both "Alps3, Objectives, 0/4" in the status query, player tables read, each process in its own instance folder. One DirectPlay helper, started by hd2sm, working directory `C:\WINDOWS\SysWOW64`. | Pass |
+| Vanilla identical to the base | With both running: `instance verify live` all 585 files match; compared file by file (path, size, SHA-256) with the base install's manifest: 585 = 585, none missing, extra or different (runtime files aside). The modded folder is the base plus exactly the mod's 78 files. | Pass |
+| Removing the mod restores vanilla | On the admin site (Instance tab of `modded`, while it ran): mods emptied, saved ("rebuild needed"), Rebuild. The job stopped the server at 13:55:55 (`quit`, exit code 1), built 585 links in 3 s, started it at 13:55:59; hosting again at 13:56:02. The vanilla server ran on untouched (same process) and so did the shared DirectPlay helper, the case that failed before run 6's fix. `modded` is now identical to the base, file by file; the base verifies unchanged. | Pass |
+| Stop | Both stopped together at 13:56:32 (`quit`, exit code 1); no server, helper or hd2sm process left. | |
+
+Not covered: a player joining the modded server (a client needs the same files; Phase 5 serves the download).
 
 ## Run 7 (2026-11-12): mods on an instance (Phase 4d, no client)
 
