@@ -26,6 +26,8 @@ pub(crate) struct JobRow {
     pub finished: String,
     pub running: bool,
     pub failed: bool,
+    /// Waiting for the server to empty: it can be called off.
+    pub waiting: bool,
 }
 
 fn job_row(job: Job) -> JobRow {
@@ -41,6 +43,7 @@ fn job_row(job: Job) -> JobRow {
         finished: job.finished_at.map(when).unwrap_or_default(),
         running: job.state.running(),
         failed: job.state == JobState::Failed,
+        waiting: job.state == JobState::Waiting,
     }
 }
 

@@ -219,6 +219,29 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         settings.clone(),
         store.clone(),
     )));
+    // Global "restart all" schedules.
+    background.push(tokio::spawn({
+        let admin = admin.clone();
+        async move {
+            let tz = TimeZone::system();
+            let mut timer = hd2sm_core::schedule::RestartAllTimer::new(admin.now());
+            let mut ticker = tokio::time::interval(Duration::from_secs(10));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                if let Some(servers) = admin.restart_all_tick(&mut timer, &tz).await {
+                    tracing::info!(
+                        "scheduled restart of all servers: {}",
+                        if servers.is_empty() {
+                            "none running".to_owned()
+                        } else {
+                            servers.join(", ")
+                        }
+                    );
+                }
+            }
+        }
+    }));
     // Metrics: a host and server sample every few seconds; rollups stored, old ones purged.
     let sampler = match HostSampler::new(&settings.data_dir) {
         Ok(sampler) => Some(Arc::new(std::sync::Mutex::new(sampler))),

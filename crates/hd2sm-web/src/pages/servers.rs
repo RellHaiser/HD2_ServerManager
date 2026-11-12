@@ -38,6 +38,36 @@ pub(crate) struct Card {
     pub memory: String,
     pub notes: Vec<String>,
     pub can_control: bool,
+    /// Hosting a game (players possible): "restart when empty" is offered.
+    pub running_game: bool,
+    /// The call-off button's label, when a restart is pending or scheduled.
+    pub cancel: Option<&'static str>,
+}
+
+/// A pending restart in words.
+fn pending_text(p: &hd2sm_supervisor::PendingRestartView, now: Timestamp) -> String {
+    let what = if p.scheduled || p.reason == hd2sm_supervisor::RestartReason::Scheduled {
+        "Scheduled restart"
+    } else {
+        "Restart"
+    };
+    let when = super::format::when;
+    if p.at > now && p.deadline > p.at {
+        format!(
+            "{what} from {} once nobody is playing, by {} at the latest",
+            when(p.at),
+            when(p.deadline)
+        )
+    } else if p.at > now {
+        format!("{what} at {}", when(p.at))
+    } else if p.deadline > now {
+        format!(
+            "{what} as soon as nobody is playing, by {} at the latest",
+            when(p.deadline)
+        )
+    } else {
+        format!("{what} now")
+    }
 }
 
 fn state_text(state: ServerState) -> String {
@@ -82,6 +112,8 @@ fn card(me: &SignedIn, server: &ServerView, now: Timestamp) -> Card {
         memory: String::new(),
         notes: Vec::new(),
         can_control: me.can(Permission::ServerControl, On::Server(server.id)),
+        running_game: false,
+        cancel: None,
     };
     let Some(live) = &server.live else {
         card.can_control = false;
@@ -92,6 +124,7 @@ fn card(me: &SignedIn, server: &ServerView, now: Timestamp) -> Card {
         return card;
     };
     card.state = live.state.name();
+    card.running_game = live.state == ServerState::Running;
     card.state_text = state_text(live.state);
     card.up = live.state.is_up();
     if let Some(status) = live.status.as_ref().filter(|_| card.up) {
@@ -123,9 +156,18 @@ fn card(me: &SignedIn, server: &ServerView, now: Timestamp) -> Card {
     if let Some(error) = &live.last_error {
         card.notes.push(error.clone());
     }
-    if let Some(at) = live.next_restart {
-        card.notes
-            .push(format!("Scheduled restart at {}", super::format::when(at)));
+    match &live.pending_restart {
+        Some(pending) => {
+            card.notes.push(pending_text(pending, now));
+            card.cancel = Some("Call off the restart");
+        }
+        None => {
+            if let Some(at) = live.next_restart {
+                card.notes
+                    .push(format!("Scheduled restart at {}", super::format::when(at)));
+                card.cancel = Some("Skip the scheduled restart");
+            }
+        }
     }
     card
 }
@@ -144,6 +186,11 @@ async fn cards(admin: &Admin, me: &SignedIn) -> ApiResult<Vec<Card>> {
 struct Dashboard {
     page: PageMeta,
     cards: Vec<Card>,
+    /// May restart every server.
+    restart_all: bool,
+    /// The global restart schedules, for those who may change them.
+    all_schedules: Option<Vec<super::config::ScheduleRow>>,
+    days: Vec<super::config::DayChoice>,
     /// The host's tiles, for users with `server.metrics` on every server.
     host: Option<HostTiles>,
 }
@@ -178,10 +225,31 @@ impl HostTiles {
 }
 
 pub(crate) async fn dashboard(State(admin): State<Arc<Admin>>, me: Viewer) -> Response {
+    let all_schedules = if me.can(Permission::InstallSettings, On::Installation) {
+        match crate::admin::restart_all::settings(admin.store()).await {
+            Ok(settings) => Some(
+                settings
+                    .schedules
+                    .iter()
+                    .enumerate()
+                    .map(|(index, schedule)| super::config::ScheduleRow {
+                        index,
+                        text: super::config::schedule_text(schedule),
+                    })
+                    .collect(),
+            ),
+            Err(error) => return error_page(Some(&me), error.into()),
+        }
+    } else {
+        None
+    };
     match cards(&admin, &me).await {
         Ok(cards) => render(&Dashboard {
             page: PageMeta::signed_in(&me, "Servers", "/admin/"),
             cards,
+            restart_all: me.can(Permission::ServerControl, On::EveryServer),
+            all_schedules,
+            days: super::config::day_choices(),
             host: me
                 .can(Permission::ServerMetrics, On::EveryServer)
                 .then(|| HostTiles::from(admin.live().latest(crate::live::HOST).as_ref())),

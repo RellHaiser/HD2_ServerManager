@@ -3,5 +3,6 @@
   <p class="notice {% if j.failed %}bad{% else if j.running %}warn{% else %}ok{% endif %}"><strong>{{ j.title }}:</strong> {{ j.message }}{% if j.running %} …{% endif %}</p>
   <p class="detail">Started {{ j.started }} by {{ j.by }}{% if !j.finished.is_empty() %}, ended {{ j.finished }}{% endif %}.</p>
   {% if !j.details.is_empty() %}<ul class="detail">{% for d in j.details %}<li>{{ d }}</li>{% endfor %}</ul>{% endif %}
+  {% if j.waiting %}<div class="actions"><button class="small" hx-post="/admin/api/servers/{{ slug }}/instance/cancel" hx-swap="none" data-then="reload" data-done="Rebuild called off.">Call off the rebuild</button></div>{% endif %}
 {% endif %}
 </div>

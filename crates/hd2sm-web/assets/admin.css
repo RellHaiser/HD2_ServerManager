@@ -108,6 +108,7 @@ main.narrow { max-width: 440px; padding-top: 3rem; }
 
 form.stack { display: flex; flex-direction: column; gap: 0.75rem; }
 form.inline { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; }
+input.narrow { width: 5.5rem; }
 label { display: flex; flex-direction: column; gap: 0.25rem; font-weight: 600; font-size: 0.9rem; }
 label.check { flex-direction: row; align-items: center; font-weight: 400; gap: 0.4rem; }
 .hint { color: var(--muted); font-size: 0.85rem; font-weight: 400; }

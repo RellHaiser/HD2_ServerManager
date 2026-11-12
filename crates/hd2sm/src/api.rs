@@ -9,6 +9,8 @@
 //! |---|---|
 //! | `GET /api/servers`, `GET /api/servers/{slug}` | snapshots |
 //! | `POST /api/servers/{slug}/start` · `stop` · `restart` | desired state (stored) |
+//! | `POST /api/servers/{slug}/restart-when-empty` `{"max_wait_minutes": 30}` · `cancel-restart` | a restart once nobody plays (only while it runs a game); calling off the pending one or skipping the next scheduled one |
+//! | `POST /api/restart-all` `{"when_empty_minutes": 30}` (optional) | every server running a game, 30 s apart |
 //! | `POST /api/servers/{slug}/next-map` · `restart-round` | typed into the game: 409 unless it is up |
 //! | `POST /api/servers/{slug}/kick` `{"slot": 3}` · `chat` `{"text": …}` · `console` `{"line": …}` | the same |
 //! | `GET /api/events?server=&before=&limit=` | event log, newest first |
@@ -46,6 +48,12 @@ pub fn router(backend: Arc<dyn Backend>, port: u16, shutdown: Arc<tokio::sync::N
         .route("/api/servers/{slug}/start", post(start))
         .route("/api/servers/{slug}/stop", post(stop))
         .route("/api/servers/{slug}/restart", post(restart))
+        .route(
+            "/api/servers/{slug}/restart-when-empty",
+            post(restart_when_empty),
+        )
+        .route("/api/servers/{slug}/cancel-restart", post(cancel_restart))
+        .route("/api/restart-all", post(restart_all))
         .route("/api/servers/{slug}/next-map", post(next_map))
         .route("/api/servers/{slug}/restart-round", post(restart_round))
         .route("/api/servers/{slug}/kick", post(kick))
@@ -127,6 +135,69 @@ async fn restart(State(backend): Shared, Path(slug): Path<String>) -> ApiResult<
     let id = control::server_by_slug(&*backend, &slug).await?.id;
     control::restart(&*backend, id).await?;
     Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WhenEmpty {
+    max_wait_minutes: u32,
+}
+
+fn wait(minutes: u32) -> ApiResult<std::time::Duration> {
+    if !(1..=240).contains(&minutes) {
+        return Err(ApiError::bad_request(
+            "wait 1–240 minutes for the server to empty",
+        ));
+    }
+    Ok(std::time::Duration::from_secs(u64::from(minutes) * 60))
+}
+
+async fn restart_when_empty(
+    State(backend): Shared,
+    Path(slug): Path<String>,
+    Json(body): Json<WhenEmpty>,
+) -> ApiResult<StatusCode> {
+    let server = control::server_by_slug(&*backend, &slug).await?;
+    control::restart_when_empty(&*backend, &server, wait(body.max_wait_minutes)?).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn cancel_restart(State(backend): Shared, Path(slug): Path<String>) -> ApiResult<StatusCode> {
+    let server = control::server_by_slug(&*backend, &slug).await?;
+    control::cancel_restart(&*backend, &server).await?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RestartAll {
+    when_empty_minutes: Option<u32>,
+}
+
+async fn restart_all(
+    State(backend): Shared,
+    body: Option<Json<RestartAll>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let wait = body
+        .and_then(|Json(body)| body.when_empty_minutes)
+        .map(wait)
+        .transpose()?;
+    let ids = control::restart_all(
+        &*backend,
+        backend.now(),
+        wait,
+        true,
+        hd2sm_supervisor::RestartReason::Requested,
+        &|_| false,
+    )
+    .await;
+    let servers = backend.store().servers().await.unwrap_or_default();
+    let slugs: Vec<&str> = ids
+        .iter()
+        .filter_map(|id| servers.iter().find(|s| s.id == *id))
+        .map(|s| s.settings.slug.as_str())
+        .collect();
+    Ok(Json(serde_json::json!({ "servers": slugs })))
 }
 
 async fn to_game(backend: &dyn Backend, slug: &str, command: Command) -> ApiResult<StatusCode> {

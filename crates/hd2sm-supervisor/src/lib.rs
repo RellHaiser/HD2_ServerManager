@@ -31,11 +31,11 @@ pub mod state;
 pub mod supervisor;
 pub mod watchdog;
 
-pub use actor::{Command, Environment, ServerHandle};
+pub use actor::{Command, Environment, PlannedRestart, ServerHandle};
 pub use clock::{Clock, SystemClock, TokioClock};
 pub use config::{
     AnnounceMode, Announcements, CpuRunaway, CrashLoopLimit, ServerSpec, WatchPolicy,
 };
 pub use probe::{StatusProbe, UdpProbe};
-pub use state::{Event, EventKind, RestartReason, ServerSnapshot, ServerState};
+pub use state::{Event, EventKind, PendingRestartView, RestartReason, ServerSnapshot, ServerState};
 pub use supervisor::{Supervisor, SupervisorError};

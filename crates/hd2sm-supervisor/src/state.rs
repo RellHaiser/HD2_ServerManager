@@ -76,6 +76,20 @@ fn seconds<S: Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S
     serializer.serialize_u64(duration.as_secs())
 }
 
+/// A restart that waits for its time or for the server to empty (`docs/02-plan.md` §6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PendingRestartView {
+    pub reason: RestartReason,
+    /// From this time on, the restart happens as soon as nobody is playing.
+    pub at: Timestamp,
+    /// It happens by this time in any case.
+    pub deadline: Timestamp,
+    /// From a schedule (else asked for).
+    pub scheduled: bool,
+    /// Players have been warned.
+    pub announced: bool,
+}
+
 /// A server as last seen. Readers (web pages, APIs) only ever see this, never the process.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ServerSnapshot {
@@ -105,6 +119,8 @@ pub struct ServerSnapshot {
     /// Port, exe or game folder changed while running; used from the next start.
     pub settings_need_restart: bool,
     pub next_restart: Option<Timestamp>,
+    /// A restart waiting for its time or for the server to empty.
+    pub pending_restart: Option<PendingRestartView>,
     pub next_start: Option<Timestamp>,
     pub crashes_recent: u32,
     pub last_error: Option<String>,
@@ -131,6 +147,7 @@ impl ServerSnapshot {
             restart_required: Vec::new(),
             settings_need_restart: false,
             next_restart: None,
+            pending_restart: None,
             next_start: None,
             crashes_recent: 0,
             last_error: None,
@@ -227,6 +244,23 @@ pub enum EventKind {
     Warning {
         message: String,
     },
+    /// A restart was asked for: from `at` on as soon as the server is empty, by `deadline` at the latest.
+    RestartPlanned {
+        reason: RestartReason,
+        at: Timestamp,
+        deadline: Timestamp,
+    },
+    /// A pending restart's time has come but players are on: it waits for them, up to the deadline.
+    RestartWaiting {
+        reason: RestartReason,
+        players: u32,
+        deadline: Timestamp,
+    },
+    /// A pending (or the next scheduled) restart was called off.
+    RestartCancelled {
+        reason: RestartReason,
+        at: Timestamp,
+    },
 }
 
 impl EventKind {
@@ -249,6 +283,9 @@ impl EventKind {
             Self::ConsoleSent { .. } => "console_sent",
             Self::ProfileApplied { .. } => "profile_applied",
             Self::Warning { .. } => "warning",
+            Self::RestartPlanned { .. } => "restart_planned",
+            Self::RestartWaiting { .. } => "restart_waiting",
+            Self::RestartCancelled { .. } => "restart_cancelled",
         }
     }
 }

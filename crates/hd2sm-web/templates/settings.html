@@ -43,25 +43,7 @@
     <li class="muted">None.</li>
     {% endfor %}
   </ul>
-  <form class="stack" hx-post="/admin/api/servers/{{ slug }}/schedules" hx-swap="none" data-done="Schedule added." data-then="reload">
-    <div class="fields">
-      <label>Restart <select name="kind">
-        <option value="daily">at a time of day</option>
-        <option value="every">every few hours</option>
-      </select></label>
-      <label>At <input name="at" type="time" value="04:00">
-        <span class="hint">the host's local time (for a time of day)</span></label>
-      <label>Every <input name="hours" type="number" min="1" max="168" value="6">
-        <span class="hint">hours (for every few hours)</span></label>
-      <label>Wait for it to empty, up to <input name="wait_for_empty_minutes" type="number" min="1" max="240" placeholder="no">
-        <span class="hint">minutes; empty: restart on time</span></label>
-    </div>
-    <div class="checks">
-      {% for d in days %}<label class="check"><input type="checkbox" name="days" value="{{ d.value }}" data-array checked> {{ d.label }}</label>{% endfor %}
-    </div>
-    <label class="check"><input type="checkbox" name="announce" data-bool checked> Warn the players first (5 min, 1 min, 10 s)</label>
-    <div><button class="primary">Add</button></div>
-  </form>
+  {% call m::schedule_form("/admin/api/servers/" ~ slug ~ "/schedules", days) %}{% endcall %}
 </section>
 
 <section class="panel" id="whitelist">

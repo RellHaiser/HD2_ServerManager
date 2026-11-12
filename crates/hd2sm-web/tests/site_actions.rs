@@ -346,7 +346,9 @@ async fn tokens_and_other_sites_are_checked() {
         .await;
     assert_eq!(answer.location, "/s/alpha?result=expired#actions");
     let token = site.token("alpha", "next-map").await;
-    let forged = format!("{}0", &token[..token.len() - 1]);
+    // The last hex digit changed (to another digit, whatever it was).
+    let last = if token.ends_with('0') { '1' } else { '0' };
+    let forged = format!("{}{last}", &token[..token.len() - 1]);
     let answer = site
         .post_with("alpha", "next-map", &forged, &same, VISITOR)
         .await;

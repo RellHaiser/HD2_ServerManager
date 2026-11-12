@@ -20,27 +20,33 @@ pub enum JobKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
+    /// A rebuild waits for the server to empty (with the countdown for players still on).
+    Waiting,
     Stopping,
     Building,
     Starting,
     Verifying,
     Done,
     Failed,
+    /// Called off while waiting, before anything changed.
+    Cancelled,
 }
 
 impl JobState {
     pub fn running(self) -> bool {
-        !matches!(self, Self::Done | Self::Failed)
+        !matches!(self, Self::Done | Self::Failed | Self::Cancelled)
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Waiting => "waiting for the server to empty",
             Self::Stopping => "stopping the server",
             Self::Building => "building the instance",
             Self::Starting => "starting the server",
             Self::Verifying => "reading every file",
             Self::Done => "done",
             Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -56,6 +62,9 @@ pub struct Job {
     pub by: String,
     pub started_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    /// Someone asked to call it off (only while waiting).
+    #[serde(skip)]
+    pub cancel_requested: bool,
 }
 
 impl Job {
@@ -68,6 +77,7 @@ impl Job {
             by,
             started_at: now,
             finished_at: None,
+            cancel_requested: false,
         }
     }
 }
@@ -115,6 +125,37 @@ impl Jobs {
             job.state = if ok { JobState::Done } else { JobState::Failed };
             job.message = message;
             job.details = details;
+            job.finished_at = Some(now);
+        }
+    }
+
+    /// Sets what a running job shows.
+    pub fn say(&self, server: ServerId, message: String) {
+        if let Some(job) = self.lock().get_mut(&server).filter(|j| j.state.running()) {
+            job.message = message;
+        }
+    }
+
+    /// Asks a waiting job to stop; `false` when no job of the server is waiting.
+    pub fn request_cancel(&self, server: ServerId) -> bool {
+        match self.lock().get_mut(&server) {
+            Some(job) if job.state == JobState::Waiting => {
+                job.cancel_requested = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn cancel_requested(&self, server: ServerId) -> bool {
+        self.get(server).is_some_and(|j| j.cancel_requested)
+    }
+
+    /// Ends a waiting job that was called off.
+    pub fn cancelled(&self, server: ServerId, now: Timestamp) {
+        if let Some(job) = self.lock().get_mut(&server) {
+            job.state = JobState::Cancelled;
+            job.message = "called off before anything changed".into();
             job.finished_at = Some(now);
         }
     }

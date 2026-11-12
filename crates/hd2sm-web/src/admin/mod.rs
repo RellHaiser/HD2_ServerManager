@@ -17,6 +17,9 @@
 //! | `POST /admin/api/sudo` `{password, code}` | signed in; unlocks user management for 10 minutes |
 //! | `GET /admin/api/servers` · `GET /admin/api/servers/{slug}` · `…/players` | `server.view` (IPs: `players.view_ip`) |
 //! | `POST /admin/api/servers/{slug}/start` · `stop` · `restart` · `next-map` · `restart-round` | `server.control` |
+//! | `POST …/restart-when-empty` `{max_wait_minutes}` · `POST …/cancel-restart` (the pending one, or skip the next scheduled one) | `server.control` |
+//! | `POST /admin/api/restart-all` `{when_empty_minutes?}` (every server running a game, 30 s apart) | `server.control` on every server |
+//! | `GET/POST /admin/api/restart-all/schedules` · `DELETE …/schedules/{index}` (see `restart_all`) | `install.settings` |
 //! | `POST …/chat` `{text}` · `POST …/console` `{line}` | `server.chat` · `server.console` |
 //! | `POST …/players/{slot}/kick` | `players.kick` |
 //! | `GET …/events` · `GET /admin/api/events` | `server.logs` (on every server for the latter) |
@@ -34,7 +37,7 @@
 //! | `GET /admin/api/doctor` | `install.settings` |
 //! | `GET /admin/api/base-installs` (registering them is `hd2sm base` on the host) | `install.base_installs` |
 //! | `GET/PUT …/servers/{slug}/public` (listing, description, self-service; see `public`) | `server.public` |
-//! | `GET …/servers/{slug}/instance` · `PUT …/instance/plan` · `POST …/instance/rebuild` · `POST …/instance/verify` (see `instance`) | `server.instance` |
+//! | `GET …/servers/{slug}/instance` · `PUT …/instance/plan` · `POST …/instance/rebuild` · `POST …/instance/verify` · `POST …/instance/cancel` (see `instance`) | `server.instance` |
 //! | `GET/POST /admin/api/mods` · `POST …/mods/uploads` (zip body) · `PATCH/DELETE …/mods/{slug}` · `DELETE …/mods/{slug}/versions/{version}` (see `mods`) | `mods.manage` |
 
 pub(crate) mod access;
@@ -47,6 +50,7 @@ pub(crate) mod mods;
 mod monitor;
 pub mod players;
 pub(crate) mod public;
+pub(crate) mod restart_all;
 pub(crate) mod servers;
 pub mod session;
 mod users;
@@ -371,9 +375,30 @@ pub fn router(admin: Arc<Admin>) -> Router {
             "/admin/api/servers/{slug}/instance/verify",
             post(instance::verify),
         )
+        .route(
+            "/admin/api/servers/{slug}/instance/cancel",
+            post(instance::cancel),
+        )
         .route("/admin/api/servers/{slug}/start", post(servers::start))
         .route("/admin/api/servers/{slug}/stop", post(servers::stop))
         .route("/admin/api/servers/{slug}/restart", post(servers::restart))
+        .route(
+            "/admin/api/servers/{slug}/restart-when-empty",
+            post(servers::restart_when_empty),
+        )
+        .route(
+            "/admin/api/servers/{slug}/cancel-restart",
+            post(servers::cancel_restart),
+        )
+        .route("/admin/api/restart-all", post(restart_all::restart_all))
+        .route(
+            "/admin/api/restart-all/schedules",
+            get(restart_all::schedules).post(restart_all::add_schedule),
+        )
+        .route(
+            "/admin/api/restart-all/schedules/{index}",
+            delete(restart_all::remove_schedule),
+        )
         .route(
             "/admin/api/servers/{slug}/next-map",
             post(servers::next_map),

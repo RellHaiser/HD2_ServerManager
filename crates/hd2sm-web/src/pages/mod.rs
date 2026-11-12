@@ -15,8 +15,8 @@
 mod account;
 pub(crate) mod assets;
 mod base;
-mod config;
-mod format;
+pub(crate) mod config;
+pub(crate) mod format;
 mod instance;
 mod manage;
 mod mods;

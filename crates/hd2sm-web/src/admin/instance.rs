@@ -5,7 +5,8 @@
 //! |---|---|
 //! | `GET /admin/api/servers/{slug}/instance` | plan, built instance, conflicts, map warnings, the running or last job, and the base installs and mod versions to choose from |
 //! | `PUT …/instance/plan` `{base, mods: ["MOD@VERSION", …]}` | mods in order; takes effect at the next rebuild |
-//! | `POST …/instance/rebuild` → 202 | a job: stops the server if it runs, builds, starts it again |
+//! | `POST …/instance/rebuild` `{when_empty_minutes?}` → 202 | a job: stops the server if it runs (with `when_empty_minutes`, once nobody is playing, counting down to players still on and stopping at that limit in any case), builds, starts it again |
+//! | `POST …/instance/cancel` | calls off a rebuild still waiting for the server to empty |
 //! | `POST …/instance/verify` → 202 | a job: re-reads every file against `instance.json` |
 //!
 //! Starting or restarting the server is refused while a job runs.
@@ -17,9 +18,11 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use hd2sm_core::instance::Conflict;
-use hd2sm_core::model::DesiredState;
+use hd2sm_core::model::{DesiredState, ServerId};
 use hd2sm_core::rbac::Permission;
+use hd2sm_core::schedule::PendingRestart;
 use hd2sm_store::{ServerRecord, StoreError, UsedMod};
+use hd2sm_supervisor::{Command, ServerState};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -260,10 +263,30 @@ fn busy(job: &Job) -> ApiError {
     ))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RebuildBody {
+    /// Wait for the server to empty, up to this many minutes.
+    pub when_empty_minutes: Option<u32>,
+}
+
+/// The longest a restart or rebuild may wait for a server to empty.
+pub const MAX_WAIT_MINUTES: u32 = 240;
+
+pub fn wait_minutes(minutes: u32) -> ApiResult<Duration> {
+    if !(1..=MAX_WAIT_MINUTES).contains(&minutes) {
+        return Err(ApiError::bad_request(format!(
+            "wait 1–{MAX_WAIT_MINUTES} minutes for the server to empty"
+        )));
+    }
+    Ok(Duration::from_secs(u64::from(minutes) * 60))
+}
+
 pub async fn rebuild(
     State(admin): State<Arc<Admin>>,
     me: CurrentUser,
     Path(slug): Path<String>,
+    body: Option<Json<RebuildBody>>,
 ) -> ApiResult<(StatusCode, Json<Job>)> {
     let server = instance_server(&admin, &me, &slug).await?;
     let builder = builder(&admin)?;
@@ -272,12 +295,29 @@ pub async fn rebuild(
         .instance_plan(server.id)
         .await?
         .ok_or_else(|| ApiError::bad_request("choose a base install first (the plan above)"))?;
-    let job = Job::new(
+    let wait = body
+        .and_then(|Json(body)| body.when_empty_minutes)
+        .map(wait_minutes)
+        .transpose()?;
+    let running = admin
+        .backend()
+        .snapshot(server.id)
+        .await
+        .is_some_and(|s| s.state == ServerState::Running);
+    let wait = wait.filter(|_| running);
+    let mut job = Job::new(
         JobKind::Rebuild,
-        JobState::Building,
+        if wait.is_some() {
+            JobState::Waiting
+        } else {
+            JobState::Building
+        },
         me.user.username.clone(),
         admin.now(),
     );
+    if let Some(wait) = wait {
+        job.message = waiting_message(admin.now(), wait);
+    }
     admin
         .jobs()
         .begin(server.id, job.clone())
@@ -286,16 +326,103 @@ pub async fn rebuild(
         .audit(
             me.audit(admin.now(), "instance.rebuild")
                 .on(format!("server:{slug}"))
-                .with(json!({ "base": plan.base_name, "mods": plan.mods.iter().map(|m| format!("{} {}", m.slug, m.version)).collect::<Vec<_>>() })),
+                .with(json!({
+                    "base": plan.base_name,
+                    "mods": plan.mods.iter().map(|m| format!("{} {}", m.slug, m.version)).collect::<Vec<_>>(),
+                    "when_empty_minutes": wait.map(|w| w.as_secs() / 60),
+                })),
         )
         .await;
-    tokio::spawn(run_rebuild(admin.clone(), builder, server));
+    tokio::spawn(run_rebuild(admin.clone(), builder, server, wait));
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
-/// Stop (if running), build, start again (if it was meant to run).
-async fn run_rebuild(admin: Arc<Admin>, builder: Builder, server: ServerRecord) {
+fn waiting_message(now: Timestamp, wait: Duration) -> String {
+    let deadline = jiff::SignedDuration::try_from(wait)
+        .ok()
+        .and_then(|w| now.checked_add(w).ok())
+        .unwrap_or(now);
+    format!(
+        "waiting for the server to empty (it is stopped by {} at the latest)",
+        crate::pages::format::when(deadline)
+    )
+}
+
+pub async fn cancel(
+    State(admin): State<Arc<Admin>>,
+    me: CurrentUser,
+    Path(slug): Path<String>,
+) -> ApiResult<StatusCode> {
+    let server = instance_server(&admin, &me, &slug).await?;
+    if !admin.jobs().request_cancel(server.id) {
+        return Err(ApiError::conflict(
+            "no rebuild of this server is waiting for it to empty",
+        ));
+    }
+    admin
+        .audit(
+            me.audit(admin.now(), "instance.rebuild_cancelled")
+                .on(format!("server:{slug}")),
+        )
+        .await;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// How often a waiting rebuild looks at the players.
+const WAIT_TICK: Duration = Duration::from_secs(2);
+
+/// Waits for the server to empty, counting down to players still on; `false` when called off.
+async fn wait_for_empty(admin: &Admin, id: ServerId, wait: Duration) -> bool {
+    let wait = jiff::SignedDuration::try_from(wait).unwrap_or(jiff::SignedDuration::MAX);
+    let mut countdown = PendingRestart::new(admin.now(), Some(wait), true);
+    loop {
+        if admin.jobs().cancel_requested(id) {
+            if countdown.announced() {
+                let _ = admin
+                    .backend()
+                    .send(id, Command::Chat("Restart cancelled.".into()))
+                    .await;
+            }
+            admin.jobs().cancelled(id, admin.now());
+            return false;
+        }
+        let Some(snapshot) = admin
+            .backend()
+            .snapshot(id)
+            .await
+            .filter(|s| s.state == ServerState::Running)
+        else {
+            // Not running a game any more: nobody to wait for.
+            return true;
+        };
+        let tick = countdown.tick(admin.now(), snapshot.player_count());
+        if let Some(message) = tick.announce {
+            let _ = admin
+                .backend()
+                .send(id, Command::Chat(message.into()))
+                .await;
+        }
+        if tick.restart {
+            return true;
+        }
+        tokio::time::sleep(WAIT_TICK).await;
+    }
+}
+
+/// Stop (if running; first waiting for it to empty, when asked), build, start again (if it was meant to
+/// run).
+async fn run_rebuild(
+    admin: Arc<Admin>,
+    builder: Builder,
+    server: ServerRecord,
+    wait: Option<Duration>,
+) {
     let id = server.id;
+    if let Some(wait) = wait
+        && !wait_for_empty(&admin, id, wait).await
+    {
+        return;
+    }
     let restart = server.settings.desired == DesiredState::Running;
     let process = admin
         .backend()

@@ -198,6 +198,11 @@ impl PendingRestart {
         self.deadline
     }
 
+    /// Whether players have been told about it (a cancellation is then announced too).
+    pub fn announced(&self) -> bool {
+        self.stages_done > 0
+    }
+
     /// Restarts as soon as the server is empty from the scheduled time on, and at the deadline in any
     /// case. With players on, counts down to the deadline; if ticks were missed, only the most imminent
     /// due message is sent.
@@ -222,6 +227,57 @@ impl PendingRestart {
         RestartTick {
             announce,
             restart: now >= self.deadline,
+        }
+    }
+}
+
+/// When the global "restart all" schedules fire (`hd2sm run` keeps one in memory). Each occurrence fires
+/// once, `lead` before its time, so the servers can count down to it. `Every` counts from the last
+/// occurrence (or from when hd2sm started); an occurrence missed while hd2sm was not running is skipped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartAllTimer {
+    started: Timestamp,
+    last: Option<Timestamp>,
+}
+
+impl RestartAllTimer {
+    pub fn new(started: Timestamp) -> Self {
+        Self {
+            started,
+            last: None,
+        }
+    }
+
+    /// The next occurrence across the schedules, and which schedule it is.
+    pub fn next(
+        &self,
+        schedules: &[RestartSchedule],
+        now: Timestamp,
+        tz: &TimeZone,
+    ) -> Option<(Timestamp, usize)> {
+        let anchor = self.last.unwrap_or(self.started);
+        let after = self.last.map_or(now, |last| last.max(now));
+        schedules
+            .iter()
+            .enumerate()
+            .filter_map(|(index, schedule)| schedule.next(anchor, after, tz).map(|at| (at, index)))
+            .min()
+    }
+
+    /// The occurrence to set going now, once `now` is within `lead` of it (then never again).
+    pub fn due(
+        &mut self,
+        schedules: &[RestartSchedule],
+        now: Timestamp,
+        lead: SignedDuration,
+        tz: &TimeZone,
+    ) -> Option<(Timestamp, usize)> {
+        let (at, index) = self.next(schedules, now, tz)?;
+        if now >= at.checked_sub(lead).unwrap_or(at) {
+            self.last = Some(at);
+            Some((at, index))
+        } else {
+            None
         }
     }
 }
@@ -281,6 +337,57 @@ mod tests {
 
     fn ts(text: &str) -> Timestamp {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn restart_all_fires_each_occurrence_once_ahead_of_time() {
+        let daily = RestartSchedule {
+            rule: ScheduleRule::Daily {
+                at: time(4, 0, 0, 0),
+                days: Weekdays::EVERY_DAY,
+            },
+            wait_for_empty_minutes: None,
+            announce: true,
+        };
+        let lead = SignedDuration::from_mins(5);
+        let utc = TimeZone::UTC;
+        let mut timer = RestartAllTimer::new(ts("2026-11-12T03:00:00Z"));
+        let schedules = std::slice::from_ref(&daily);
+        assert_eq!(
+            timer.due(schedules, ts("2026-11-12T03:54:00Z"), lead, &utc),
+            None
+        );
+        assert_eq!(
+            timer.due(schedules, ts("2026-11-12T03:55:30Z"), lead, &utc),
+            Some((ts("2026-11-12T04:00:00Z"), 0))
+        );
+        assert_eq!(
+            timer.due(schedules, ts("2026-11-12T03:58:00Z"), lead, &utc),
+            None,
+            "once"
+        );
+        assert_eq!(
+            timer.next(schedules, ts("2026-11-12T04:00:30Z"), &utc),
+            Some((ts("2026-11-13T04:00:00Z"), 0))
+        );
+
+        let every = RestartSchedule {
+            rule: ScheduleRule::Every { hours: 6 },
+            ..daily.clone()
+        };
+        let mut timer = RestartAllTimer::new(ts("2026-11-12T00:00:00Z"));
+        let both = [every, daily];
+        assert_eq!(
+            timer.due(&both, ts("2026-11-12T03:56:00Z"), lead, &utc),
+            Some((ts("2026-11-12T04:00:00Z"), 1)),
+            "the earliest of the schedules"
+        );
+        assert_eq!(
+            timer.next(&both, ts("2026-11-12T04:01:00Z"), &utc),
+            Some((ts("2026-11-12T10:00:00Z"), 0)),
+            "every 6 h counts from the last one"
+        );
+        assert_eq!(timer.next(&[], ts("2026-11-12T04:01:00Z"), &utc), None);
     }
 
     /// Central European time with its daylight saving rules, without needing a time zone database.

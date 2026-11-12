@@ -226,7 +226,22 @@ async fn world() -> World {
             rig.add_profile(server, "Spare").await,
         ));
         rig.add_schedule(server).await;
+        // So calling off a restart has something to call off.
+        let at = rig.now() + jiff::SignedDuration::from_hours(3);
+        rig.fake
+            .with_snapshot(server, |s| s.next_restart = Some(at));
     }
+    rig.store()
+        .set_setting(
+            "restart_all",
+            &json!({ "schedules": [{
+                "rule": { "kind": "daily", "at": "04:00", "days": ["monday"] },
+                "wait_for_empty_minutes": null,
+                "announce": true
+            }] }),
+        )
+        .await
+        .unwrap();
     World {
         _dir: dir,
         alpha_profiles: profiles[0],
@@ -341,6 +356,30 @@ fn cases(w: &World) -> Vec<Case> {
         case(
             "GET",
             "/admin/api/doctor",
+            None,
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "POST",
+            "/admin/api/restart-all",
+            Some(json!({})),
+            Perm(P::ServerControl, EveryServer),
+        ),
+        case(
+            "GET",
+            "/admin/api/restart-all/schedules",
+            None,
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "POST",
+            "/admin/api/restart-all/schedules",
+            Some(json!({ "kind": "every", "hours": 12 })),
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "DELETE",
+            "/admin/api/restart-all/schedules/0",
             None,
             Perm(P::InstallSettings, Installation),
         ),
@@ -480,6 +519,7 @@ fn cases(w: &World) -> Vec<Case> {
             ),
             instance("POST", format!("{server}/instance/rebuild"), None),
             instance("POST", format!("{server}/instance/verify"), None),
+            // Calling off a waiting rebuild is checked in tests/instance.rs (it needs one waiting).
             case(
                 "GET",
                 format!("{server}/public"),
@@ -568,7 +608,14 @@ fn cases(w: &World) -> Vec<Case> {
                 ServerBanManage(target),
             ),
         ]);
-        for action in ["start", "stop", "restart", "next-map", "restart-round"] {
+        for action in [
+            "start",
+            "stop",
+            "restart",
+            "next-map",
+            "restart-round",
+            "cancel-restart",
+        ] {
             cases.push(case(
                 "POST",
                 format!("{server}/{action}"),
@@ -576,6 +623,12 @@ fn cases(w: &World) -> Vec<Case> {
                 Perm(P::ServerControl, target),
             ));
         }
+        cases.push(case(
+            "POST",
+            format!("{server}/restart-when-empty"),
+            Some(json!({ "max_wait_minutes": 30 })),
+            Perm(P::ServerControl, target),
+        ));
     }
     cases
 }

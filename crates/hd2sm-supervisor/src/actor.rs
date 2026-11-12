@@ -58,8 +58,48 @@ pub enum Command {
     Kick(u8),
     NextMap,
     RestartRound,
+    /// Restart from a given time on as soon as the server is empty (waiting up to a limit, with the
+    /// countdown for players still on). Replaces a pending restart. Only while it runs a game.
+    PlanRestart(PlannedRestart),
+    /// Call off the pending restart, or skip the next scheduled one.
+    CancelRestart,
     /// End the actor and leave the server process running (hd2sm is shutting down).
     Detach,
+}
+
+/// A restart to happen later or once the server is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlannedRestart {
+    /// From this time on it happens as soon as nobody is playing (`now` for "when empty").
+    pub at: Timestamp,
+    /// How long after `at` to wait at most for the server to empty; `None`: restart at `at`.
+    pub wait_for_empty: Option<Duration>,
+    /// Count down to players still on (5 min, 1 min, 10 s, now).
+    pub announce: bool,
+    pub reason: RestartReason,
+}
+
+/// A restart waiting for its time or for the server to empty.
+#[derive(Debug, Clone)]
+struct Pending {
+    restart: PendingRestart,
+    reason: RestartReason,
+    /// From a schedule (cleared when the schedules change; cancelling skips that occurrence).
+    scheduled: bool,
+    /// The `restart_waiting` event was sent.
+    waiting_reported: bool,
+}
+
+impl Pending {
+    fn view(&self) -> crate::state::PendingRestartView {
+        crate::state::PendingRestartView {
+            reason: self.reason,
+            at: self.restart.scheduled_at(),
+            deadline: self.restart.deadline(),
+            scheduled: self.scheduled,
+            announced: self.restart.announced(),
+        }
+    }
 }
 
 /// What every actor shares.
@@ -224,7 +264,7 @@ struct Actor<H: DsHost, Q> {
     announcer: Announcer,
     /// The next scheduled restart and the schedule it comes from.
     scheduled: Option<(Timestamp, usize)>,
-    pending: Option<PendingRestart>,
+    pending: Option<Pending>,
     implausible_reported: bool,
     /// A reply from another server's query port was reported (once per process).
     foreign_reply_reported: bool,
@@ -305,6 +345,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.view.desired = self.spec.desired;
         self.view.next_start = self.next_start.map(|(at, _)| at);
         self.view.next_restart = self.scheduled.map(|(at, _)| at);
+        self.view.pending_restart = self.pending.as_ref().map(Pending::view);
         self.snapshot.send_replace(self.view.clone());
     }
 
@@ -939,21 +980,109 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             && let Some((at, index)) = self.scheduled
             && now >= before(at, first_warning)
         {
-            self.pending = Some(self.spec.schedules[index].pending(at));
+            self.pending = Some(Pending {
+                restart: self.spec.schedules[index].pending(at),
+                reason: RestartReason::Scheduled,
+                scheduled: true,
+                waiting_reported: false,
+            });
         }
         let Some(pending) = &mut self.pending else {
             return;
         };
-        let tick = pending.tick(now, players);
+        let tick = pending.restart.tick(now, players);
+        let reason = pending.reason;
+        let waiting = (!tick.restart
+            && !pending.waiting_reported
+            && players > 0
+            && now >= pending.restart.scheduled_at())
+        .then(|| {
+            pending.waiting_reported = true;
+            pending.restart.deadline()
+        });
         if let Some(message) = tick.announce {
             self.say(message).await;
         }
+        if let Some(deadline) = waiting {
+            self.emit(EventKind::RestartWaiting {
+                reason,
+                players,
+                deadline,
+            });
+        }
         if tick.restart {
             self.emit(EventKind::Restarting {
-                reason: RestartReason::Scheduled,
+                reason,
                 delay: Duration::ZERO,
             });
             self.begin_stop(true).await;
+        }
+    }
+
+    fn plan_restart(&mut self, plan: PlannedRestart) {
+        if self.view.state != ServerState::Running {
+            self.warn("a restart for later was not planned: the server is not running a game");
+            return;
+        }
+        let wait = plan
+            .wait_for_empty
+            .map(|d| jiff::SignedDuration::try_from(d).unwrap_or(jiff::SignedDuration::MAX));
+        let restart = PendingRestart::new(plan.at, wait, plan.announce);
+        self.emit(EventKind::RestartPlanned {
+            reason: plan.reason,
+            at: restart.scheduled_at(),
+            deadline: restart.deadline(),
+        });
+        self.pending = Some(Pending {
+            restart,
+            reason: plan.reason,
+            scheduled: false,
+            waiting_reported: false,
+        });
+    }
+
+    async fn cancel_restart(&mut self, now: Timestamp) {
+        let skipped = match self.pending.take() {
+            Some(pending) => {
+                if pending.restart.announced() && self.view.state.is_up() {
+                    self.say("Restart cancelled.").await;
+                }
+                self.emit(EventKind::RestartCancelled {
+                    reason: pending.reason,
+                    at: pending.restart.scheduled_at(),
+                });
+                pending.scheduled.then(|| pending.restart.scheduled_at())
+            }
+            None => match self.scheduled {
+                Some((at, _)) => {
+                    self.emit(EventKind::RestartCancelled {
+                        reason: RestartReason::Scheduled,
+                        at,
+                    });
+                    Some(at)
+                }
+                None => {
+                    self.warn("no restart is pending");
+                    None
+                }
+            },
+        };
+        // Skip that occurrence: plan the one after it.
+        if let Some(at) = skipped {
+            let after_it = at
+                .checked_add(jiff::SignedDuration::from_secs(1))
+                .unwrap_or(at);
+            self.scheduled = self
+                .spec
+                .schedules
+                .iter()
+                .enumerate()
+                .filter_map(|(index, schedule)| {
+                    schedule
+                        .next(after_it, after_it.max(now), &self.env.time_zone)
+                        .map(|at| (at, index))
+                })
+                .min();
         }
     }
 
@@ -1026,7 +1155,9 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
 
     fn set_schedules(&mut self, schedules: Vec<RestartSchedule>, now: Timestamp) {
         self.spec.schedules = schedules;
-        self.pending = None;
+        if self.pending.as_ref().is_some_and(|p| p.scheduled) {
+            self.pending = None;
+        }
         if self.view.state == ServerState::Running {
             self.plan_schedule(now);
         }
@@ -1103,6 +1234,8 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 self.spec.announcements = announcements;
             }
             Command::SetSchedules(schedules) => self.set_schedules(schedules, now),
+            Command::PlanRestart(plan) => self.plan_restart(plan),
+            Command::CancelRestart => self.cancel_restart(now).await,
             Command::SetBans(bans) => self.bans = BanMatcher::new(bans.iter().cloned(), now),
             Command::Console(line) => {
                 let text = line.redacted().into_owned();

@@ -73,7 +73,12 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   them; `hd2sm restore <file>` (with `run` stopped) puts one back after backing up what it replaces.
   `hd2sm stop` stops a running `hd2sm run` as Ctrl+C does: the game servers keep running and the next
   start takes them over. Only one `run` may use a data folder.
-- **Next:** 6b, restart when empty and restart all.
+- **Step 6b, restart when empty and restart all:** a server's controls offer "Restart when empty":
+  the restart waits until nobody is playing (up to the minutes you give), counting down to players still
+  on, and can be called off; a scheduled restart can be skipped. A rebuild can wait the same way. The
+  dashboard restarts every running server one after another, 30 seconds apart, now or each once it is
+  empty, and installation admins can schedule that.
+- **Next:** 6c, maintenance windows.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

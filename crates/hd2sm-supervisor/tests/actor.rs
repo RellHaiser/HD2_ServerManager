@@ -17,8 +17,9 @@ use hd2sm_core::schedule::{RestartSchedule, ScheduleRule};
 use hd2sm_core::script::START_SCRIPT_FILE;
 use hd2sm_query::{QueryError, QueryPlayer, QueryResult, ServerStatus};
 use hd2sm_supervisor::{
-    AnnounceMode, Announcements, Clock, Command, CpuRunaway, EventKind, RestartReason,
-    ServerHandle, ServerSpec, ServerState, StatusProbe, Supervisor, TokioClock, WatchPolicy,
+    AnnounceMode, Announcements, Clock, Command, CpuRunaway, EventKind, PlannedRestart,
+    RestartReason, ServerHandle, ServerSpec, ServerState, StatusProbe, Supervisor, TokioClock,
+    WatchPolicy,
 };
 use hd2sm_win::mock::MockHost;
 use jiff::SignedDuration;
@@ -860,5 +861,189 @@ async fn admin_commands_reach_the_console() {
         rig.events().iter().any(
             |e| matches!(e, EventKind::Warning { message } if message.contains("not running"))
         )
+    );
+}
+
+fn when_empty(rig: &Rig, wait_minutes: u64) -> Command {
+    Command::PlanRestart(PlannedRestart {
+        at: rig.clock.now(),
+        wait_for_empty: Some(Duration::from_secs(wait_minutes * 60)),
+        announce: true,
+        reason: RestartReason::Requested,
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_when_empty_waits_for_the_players_to_leave() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.players = vec!["Alpha".into()]);
+    rig.add(rig.spec()).await;
+    let first = rig.last_pid();
+    let asked = rig.clock.now();
+    rig.send(when_empty(&rig, 10));
+    run_for(4).await;
+    let pending = rig.handle().snapshot().pending_restart.expect("pending");
+    assert_eq!(pending.at, asked);
+    assert_eq!(pending.deadline, asked + SignedDuration::from_mins(10));
+    assert!(!pending.scheduled && !pending.announced);
+    let events = rig.events();
+    assert!(events.iter().any(|e| matches!(
+        e,
+        EventKind::RestartPlanned {
+            reason: RestartReason::Requested,
+            ..
+        }
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EventKind::RestartWaiting { players: 1, .. })),
+        "{events:?}"
+    );
+    run_for(120).await;
+    assert_eq!(rig.launches(), 1, "still playing");
+    rig.world.set(|w| w.players.clear());
+    run_for(6).await;
+    assert_eq!(rig.typed(first), ["quit"], "no warning was due yet");
+    run_for(10).await;
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+    assert_eq!(rig.handle().snapshot().pending_restart, None);
+    assert!(rig.events().iter().any(|e| matches!(
+        e,
+        EventKind::Restarting {
+            reason: RestartReason::Requested,
+            ..
+        }
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_when_empty_counts_down_to_its_limit() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.players = vec!["Alpha".into()]);
+    rig.add(rig.spec()).await;
+    let first = rig.last_pid();
+    rig.send(when_empty(&rig, 6));
+    run_for(6 * 60 + 5).await;
+    assert_eq!(
+        rig.typed(first),
+        [
+            "asay Server restart in 5 minutes.",
+            "asay Server restart in 1 minute.",
+            "asay Server restart in 10 seconds.",
+            "asay Restarting now.",
+            "quit"
+        ]
+    );
+    run_for(10).await;
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_pending_restart_can_be_called_off() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.players = vec!["Alpha".into()]);
+    rig.add(rig.spec()).await;
+    let first = rig.last_pid();
+    rig.send(when_empty(&rig, 5));
+    run_for(4).await;
+    assert_eq!(rig.typed(first), ["asay Server restart in 5 minutes."]);
+    assert!(rig.handle().snapshot().pending_restart.unwrap().announced);
+    rig.events();
+    rig.send(Command::CancelRestart);
+    settle().await;
+    assert_eq!(
+        rig.typed(first),
+        [
+            "asay Server restart in 5 minutes.",
+            "asay Restart cancelled."
+        ]
+    );
+    assert_eq!(rig.handle().snapshot().pending_restart, None);
+    assert!(rig.events().iter().any(|e| matches!(
+        e,
+        EventKind::RestartCancelled {
+            reason: RestartReason::Requested,
+            ..
+        }
+    )));
+    run_for(600).await;
+    assert_eq!(rig.launches(), 1, "not restarted");
+
+    // Nothing left to call off.
+    rig.send(Command::CancelRestart);
+    settle().await;
+    assert!(rig.events().iter().any(
+        |e| matches!(e, EventKind::Warning { message } if message == "no restart is pending")
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn calling_off_a_scheduled_restart_skips_that_one() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.schedules = vec![RestartSchedule {
+        rule: ScheduleRule::Daily {
+            at: jiff::civil::time(13, 0, 0, 0),
+            days: hd2sm_core::schedule::Weekdays::EVERY_DAY,
+        },
+        wait_for_empty_minutes: None,
+        announce: true,
+    }];
+    rig.add(spec).await;
+    assert_eq!(
+        rig.handle().snapshot().next_restart,
+        Some("2026-11-11T13:00:00Z".parse().unwrap())
+    );
+    rig.send(Command::CancelRestart);
+    settle().await;
+    assert_eq!(
+        rig.handle().snapshot().next_restart,
+        Some("2026-11-12T13:00:00Z".parse().unwrap()),
+        "the next day's"
+    );
+    run_for(3700).await;
+    assert_eq!(rig.launches(), 1);
+
+    // A restart asked for is not dropped when the schedules change.
+    rig.world.set(|w| w.players = vec!["Alpha".into()]);
+    run_for(4).await;
+    rig.send(when_empty(&rig, 30));
+    settle().await;
+    rig.send(Command::SetSchedules(Vec::new()));
+    settle().await;
+    assert!(rig.handle().snapshot().pending_restart.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_for_later_waits_for_its_time() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    rig.send(Command::PlanRestart(PlannedRestart {
+        at: rig.clock.now() + SignedDuration::from_secs(30),
+        wait_for_empty: None,
+        announce: true,
+        reason: RestartReason::Scheduled,
+    }));
+    run_for(20).await;
+    assert_eq!(
+        rig.launches(),
+        1,
+        "not before its time, even with nobody on"
+    );
+    run_for(15).await;
+    assert_eq!(rig.launches(), 2);
+
+    // Only for a server running a game.
+    rig.send(Command::Stop);
+    run_for(10).await;
+    rig.events();
+    rig.send(when_empty(&rig, 5));
+    settle().await;
+    assert_eq!(rig.handle().snapshot().pending_restart, None);
+    assert!(
+        rig.events()
+            .iter()
+            .any(|e| matches!(e, EventKind::Warning { .. }))
     );
 }

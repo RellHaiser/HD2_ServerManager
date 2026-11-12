@@ -719,6 +719,42 @@ pub struct ScheduleInput {
     announce: bool,
 }
 
+impl ScheduleInput {
+    /// The schedule, checked.
+    pub fn into_schedule(self) -> ApiResult<RestartSchedule> {
+        let input = self;
+        let rule = match input.kind.as_str() {
+            "every" => ScheduleRule::Every {
+                hours: within("the interval in hours", input.hours.unwrap_or(0), 1, 168)?,
+            },
+            "daily" => {
+                let at = input.at.unwrap_or_default();
+                ScheduleRule::Daily {
+                    at: at.trim().parse().map_err(|_| {
+                        ApiError::bad_request(format!("{at:?} is not a time (HH:MM)"))
+                    })?,
+                    days: Weekdays::try_from(input.days).map_err(ApiError::bad_request)?,
+                }
+            }
+            other => {
+                return Err(ApiError::bad_request(format!(
+                    "unknown schedule kind {other:?}: every or daily"
+                )));
+            }
+        };
+        let schedule = RestartSchedule {
+            rule,
+            wait_for_empty_minutes: input
+                .wait_for_empty_minutes
+                .map(|m| within("waiting for the server to empty", m, 1, 240))
+                .transpose()?,
+            announce: input.announce,
+        };
+        schedule.validate().map_err(ApiError::bad_request)?;
+        Ok(schedule)
+    }
+}
+
 pub async fn add_schedule(
     State(admin): State<Arc<Admin>>,
     me: CurrentUser,
@@ -731,35 +767,7 @@ pub async fn add_schedule(
             "a server has at most {SCHEDULES_MAX} restart schedules"
         )));
     }
-    let rule = match input.kind.as_str() {
-        "every" => ScheduleRule::Every {
-            hours: within("the interval in hours", input.hours.unwrap_or(0), 1, 168)?,
-        },
-        "daily" => {
-            let at = input.at.unwrap_or_default();
-            ScheduleRule::Daily {
-                at: at
-                    .trim()
-                    .parse()
-                    .map_err(|_| ApiError::bad_request(format!("{at:?} is not a time (HH:MM)")))?,
-                days: Weekdays::try_from(input.days).map_err(ApiError::bad_request)?,
-            }
-        }
-        other => {
-            return Err(ApiError::bad_request(format!(
-                "unknown schedule kind {other:?}: every or daily"
-            )));
-        }
-    };
-    let schedule = RestartSchedule {
-        rule,
-        wait_for_empty_minutes: input
-            .wait_for_empty_minutes
-            .map(|m| within("waiting for the server to empty", m, 1, 240))
-            .transpose()?,
-        announce: input.announce,
-    };
-    schedule.validate().map_err(ApiError::bad_request)?;
+    let schedule = input.into_schedule()?;
     let detail = serde_json::to_value(&schedule).unwrap_or_default();
     server.settings.schedules.push(schedule);
     let reply = save(&admin, &me, server, "server.schedule_add", detail).await?;

@@ -173,6 +173,50 @@ pub async fn restart(
     Ok(StatusCode::ACCEPTED)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WhenEmptyBody {
+    max_wait_minutes: u32,
+}
+
+pub async fn restart_when_empty(
+    State(admin): State<Arc<Admin>>,
+    me: CurrentUser,
+    Path(slug): Path<String>,
+    Json(body): Json<WhenEmptyBody>,
+) -> ApiResult<StatusCode> {
+    let server = server_for(&admin, &me, &slug, Permission::ServerControl).await?;
+    if admin.jobs().running(server.id) {
+        return Err(rebuilding());
+    }
+    let wait = super::instance::wait_minutes(body.max_wait_minutes)?;
+    control::restart_when_empty(admin.backend(), &server, wait).await?;
+    admin
+        .audit(
+            me.audit(admin.now(), "server.restart_when_empty")
+                .on(target(&server))
+                .with(json!({ "max_wait_minutes": body.max_wait_minutes })),
+        )
+        .await;
+    Ok(StatusCode::ACCEPTED)
+}
+
+pub async fn cancel_restart(
+    State(admin): State<Arc<Admin>>,
+    me: CurrentUser,
+    Path(slug): Path<String>,
+) -> ApiResult<StatusCode> {
+    let server = server_for(&admin, &me, &slug, Permission::ServerControl).await?;
+    control::cancel_restart(admin.backend(), &server).await?;
+    admin
+        .audit(
+            me.audit(admin.now(), "server.restart_cancelled")
+                .on(target(&server)),
+        )
+        .await;
+    Ok(StatusCode::ACCEPTED)
+}
+
 /// Types a command into a running server and audits it.
 async fn to_game(
     admin: &Admin,

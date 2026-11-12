@@ -5,7 +5,7 @@ use hd2sm_core::bans::{Ban, BanDraft, BanError, BanStatus};
 use hd2sm_core::console::{ConsoleLine, Keyword, vet_admin_line};
 use hd2sm_core::model::{Actor, DesiredState, ServerId};
 use hd2sm_store::{BanRecord, EventQuery, ServerRecord, StoreError};
-use hd2sm_supervisor::{Command, ServerState};
+use hd2sm_supervisor::{Command, PlannedRestart, RestartReason, ServerState};
 use jiff::Timestamp;
 use serde::Serialize;
 
@@ -50,6 +50,84 @@ pub async fn restart(backend: &dyn Backend, id: ServerId) -> ApiResult<()> {
     set_desired(backend, id, DesiredState::Running).await?;
     backend.send(id, Command::Restart).await?;
     Ok(())
+}
+
+/// Restarts the server once nobody is playing, waiting up to `wait` (with the countdown to players still
+/// on). Only for a server running a game: one that is not cannot have players, so restart it at once.
+pub async fn restart_when_empty(
+    backend: &dyn Backend,
+    server: &ServerRecord,
+    wait: std::time::Duration,
+) -> ApiResult<()> {
+    let state = backend.snapshot(server.id).await.map(|s| s.state);
+    if state != Some(ServerState::Running) {
+        let state = state.map_or("not supervised", ServerState::name);
+        return Err(ApiError::conflict(format!(
+            "{} is not running a game ({state}): restart it instead",
+            server.settings.slug
+        )));
+    }
+    let plan = PlannedRestart {
+        at: backend.now(),
+        wait_for_empty: Some(wait),
+        announce: true,
+        reason: RestartReason::Requested,
+    };
+    backend.send(server.id, Command::PlanRestart(plan)).await?;
+    Ok(())
+}
+
+/// Calls off the server's pending restart, or skips its next scheduled one.
+pub async fn cancel_restart(backend: &dyn Backend, server: &ServerRecord) -> ApiResult<()> {
+    let snapshot = backend.snapshot(server.id).await;
+    if !snapshot.is_some_and(|s| s.pending_restart.is_some() || s.next_restart.is_some()) {
+        return Err(ApiError::conflict(format!(
+            "no restart of {} is pending or scheduled",
+            server.settings.slug
+        )));
+    }
+    backend.send(server.id, Command::CancelRestart).await?;
+    Ok(())
+}
+
+/// Between two servers of a "restart all".
+pub const RESTART_ALL_STAGGER: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Plans a restart of every server running a game, one after another: the first from `start`, each next
+/// one [`RESTART_ALL_STAGGER`] later, each once it is empty when `wait` is set. Servers `skip` names are
+/// left alone. Returns the servers asked, by id.
+pub async fn restart_all(
+    backend: &dyn Backend,
+    start: Timestamp,
+    wait: Option<std::time::Duration>,
+    announce: bool,
+    reason: RestartReason,
+    skip: &(dyn Fn(ServerId) -> bool + Sync),
+) -> Vec<ServerId> {
+    let mut ids: Vec<ServerId> = backend
+        .snapshots()
+        .await
+        .into_iter()
+        .filter(|s| s.state == ServerState::Running && !skip(s.id))
+        .map(|s| s.id)
+        .collect();
+    ids.sort();
+    let mut asked = Vec::new();
+    for (index, id) in ids.into_iter().enumerate() {
+        let offset = jiff::SignedDuration::from_secs(
+            i64::try_from(RESTART_ALL_STAGGER.as_secs() * index as u64).unwrap_or(i64::MAX),
+        );
+        let plan = PlannedRestart {
+            at: start.checked_add(offset).unwrap_or(start),
+            wait_for_empty: wait,
+            announce,
+            reason,
+        };
+        if backend.send(id, Command::PlanRestart(plan)).await.is_ok() {
+            asked.push(id);
+        }
+    }
+    asked
 }
 
 /// Sends a command that is typed into the game. The actor drops these unless the server is up, so check

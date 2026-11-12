@@ -383,6 +383,21 @@ pub(crate) struct DayChoice {
     pub label: &'static str,
 }
 
+pub(crate) fn day_choices() -> Vec<DayChoice> {
+    [
+        ("monday", "Mon"),
+        ("tuesday", "Tue"),
+        ("wednesday", "Wed"),
+        ("thursday", "Thu"),
+        ("friday", "Fri"),
+        ("saturday", "Sat"),
+        ("sunday", "Sun"),
+    ]
+    .into_iter()
+    .map(|(value, label)| DayChoice { value, label })
+    .collect()
+}
+
 /// The watchdog form; optional limits are empty when off.
 pub(crate) struct WatchdogForm {
     pub on: bool,
@@ -425,7 +440,7 @@ pub(crate) struct WhitelistRow {
     pub added: String,
 }
 
-fn schedule_text(schedule: &hd2sm_core::schedule::RestartSchedule) -> String {
+pub(crate) fn schedule_text(schedule: &hd2sm_core::schedule::RestartSchedule) -> String {
     let mut text = match &schedule.rule {
         ScheduleRule::Every { hours } => format!("Every {hours} h after the last start"),
         ScheduleRule::Daily { at, days } => {
@@ -515,18 +530,7 @@ pub(crate) async fn settings(
                 text: schedule_text(schedule),
             })
             .collect(),
-        days: [
-            ("monday", "Mon"),
-            ("tuesday", "Tue"),
-            ("wednesday", "Wed"),
-            ("thursday", "Thu"),
-            ("friday", "Fri"),
-            ("saturday", "Sat"),
-            ("sunday", "Sun"),
-        ]
-        .into_iter()
-        .map(|(value, label)| DayChoice { value, label })
-        .collect(),
+        days: day_choices(),
         w: WatchdogForm {
             on: policy.watchdog,
             start_attempts: policy.start_attempts,

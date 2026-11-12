@@ -17,4 +17,30 @@
 <div id="servers" hx-get="/admin/f/servers" hx-trigger="every 30s, refresh" hx-swap="innerHTML">
 {% include "f_cards.html" %}
 </div>
+{% if restart_all || all_schedules.is_some() %}
+<section class="panel">
+  <h2>Restart every server</h2>
+  <p class="hint">Every server running a game, one after another, 30 seconds apart, each warning its players first. Servers being rebuilt are left out.</p>
+  {% if restart_all %}
+  <div class="actions" data-then="refresh:#servers">
+    <button hx-post="/admin/api/restart-all" hx-swap="none" hx-confirm="Restart every running server now? Everyone playing is disconnected." data-done="Restarting every server, 30 s apart.">Restart all now</button>
+    <form class="inline" hx-post="/admin/api/restart-all" hx-swap="none" data-done="Each server restarts once nobody is playing on it.">
+      <label>or each once nobody plays, waiting up to <input name="when_empty_minutes" type="number" min="1" max="240" value="30" class="narrow"> min</label>
+      <button>Restart all when empty</button>
+    </form>
+  </div>
+  {% endif %}
+  {% if let Some(schedules) = all_schedules %}
+  <h3>On a schedule</h3>
+  <ul>
+    {% for s in schedules %}
+    <li>{{ s.text }} <button class="small danger" hx-delete="/admin/api/restart-all/schedules/{{ s.index }}" hx-swap="none" hx-confirm="Remove this schedule?" data-done="Removed." data-then="reload">Remove</button></li>
+    {% else %}
+    <li class="muted">None.</li>
+    {% endfor %}
+  </ul>
+  {% call m::schedule_form("/admin/api/restart-all/schedules", days) %}{% endcall %}
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}

@@ -315,3 +315,164 @@ async fn only_instance_managers_see_and_change_it() {
     assert_eq!(status, 200);
     assert!(!html.contains("/instance\""), "no Instance tab for them");
 }
+
+async fn job_state(rig: &Rig, session: &Session, wanted: &str) -> Value {
+    for _ in 0..200 {
+        let reply = rig
+            .call(
+                "GET",
+                "/admin/api/servers/alpha/instance",
+                Some(session),
+                None,
+            )
+            .await;
+        if reply.json["job"]["state"] == wanted {
+            return reply.json;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the job never got to {wanted}");
+}
+
+fn chats(rig: &Rig) -> Vec<String> {
+    rig.fake
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, c)| c.starts_with("Chat("))
+        .map(|(_, c)| c.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuild_can_wait_for_the_server_to_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rig, admin) = setup(dir.path()).await;
+    let reply = rig
+        .call(
+            "PUT",
+            "/admin/api/servers/alpha/instance/plan",
+            Some(&admin),
+            Some(json!({ "base": "Vanilla", "mods": [] })),
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.json);
+    rig.store()
+        .set_desired(rig.alpha, DesiredState::Running)
+        .await
+        .unwrap();
+    let changes = rig.fake.servers_changed.load(Ordering::SeqCst);
+    for minutes in [0, 241] {
+        let reply = rig
+            .call(
+                "POST",
+                "/admin/api/servers/alpha/instance/rebuild",
+                Some(&admin),
+                Some(json!({ "when_empty_minutes": minutes })),
+            )
+            .await;
+        assert_eq!(reply.status, 400, "{minutes}: {}", reply.json);
+    }
+    // Someone is playing (the rig's alpha has a player in slot 3).
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/rebuild",
+            Some(&admin),
+            Some(json!({ "when_empty_minutes": 5 })),
+        )
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.json);
+    assert_eq!(reply.json["state"], "waiting");
+    let waiting = job_state(&rig, &admin, "waiting").await;
+    assert!(
+        waiting["job"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("waiting for the server to empty"),
+        "{waiting}"
+    );
+    for _ in 0..100 {
+        if !chats(&rig).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(chats(&rig), [r#"Chat("Server restart in 5 minutes.")"#]);
+    let reply = rig
+        .call("POST", "/admin/api/servers/alpha/start", Some(&admin), None)
+        .await;
+    assert_eq!(reply.status, 409, "nothing else while it waits");
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/cancel",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.json);
+    let cancelled = job_state(&rig, &admin, "cancelled").await;
+    assert_eq!(cancelled["built"], Value::Null, "nothing was built");
+    assert_eq!(
+        chats(&rig),
+        [
+            r#"Chat("Server restart in 5 minutes.")"#,
+            r#"Chat("Restart cancelled.")"#
+        ]
+    );
+    assert_eq!(
+        rig.fake.servers_changed.load(Ordering::SeqCst),
+        changes,
+        "never stopped"
+    );
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/cancel",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 409, "nothing waiting now");
+    assert!(
+        rig.audit_actions()
+            .await
+            .contains(&"instance.rebuild_cancelled".to_owned())
+    );
+
+    // Empty: it goes ahead at once.
+    rig.fake
+        .with_snapshot(rig.alpha, |s| s.slots = Some(Vec::new()));
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/rebuild",
+            Some(&admin),
+            Some(json!({ "when_empty_minutes": 5 })),
+        )
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.json);
+    let done = until_done(&rig, &admin).await;
+    assert_eq!(done["job"]["state"], "done", "{done}");
+    assert_eq!(done["built"]["files"], 3);
+
+    // Others may not call it off.
+    let viewer = rig
+        .user(
+            "viewer",
+            vec![Assignment::new(Role::Viewer, Scope::Server(rig.alpha)).unwrap()],
+        )
+        .await;
+    let viewer = rig.session(viewer, false).await;
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/cancel",
+            Some(&viewer),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 403);
+}

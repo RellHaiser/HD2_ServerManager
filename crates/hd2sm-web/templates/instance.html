@@ -16,7 +16,11 @@
   {% endif %}
   {% if available %}
   <div class="actions">
-    {% if !plan.is_empty() %}<button hx-post="/admin/api/servers/{{ slug }}/instance/rebuild" hx-swap="none" hx-confirm="Rebuild {{ name }}'s game folder from {{ plan }}? If the server runs, it is stopped first and started again afterwards." data-then="reload" data-done="Rebuild started.">Rebuild</button>{% endif %}
+    {% if !plan.is_empty() %}<button hx-post="/admin/api/servers/{{ slug }}/instance/rebuild" hx-swap="none" hx-confirm="Rebuild {{ name }}'s game folder from {{ plan }}? If the server runs, it is stopped first and started again afterwards." data-then="reload" data-done="Rebuild started.">Rebuild now</button>
+    <form class="inline" hx-post="/admin/api/servers/{{ slug }}/instance/rebuild" hx-swap="none" data-then="reload" data-done="The rebuild waits for the server to empty.">
+      <label>or once nobody plays, waiting up to <input name="when_empty_minutes" type="number" min="1" max="240" value="30" class="narrow"> min</label>
+      <button>Rebuild when empty</button>
+    </form>{% endif %}
     {% if built.is_some() %}<button hx-post="/admin/api/servers/{{ slug }}/instance/verify" hx-swap="none" data-then="reload" data-done="Check started.">Check every file</button>{% endif %}
   </div>
   {% else %}
