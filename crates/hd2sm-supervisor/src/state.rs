@@ -273,6 +273,8 @@ pub enum EventKind {
     CoopLimitLifted {
         players: u16,
     },
+    /// The server's CD-key check was patched out in this process before it ran.
+    CdKeyCheckSkipped,
 }
 
 impl EventKind {
@@ -301,6 +303,7 @@ impl EventKind {
             Self::MaintenanceStarted { .. } => "maintenance_started",
             Self::MaintenanceEnded => "maintenance_ended",
             Self::CoopLimitLifted { .. } => "coop_limit_lifted",
+            Self::CdKeyCheckSkipped => "cdkey_check_skipped",
         }
     }
 }

@@ -29,6 +29,11 @@ pub fn wants_coop_lifted(profile: &crate::model::Profile) -> bool {
     profile.style.is_cooperative() && profile.max_clients > COOP_PLAYERS
 }
 
+/// Whether a profile asks for the server's CD-key check to be patched out at launch.
+pub fn wants_cdkey_skipped(profile: &crate::model::Profile) -> bool {
+    profile.skip_cdkey_check
+}
+
 /// Starting a dedicated server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
@@ -41,6 +46,9 @@ pub struct LaunchRequest {
     /// Lift the co-op player limit to [`COOP_PLAYERS_LIFTED`] before the server runs (only on builds whose
     /// code for it is known; [`DsProcess::coop_limit_lifted`] says whether it worked).
     pub lift_coop_limit: bool,
+    /// Patch out the server's CD-key check before it runs, so clients join without a valid CD key (only on
+    /// builds whose code for it is known; [`DsProcess::cdkey_check_skipped`] says whether it worked).
+    pub skip_cdkey_check: bool,
 }
 
 impl LaunchRequest {
@@ -52,6 +60,7 @@ impl LaunchRequest {
             args: LAUNCH_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
             window_title: format!("hd2sm - {server_name}"),
             lift_coop_limit: false,
+            skip_cdkey_check: false,
         }
     }
 
@@ -213,6 +222,10 @@ pub trait DsProcess: Send + 'static {
     /// Whether the co-op limit is lifted in this process (`Ok(false)`: the server's own limit), or why
     /// that cannot be told or done (an unknown build, or the change failed at launch).
     fn coop_limit_lifted(&mut self) -> Result<bool, String>;
+
+    /// Whether the CD-key check is patched out in this process (`Ok(false)`: the server checks keys), or
+    /// why that cannot be told or done (an unknown build, or the change failed at launch).
+    fn cdkey_check_skipped(&mut self) -> Result<bool, String>;
 
     fn terminate(&mut self) -> Result<(), HostError>;
 }

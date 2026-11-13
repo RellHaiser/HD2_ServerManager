@@ -293,6 +293,7 @@ pub enum ProfileField {
     Rotation,
     WhitelistOnly,
     ClanMode,
+    SkipCdKeyCheck,
 }
 
 /// A named set of game settings for one server (ServerManager's `<config>`, spectre's `ServerConfig`).
@@ -346,6 +347,11 @@ pub struct Profile {
     /// Clan mode: one side is for a clan (Phase 3c; not sent to the server).
     #[serde(default)]
     pub clan: Option<crate::access::ClanMode>,
+    /// Patch out the server's CD-key check at launch, so clients join without a valid CD key (on the 2004
+    /// builds hd2sm recognises). CD keys are no longer distributed, and the shared key the current stores
+    /// ship is rejected as "in use" for a second player. hd2sm-side; not sent to the server.
+    #[serde(default)]
+    pub skip_cdkey_check: bool,
 }
 
 impl Profile {
@@ -388,6 +394,7 @@ impl Profile {
             rotation,
             whitelist_only: false,
             clan: None,
+            skip_cdkey_check: false,
         }
     }
 
