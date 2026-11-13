@@ -15,6 +15,7 @@ mod import;
 mod instance_commands;
 mod mod_commands;
 mod run;
+mod setup;
 mod stop;
 #[cfg(test)]
 mod tests;

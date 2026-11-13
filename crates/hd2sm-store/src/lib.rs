@@ -2,7 +2,7 @@
 //!
 //! One database file, opened in WAL mode with foreign keys on. The connection sits behind a mutex and every
 //! call runs on tokio's blocking pool, so callers just `await`. Schema changes are numbered migrations
-//! ([`schema`]) applied at open.
+//! (`schema`) applied at open.
 //!
 //! - [`servers`] — servers, their profiles (passwords sealed with a [`Sealer`]), the active profile, the
 //!   resulting [`ServerSpec`](hd2sm_core::config::ServerSpec), and the running process record used to take a

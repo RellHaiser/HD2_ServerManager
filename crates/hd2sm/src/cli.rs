@@ -63,10 +63,10 @@ pub enum Command {
     Stop,
     /// Check host prerequisites, ports, firewall rules and exe profiles (read-only).
     Doctor,
-    /// Apply host prerequisites: DirectPlay, its registry settings, GameSpy hosts entries, firewall
-    /// rules. Needs an elevated prompt.
+    /// What this computer needs for the game servers: DirectPlay, its IPv4 setting, the GameSpy hosts
+    /// entries (setup.gamespy_host in hd2sm.toml), firewall rules, folder permissions. Shows the changes.
     Setup {
-        /// Make the changes; without this flag only show what would change.
+        /// Make the changes and check each again. Needs an elevated prompt (Run as administrator).
         #[arg(long)]
         apply: bool,
     },
@@ -387,7 +387,6 @@ pub enum ImportCommand {
 /// The error for commands that come in a later phase.
 pub fn planned(command: &Command) -> Option<anyhow::Error> {
     let (name, phase) = match command {
-        Command::Setup { .. } => ("setup", "Phase 6"),
         Command::Service(_) => ("service", "Phase 6"),
         _ => return None,
     };
@@ -509,8 +508,10 @@ mod tests {
 
     #[test]
     fn later_phases_say_so() {
-        let cli = Cli::try_parse_from(["hd2sm", "setup"]).expect("valid command line");
+        let cli = Cli::try_parse_from(["hd2sm", "service", "install"]).expect("valid command line");
         let error = planned(&cli.command).expect("not implemented yet");
+        let setup = Cli::try_parse_from(["hd2sm", "setup", "--apply"]).unwrap();
+        assert!(planned(&setup.command).is_none());
         assert!(error.to_string().contains("Phase 6"));
         let doctor = Cli::try_parse_from(["hd2sm", "doctor"]).unwrap();
         assert!(planned(&doctor.command).is_none());

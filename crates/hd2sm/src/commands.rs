@@ -41,6 +41,7 @@ pub async fn dispatch(settings: Settings, command: Command) -> anyhow::Result<()
         Command::Restore { file, with_config } => restore(&settings, &file, with_config).await,
         Command::Stop => crate::stop::stop(&settings).await,
         Command::Doctor => crate::doctor::print(settings).await,
+        Command::Setup { apply } => crate::setup::run(settings, apply).await,
         Command::User(command) => {
             crate::user_commands::run(&app::open_store(&settings).await?, command).await
         }

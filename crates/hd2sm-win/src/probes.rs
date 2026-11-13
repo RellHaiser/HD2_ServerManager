@@ -1,5 +1,5 @@
 //! Read-only looks at the host for `doctor` (`docs/02-plan.md` §14). Nothing here changes the system;
-//! changing it is `hd2sm setup`'s job (Phase 6). Off Windows every probe answers "unknown".
+//! changing it is `hd2sm setup`'s job ([`crate::setup`]). Off Windows every probe answers "unknown".
 
 use std::path::PathBuf;
 

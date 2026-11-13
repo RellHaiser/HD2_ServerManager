@@ -19,8 +19,9 @@
 //!   deleting links without unprotecting the base (Windows part in `win::links`).
 //! - [`packages`] — mod packages: unpacking a zip or copying a folder with every entry checked, writing a
 //!   zip for players (portable).
-//!
-//! Still to come: the changes `hd2sm setup` makes (§14).
+//! - [`setup`] — `WinSetupHost`, what [`hd2sm_core::setup`] reads and changes on the host: DirectPlay
+//!   (DISM), the registry, the `hosts` file, firewall rules (read from the registry, made with the
+//!   NetSecurity cmdlets), accounts and folder permissions (§14).
 
 pub mod exe_profile;
 pub mod files;
@@ -29,6 +30,7 @@ pub mod instances;
 pub mod mock;
 pub mod packages;
 pub mod probes;
+pub mod setup;
 #[cfg(windows)]
 mod win;
 

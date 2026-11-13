@@ -46,11 +46,18 @@
 //! daily_at = "04:30"                 # `hd2sm run` backs up every day at this local time; "off" for none
 //! keep = 14                          # daily backups kept (1–365); others are never deleted by hd2sm
 //!
+//! [setup]                          # what `hd2sm setup --apply` sets up on this computer
+//! gamespy_host = "198.51.100.7"      # the community master server's IPv4 address, for the GameSpy names
+//!                                    # in the hosts file; without it the hosts file is left alone
+//! account = "hd2sm"                  # the Windows account hd2sm runs as, given access to its folders;
+//!                                    # default: the account running setup
+//! firewall = true                    # false: hd2sm makes no firewall rules
+//!
 //! [log]
 //! level = "info"                     # overridden by RUST_LOG
 //! ```
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -66,7 +73,59 @@ struct File {
     public: PublicSection,
     mods: ModsSection,
     backup: BackupSection,
+    setup: SetupSection,
     log: LogSection,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct SetupSection {
+    gamespy_host: Option<String>,
+    account: Option<String>,
+    firewall: bool,
+}
+
+impl Default for SetupSection {
+    fn default() -> Self {
+        Self {
+            gamespy_host: None,
+            account: None,
+            firewall: true,
+        }
+    }
+}
+
+/// What `hd2sm setup` sets up (`[setup]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupSettings {
+    /// The community master's address for the GameSpy names; never guessed.
+    pub gamespy_host: Option<Ipv4Addr>,
+    /// The Windows account hd2sm runs as; `None` for the one running setup.
+    pub account: Option<String>,
+    /// Whether setup makes firewall rules.
+    pub firewall: bool,
+}
+
+impl SetupSettings {
+    fn resolve(section: SetupSection) -> anyhow::Result<Self> {
+        let gamespy_host = match section.gamespy_host.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(text) => Some(text.parse::<Ipv4Addr>().ok().with_context(|| {
+                format!(
+                    "setup.gamespy_host must be the master server's IPv4 address, such as \"198.51.100.7\", not {text:?}"
+                )
+            })?),
+        };
+        let account = section
+            .account
+            .map(|a| a.trim().to_owned())
+            .filter(|a| !a.is_empty());
+        Ok(Self {
+            gamespy_host,
+            account,
+            firewall: section.firewall,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -294,6 +353,7 @@ pub struct Settings {
     pub admin: AdminSettings,
     pub public: Option<PublicSiteSettings>,
     pub backup: BackupSettings,
+    pub setup: SetupSettings,
     pub log_level: String,
     /// The config file itself (backed up with the database; it need not exist).
     pub config_file: PathBuf,
@@ -354,8 +414,10 @@ impl Settings {
         let admin = Self::admin(file.admin, file.api.bind, &in_data)?;
         let public = Self::public(file.public, file.api.bind, admin.bind, &in_data)?;
         let backup = BackupSettings::resolve(file.backup)?;
+        let setup = SetupSettings::resolve(file.setup)?;
         Ok(Self {
             backup,
+            setup,
             config_file: config.to_owned(),
             exe_profiles,
             instances_dir,
@@ -703,6 +765,34 @@ mod tests {
                 .daily_at,
             None
         );
+    }
+
+    #[test]
+    fn setup_section() {
+        let defaults = parse("").unwrap().setup;
+        assert_eq!(
+            defaults,
+            SetupSettings {
+                gamespy_host: None,
+                account: None,
+                firewall: true,
+            }
+        );
+        let set = parse(
+            "[setup]\ngamespy_host = \" 198.51.100.7 \"\naccount = \"hd2sm\"\nfirewall = false",
+        )
+        .unwrap()
+        .setup;
+        assert_eq!(set.gamespy_host, Some(Ipv4Addr::new(198, 51, 100, 7)));
+        assert_eq!(set.account.as_deref(), Some("hd2sm"));
+        assert!(!set.firewall);
+        for bad in ["master.example.org", "2001:db8::1"] {
+            let error = parse(&format!("[setup]\ngamespy_host = \"{bad}\""))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("IPv4 address"), "{error}");
+        }
+        assert!(parse("[setup]\nmaster = \"x\"").is_err(), "unknown key");
     }
 
     #[test]

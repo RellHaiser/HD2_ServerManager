@@ -7,6 +7,7 @@ pub(crate) mod links;
 mod memory;
 mod metrics;
 mod process;
+pub(crate) mod security;
 pub(crate) mod system;
 mod util;
 mod window;

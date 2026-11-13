@@ -1,7 +1,7 @@
 //! `hd2sm doctor` and the admin site's Doctor page (`docs/02-plan.md` §14): read-only checks of what the
-//! game servers need from this host. Nothing here changes the system; `hd2sm setup` (Phase 6) will make
-//! the changes. Under `hd2sm run` the checks know which servers are running; from the command line they
-//! go by the stored process records.
+//! game servers need from this host. Nothing here changes the system; `hd2sm setup --apply` makes the
+//! changes, and the firewall and folder checks are its own plan (`crate::setup`). Under `hd2sm run` the
+//! checks know which servers are running; from the command line they go by the stored process records.
 
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -10,6 +10,7 @@ use hd2sm_core::doctor::{Check, Status, hosts_check};
 use hd2sm_core::instance::{INSTANCE_GAME_DIR, MANIFEST_FILE};
 use hd2sm_core::maplist::parse_mpmaplist;
 use hd2sm_core::model::{ExeKind, ServerId};
+use hd2sm_core::setup::{DIRECTPLAY_IPV4, DIRECTPLAY_KEY, State, Step, directplay_value};
 use hd2sm_core::text::decode_cp1252;
 use hd2sm_store::{ServerRecord, Store};
 use hd2sm_web::tls;
@@ -20,7 +21,9 @@ use jiff::Timestamp;
 
 use crate::config::{AdminTls, Settings};
 
-const DIRECTPLAY_KEY: &str = r"SOFTWARE\WOW6432Node\Microsoft\DirectPlay8\IPAddressFamilySettings";
+/// The fix for whatever `hd2sm setup` takes care of.
+const SETUP_FIX: &str = "hd2sm setup --apply (from an elevated prompt)";
+
 const GAME_KEY: &str = r"SOFTWARE\WOW6432Node\Illusion Softworks\Hidden & Dangerous 2";
 
 pub struct HostDoctor {
@@ -57,7 +60,9 @@ impl HostDoctor {
                 Status::Problem,
                 "not installed: the servers cannot host",
             )
-            .fix("turn on DirectPlay in Windows features (Legacy Components)"),
+            .fix(format!(
+                "{SETUP_FIX}, or turn on DirectPlay in Windows features (Legacy Components)"
+            )),
             None => Check::new(
                 "host",
                 "DirectPlay",
@@ -92,7 +97,10 @@ impl HostDoctor {
             Err(error) => Check::new("game", "CD key", Status::Unknown, error),
         });
         checks.push(match probes::hosts_file().map(std::fs::read) {
-            Some(Ok(bytes)) => hosts_check(&String::from_utf8_lossy(&bytes)),
+            Some(Ok(bytes)) => hosts_check(
+                &String::from_utf8_lossy(&bytes),
+                self.settings.setup.gamespy_host,
+            ),
             Some(Err(error)) => Check::new(
                 "network",
                 "GameSpy names in the hosts file",
@@ -109,14 +117,25 @@ impl HostDoctor {
         checks.push(self.data_folder_check().await);
         checks.extend(self.instance_volume_checks().await);
         checks.extend(self.admin_checks());
-        checks.push(
-            Check::new("network", "Firewall rules", Status::Unknown, "not checked yet")
-                .fix("hd2sm setup will add and check them (Phase 6); until then allow each server's UDP ports and the admin site's TCP port"),
-        );
+        checks.extend(self.setup_checks(&servers).await);
         for server in &servers {
             checks.extend(self.server_checks(server).await);
         }
         checks
+    }
+
+    /// The firewall rules and folder permissions, from `hd2sm setup`'s plan.
+    async fn setup_checks(&self, servers: &[ServerRecord]) -> Vec<Check> {
+        let wanted = crate::setup::wanted(&self.settings, servers, Timestamp::now());
+        match crate::setup::steps(wanted).await {
+            Ok(steps) => setup_checks(&steps),
+            Err(error) => vec![Check::new(
+                "network",
+                "Firewall rules",
+                Status::Unknown,
+                error.to_string(),
+            )],
+        }
     }
 
     async fn data_folder_check(&self) -> Check {
@@ -510,26 +529,92 @@ fn session_check() -> Check {
 
 fn directplay_setting(exe: ExeKind) -> Check {
     let file = exe.exe_file_name();
-    let name = file.trim_end_matches(".exe");
+    let name = directplay_value(file);
     let label = format!("DirectPlay IPv4 setting for {file}");
     match probes::hklm_dword(DIRECTPLAY_KEY, name) {
-        Ok(Some(2)) => Check::new("host", &label, Status::Ok, "set (2)"),
+        Ok(Some(DIRECTPLAY_IPV4)) => Check::new("host", &label, Status::Ok, "set (2)"),
         Ok(Some(other)) => Check::new(
             "host",
             &label,
             Status::Warning,
             format!("set to {other}, not 2"),
         )
-        .fix(format!("set {DIRECTPLAY_KEY}\\{name} to DWORD 2")),
+        .fix(format!(
+            "{SETUP_FIX}, or set HKLM\\{DIRECTPLAY_KEY}\\{name} to the DWORD 2"
+        )),
         Ok(None) => Check::new(
             "host",
             &label,
             Status::Problem,
             "missing: hosting may fail on machines with IPv6",
         )
-        .fix(format!("add DWORD {name} = 2 under HKLM\\{DIRECTPLAY_KEY}")),
+        .fix(format!(
+            "{SETUP_FIX}, or add the DWORD {name} = 2 under HKLM\\{DIRECTPLAY_KEY}"
+        )),
         Err(error) => Check::new("host", &label, Status::Unknown, error),
     }
+}
+
+/// Doctor checks from setup's plan: one for the firewall rules, one per folder.
+fn setup_checks(steps: &[Step]) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let firewall: Vec<&Step> = steps
+        .iter()
+        .filter(|s| s.key == "firewall" || s.key.starts_with("firewall:"))
+        .collect();
+    let name = "Firewall rules";
+    let needed: Vec<String> = firewall
+        .iter()
+        .filter(|s| matches!(s.state, State::Needed { .. }))
+        .map(|s| format!("{}: {}", s.title, s.state.detail()))
+        .collect();
+    let unknown = firewall
+        .iter()
+        .find(|s| matches!(s.state, State::Unknown(_)));
+    checks.push(if let Some(step) = unknown {
+        Check::new("network", name, Status::Unknown, step.state.detail())
+    } else if !needed.is_empty() {
+        Check::new("network", name, Status::Warning, needed.join("; ")).fix(SETUP_FIX)
+    } else if let Some(step) = firewall
+        .iter()
+        .find(|s| matches!(s.state, State::Skipped(_)))
+    {
+        Check::new("network", name, Status::Ok, step.state.detail())
+    } else if firewall.is_empty() {
+        Check::new(
+            "network",
+            name,
+            Status::Ok,
+            "none needed: no servers, and the sites only listen on this computer",
+        )
+    } else {
+        Check::new(
+            "network",
+            name,
+            Status::Ok,
+            format!("{} in place (group hd2sm)", firewall.len()),
+        )
+    });
+    for step in steps.iter().filter(|s| s.key.starts_with("folder:")) {
+        checks.push(match &step.state {
+            State::Done(detail) => Check::new("hd2sm", &step.title, Status::Ok, detail),
+            State::Needed { what, .. } => Check::new(
+                "hd2sm",
+                &step.title,
+                Status::Warning,
+                format!(
+                    "other accounts may read what hd2sm keeps there, and the join passwords the servers \
+                     write; setup would {what}"
+                ),
+            )
+            .fix(SETUP_FIX),
+            State::Skipped(why) => {
+                Check::new("hd2sm", &step.title, Status::Warning, why).fix(SETUP_FIX)
+            }
+            State::Unknown(why) => Check::new("hd2sm", &step.title, Status::Unknown, why),
+        });
+    }
+    checks
 }
 
 /// `hd2sm doctor`: prints the checks; fails if any found a problem.
@@ -558,4 +643,68 @@ pub async fn print(settings: Settings) -> anyhow::Result<()> {
         anyhow::bail!("{problems} problem(s) found");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use hd2sm_core::setup::{Change, FirewallRule, firewall_steps};
+
+    use super::*;
+
+    fn step(key: &str, state: State) -> Step {
+        Step {
+            key: key.to_owned(),
+            title: key.to_owned(),
+            state,
+        }
+    }
+
+    #[test]
+    fn setup_steps_become_checks_that_point_at_setup() {
+        let rule = FirewallRule::server("alpha", 11001, PathBuf::from(r"C:\hd2\HD2DS.exe"));
+        let missing = firewall_steps(std::slice::from_ref(&rule), &[]);
+        let folder = step(
+            "folder:data",
+            State::Needed {
+                what: "allow only SYSTEM, Administrators and PC\\runner".to_owned(),
+                change: Change::RestrictFolder {
+                    path: PathBuf::from("data"),
+                    sid: "S-1-5-21-1".to_owned(),
+                },
+            },
+        );
+        let checks = setup_checks(&[missing[0].clone(), folder]);
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0].status, Status::Warning);
+        assert_eq!(
+            checks[0].detail,
+            r"Firewall rule hd2sm-server-alpha: add it: inbound UDP 11001-11004 for C:\hd2\HD2DS.exe"
+        );
+        assert_eq!(checks[0].fix.as_deref(), Some(SETUP_FIX));
+        assert_eq!(checks[1].status, Status::Warning);
+        assert!(checks[1].detail.contains("join passwords"));
+        assert_eq!(checks[1].fix.as_deref(), Some(SETUP_FIX));
+
+        let done = setup_checks(&[
+            step("firewall:a", State::Done("x".to_owned())),
+            step("firewall:b", State::Done("y".to_owned())),
+            step("folder:data", State::Done("only SYSTEM".to_owned())),
+        ]);
+        assert_eq!(done[0].detail, "2 in place (group hd2sm)");
+        assert!(done.iter().all(|c| c.status == Status::Ok));
+        let off = setup_checks(&[step(
+            "firewall",
+            State::Skipped("managed outside".to_owned()),
+        )]);
+        assert_eq!(
+            (off[0].status, off[0].detail.as_str()),
+            (Status::Ok, "managed outside")
+        );
+        let none = setup_checks(&[]);
+        assert_eq!(none[0].status, Status::Ok);
+        let unknown = setup_checks(&[step("firewall", State::Unknown("no registry".to_owned()))]);
+        assert_eq!(unknown[0].status, Status::Unknown);
+    }
 }

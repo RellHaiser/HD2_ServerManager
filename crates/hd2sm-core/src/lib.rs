@@ -25,6 +25,9 @@
 //! - [`config`] — [`config::ServerSpec`], watch policy and announcements: what the store saves and the
 //!   supervisor runs (§6).
 //! - [`secrets`] — the [`secrets::Sealer`] trait for passwords at rest (§4.2).
+//! - [`setup`] — what `hd2sm setup` changes on the host and how it checks it: DirectPlay, its IPv4
+//!   setting, the GameSpy hosts entries, firewall rules, folder permissions (§14). The host is a trait
+//!   that `hd2sm-win` implements.
 //!
 //! Written from the behaviour documented in `docs/01-reference-analysis.md`; no code is copied from the
 //! reference projects (§3.3).
@@ -52,4 +55,5 @@ pub mod rules;
 pub mod schedule;
 pub mod script;
 pub mod secrets;
+pub mod setup;
 pub mod text;

@@ -98,7 +98,14 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   default) gives each server's state, players, query time, CPU, memory, restarts and crashes, public
   actions, bans and the host's figures in Prometheus' text format, for a Prometheus on the same computer.
   No player names or addresses.
-- **Next:** 6h, host setup (it changes system settings: run only with your go-ahead).
+- **Step 6h, host setup:** `hd2sm setup` lists what this computer still needs for the servers:
+  DirectPlay, its IPv4 setting for each server exe, the GameSpy names in the hosts file (only when
+  `[setup] gamespy_host` gives the master's address), a firewall rule per server and per site open to
+  other machines, and folder permissions that keep other accounts out of the data, instance and mod
+  folders (the servers write their join password there). `hd2sm setup --apply`, from an elevated prompt,
+  makes the changes and checks each one; `doctor` shows the same checks. Not yet run with `--apply` on a
+  real host.
+- **Next:** 6i, start at logon.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

@@ -310,6 +310,29 @@ async fn starts_confirms_and_stops_gracefully() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_settings_file_a_crash_leaves_is_deleted() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    let leftover = rig.dir.path().join("XDServer_11001.txt");
+    let other = rig.dir.path().join("XDServer_11101.txt");
+    std::fs::write(&leftover, "password secret").unwrap();
+    std::fs::write(&other, "another server's").unwrap();
+
+    rig.crash(3);
+    run_for(1).await;
+    assert_eq!(rig.state(), ServerState::Crashed);
+    assert!(!leftover.exists(), "it holds the join password");
+    assert!(other.exists(), "only this server's file");
+    assert!(
+        !rig.events()
+            .iter()
+            .any(|e| matches!(e, EventKind::Warning { .. })),
+        "deleting it is no warning"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn crashes_restart_with_backoff_until_a_crash_loop() {
     let mut rig = Rig::new();
     rig.add(rig.spec()).await;

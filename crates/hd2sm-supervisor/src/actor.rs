@@ -432,6 +432,22 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         }
     }
 
+    /// The server writes its settings, join password included, to `XDServer_<port>.txt` while it runs
+    /// and deletes the file on `quit`; a crash or a kill leaves it behind (`docs/02-plan.md` §18). Deleted
+    /// after every exit; a file that cannot be deleted is a warning.
+    async fn remove_leftover_settings(&mut self) {
+        let file = format!("XDServer_{}.txt", self.spec.port.get());
+        let path = self.spec.game_dir.join(&file);
+        let result = spawn_blocking(move || std::fs::remove_file(path)).await;
+        if let Ok(Err(error)) = result
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            self.warn(format!(
+                "could not delete the {file} the server left behind, which holds its join password: {error}"
+            ));
+        }
+    }
+
     fn attach(&mut self, process: H::Process, now: Timestamp) {
         self.view.pid = Some(process.record().pid);
         self.view.process_started_at = Some(now);
@@ -603,6 +619,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.scheduled = None;
         self.stop_deadline = None;
         self.remove_script().await;
+        self.remove_leftover_settings().await;
         self.emit(EventKind::ProcessExited {
             code: exit.code,
             expected: state == ServerState::Stopping || killed.is_some(),
