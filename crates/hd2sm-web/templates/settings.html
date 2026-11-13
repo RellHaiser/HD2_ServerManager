@@ -19,7 +19,7 @@
     <h2>Announcements</h2>
     <form class="stack" hx-put="/admin/api/servers/{{ slug }}/announcements" hx-swap="none" data-done="Saved." data-then="reload">
       <label>Messages <textarea name="messages" rows="5" data-lines>{{ messages }}</textarea>
-        <span class="hint">One per line. Lines in game hold 43 characters; longer messages are split.</span></label>
+        <span class="hint">One per line. Lines in game hold 43 characters; longer messages are split. <code>{server}</code>, <code>{map}</code>, <code>{next_map}</code>, <code>{players}</code> and <code>{max_players}</code> are filled in.</span></label>
       <div class="fields">
         <label>Every <input name="interval_seconds" type="number" min="1" max="1440" value="{{ interval_minutes }}" data-scale="60" required>
           <span class="hint">minutes</span></label>
@@ -29,6 +29,8 @@
         </select></label>
       </div>
       <label class="check"><input type="checkbox" name="skip_when_empty" data-bool{% if skip_when_empty %} checked{% endif %}> Not while nobody is playing</label>
+      <label>Welcome message <input name="welcome" value="{{ welcome }}" maxlength="300" placeholder="none" data-send-empty autocomplete="off">
+        <span class="hint">Said to each player once they are in the game. <code>{name}</code> is the player; the placeholders above work too.</span></label>
       <div><button class="primary">Save</button></div>
     </form>
   </section>

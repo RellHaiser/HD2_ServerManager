@@ -148,6 +148,9 @@ pub struct Announcements {
     pub interval: Duration,
     pub messages: Vec<String>,
     pub skip_when_empty: bool,
+    /// Said to each player once they are in the game, once a visit; empty for none. Placeholders as in
+    /// the messages, and `{name}`.
+    pub welcome: String,
 }
 
 impl Default for Announcements {
@@ -157,6 +160,7 @@ impl Default for Announcements {
             interval: Duration::from_secs(300),
             messages: Vec::new(),
             skip_when_empty: true,
+            welcome: String::new(),
         }
     }
 }
@@ -225,6 +229,7 @@ mod tests {
             interval: Duration::from_secs(90),
             messages: vec!["hi".into()],
             skip_when_empty: false,
+            welcome: "Welcome {name}".into(),
         };
         let json = serde_json::to_string(&a).unwrap();
         assert!(json.contains(r#""interval":90"#));

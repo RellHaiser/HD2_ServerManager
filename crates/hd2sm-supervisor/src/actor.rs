@@ -14,6 +14,7 @@ use hd2sm_core::host::{
     is_plausible,
 };
 use hd2sm_core::model::{DesiredState, Profile, ServerId};
+use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
 use hd2sm_core::schedule::{COUNTDOWN, PendingRestart, RestartSchedule};
 use hd2sm_core::script::{START_SCRIPT_FILE, build_start_script};
 use hd2sm_query::QueryResult;
@@ -395,6 +396,23 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
 
     async fn send_command(&mut self, command: ConsoleCmd) -> bool {
         self.type_line(command.to_line()).await
+    }
+
+    /// What the placeholders stand for now (`name`: the player being welcomed).
+    fn placeholder_values(&self, name: &str) -> Values {
+        let status = self.view.status.as_ref();
+        let map = status.map(|s| s.map.clone()).unwrap_or_default();
+        Values {
+            server: status
+                .map(|s| s.hostname.clone())
+                .filter(|h| !h.trim().is_empty())
+                .unwrap_or_else(|| self.spec.profile.session_name.as_str().to_owned()),
+            next_map: next_in_rotation(&self.spec.profile.rotation, &map),
+            map,
+            players: status.map(|_| self.view.player_count()),
+            max_players: status.map(|s| u32::from(s.max_players)),
+            name: name.to_owned(),
+        }
     }
 
     async fn say(&mut self, text: &str) {
@@ -851,9 +869,14 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
 
         if self.view.state == ServerState::Running {
             let players = self.view.player_count();
-            for text in self.announcer.due(now, players) {
-                self.say(&text).await;
-                self.emit(EventKind::Announced { text });
+            let due = self.announcer.due(now, players);
+            if !due.is_empty() {
+                let values = self.placeholder_values("");
+                for text in due {
+                    let text = fill(&text, &values);
+                    self.say(&text).await;
+                    self.emit(EventKind::Announced { text });
+                }
             }
             self.tick_schedule(now, players).await;
         }
@@ -929,6 +952,13 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
 
     async fn act(&mut self, action: Action) {
         match action {
+            Action::Welcome(player) => {
+                let text = self.spec.announcements.welcome.trim().to_owned();
+                if !text.is_empty() {
+                    let filled = fill(&text, &self.placeholder_values(&player.name));
+                    self.say(&filled).await;
+                }
+            }
             Action::Joined(player) => self.emit(EventKind::PlayerJoined {
                 slot: player.slot,
                 name: player.name,

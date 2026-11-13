@@ -678,6 +678,7 @@ async fn announcements_rotate_while_players_are_on() {
         interval: Duration::from_secs(60),
         messages: vec!["Welcome to the test server".into(), "Be nice".into()],
         skip_when_empty: true,
+        welcome: String::new(),
     };
     rig.add(spec).await;
     let pid = rig.last_pid();
@@ -1150,4 +1151,71 @@ async fn scheduled_restarts_wait_for_the_end_of_maintenance() {
     rig.send(when_empty(&rig, 5));
     run_for(10).await;
     assert_eq!(rig.launches(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn announcements_fill_in_the_placeholders() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.players = vec!["Alpha".into()]);
+    let mut spec = rig.spec();
+    spec.profile.rotation = ["Alps3", "Africa1"]
+        .iter()
+        .map(|m| MapName::new(*m).unwrap())
+        .collect();
+    spec.announcements = Announcements {
+        mode: AnnounceMode::Rotate,
+        interval: Duration::from_secs(60),
+        messages: vec!["{server}: {map}, then {next_map}. {players}/{max_players} {mpa}".into()],
+        skip_when_empty: true,
+        welcome: String::new(),
+    };
+    rig.add(spec).await;
+    let pid = rig.last_pid();
+    run_for(60).await;
+    assert_eq!(
+        rig.typed(pid),
+        ["asay hd2sm test: Alps3, then Africa1. 1/32 {mpa}"],
+        "filled (43 characters: one line); an unknown placeholder stays as written"
+    );
+    assert!(rig.events().iter().any(|e| matches!(
+        e,
+        EventKind::Announced { text } if text.starts_with("hd2sm test: Alps3")
+    )));
+}
+
+#[tokio::test(start_paused = true)]
+async fn joining_players_are_welcomed_once_in_the_game() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.announcements.welcome = "Welcome {name} to {server}!".into();
+    rig.add(spec).await;
+    let pid = rig.last_pid();
+    let mut player = slot(2, "Bob \"The\" Builder", [198, 51, 100, 20]);
+    player.in_game = false;
+    let loading = player.clone();
+    rig.host
+        .update(pid, |s| s.players = PlayerTable::Slots(vec![loading]));
+    run_for(10).await;
+    assert!(rig.typed(pid).is_empty(), "not while loading");
+    player.in_game = true;
+    let in_game = player.clone();
+    rig.host
+        .update(pid, |s| s.players = PlayerTable::Slots(vec![in_game]));
+    run_for(4).await;
+    assert_eq!(
+        rig.typed(pid),
+        ["asay Welcome Bob \"The\" Builder to hd2sm test!"]
+    );
+    run_for(30).await;
+    assert_eq!(rig.typed(pid).len(), 1, "once a visit");
+
+    // No welcome message: nothing said.
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    let pid = rig.last_pid();
+    rig.host.update(pid, |s| {
+        s.players = PlayerTable::Slots(vec![slot(2, "Ann", [198, 51, 100, 21])])
+    });
+    run_for(10).await;
+    assert!(rig.typed(pid).is_empty());
 }

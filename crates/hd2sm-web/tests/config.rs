@@ -377,3 +377,66 @@ async fn settings_are_validated() {
     assert_eq!(settings.json["schedules"].as_array().unwrap().len(), 9);
     assert_eq!(settings.json["schedules"][0]["rule"]["hours"], 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn announcements_take_placeholders_and_a_welcome_message() {
+    let rig = Rig::relaxed().await;
+    let me = admin(&rig).await;
+    let put = |body: Value| {
+        let rig = &rig;
+        let me = &me;
+        async move {
+            rig.call(
+                "PUT",
+                "/admin/api/servers/alpha/announcements",
+                Some(me),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let base = || {
+        json!({
+            "mode": "rotate", "interval_seconds": 300, "skip_when_empty": true,
+            "messages": ["Now on {map}, next {next_map} ({players}/{max_players})"]
+        })
+    };
+    let mut typo = base();
+    typo["messages"] = json!(["Now on {mpa}"]);
+    let reply = put(typo).await;
+    assert_eq!(reply.status, 400);
+    assert!(
+        reply.json["error"].as_str().unwrap().contains("{mpa}"),
+        "{}",
+        reply.json
+    );
+    let mut name_in_message = base();
+    name_in_message["messages"] = json!(["Hi {name}"]);
+    assert_eq!(
+        put(name_in_message).await.status,
+        400,
+        "{{name}} is for the welcome"
+    );
+    let mut welcome = base();
+    welcome["welcome"] = json!("  Welcome {name} to {server}!  ");
+    let reply = put(welcome).await;
+    assert_eq!(reply.status, 200, "{}", reply.json);
+    let stored = rig.store().server(rig.alpha).await.unwrap();
+    assert_eq!(
+        stored.settings.announcements.welcome,
+        "Welcome {name} to {server}!"
+    );
+    let page = rig
+        .raw("GET", "/admin/servers/alpha/settings", Some(&me))
+        .await
+        .1;
+    assert!(page.contains("Welcome message"));
+    assert!(
+        page.contains(r#"value="Welcome {name} to {server}!""#),
+        "{page}"
+    );
+    // Leaving it out turns it off.
+    assert_eq!(put(base()).await.status, 200);
+    let stored = rig.store().server(rig.alpha).await.unwrap();
+    assert_eq!(stored.settings.announcements.welcome, "");
+}

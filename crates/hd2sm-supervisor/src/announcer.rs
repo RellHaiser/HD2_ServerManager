@@ -82,6 +82,7 @@ mod tests {
             interval: Duration::from_secs(60),
             messages: vec!["one".into(), " ".into(), "two".into()],
             skip_when_empty: true,
+            welcome: String::new(),
         });
         announcer.restart(t(0));
         announcer

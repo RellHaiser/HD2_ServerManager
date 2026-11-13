@@ -82,7 +82,11 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   week at set times (its Settings tab); the dashboard does the same for every server. Meanwhile the
   watchdog only watches (a crashed server is started again when the maintenance ends), scheduled
   restarts wait, and the public site says it is under maintenance and turns its buttons off.
-- **Next:** 6d, announcement placeholders and a welcome message.
+- **Step 6d, placeholders and a welcome message:** announcements may say `{server}`, `{map}`,
+  `{next_map}`, `{players}` and `{max_players}`, filled in when they are sent; a welcome message
+  (Settings tab) greets each player by `{name}` once they are in the game, once a visit. A mistyped
+  placeholder is refused when saved.
+- **Next:** 6e, servers on the admin site.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

@@ -573,6 +573,23 @@ pub struct AnnouncementsInput {
     messages: Vec<String>,
     #[serde(default)]
     skip_when_empty: bool,
+    /// Said to each player once in the game; empty or left out for none.
+    #[serde(default)]
+    welcome: String,
+}
+
+/// Refuses placeholders a text may not use (a typo would show in game as written).
+fn check_placeholders(text: &str, allowed: &[&str], what: &str) -> ApiResult<()> {
+    let unknown = hd2sm_core::placeholders::unknown(text, allowed);
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let known: Vec<String> = allowed.iter().map(|p| format!("{{{p}}}")).collect();
+    Err(ApiError::bad_request(format!(
+        "{what} uses {}: the placeholders are {}",
+        unknown.join(", "),
+        known.join(", ")
+    )))
 }
 
 pub async fn set_announcements(
@@ -604,11 +621,30 @@ pub async fn set_announcements(
             long.chars().take(20).collect::<String>()
         )));
     }
+    for message in &messages {
+        check_placeholders(
+            message,
+            &hd2sm_core::placeholders::ANNOUNCEMENT_PLACEHOLDERS,
+            "a message",
+        )?;
+    }
+    let welcome = input.welcome.trim().to_owned();
+    if welcome.chars().count() > MESSAGE_MAX {
+        return Err(ApiError::bad_request(format!(
+            "the welcome message is at most {MESSAGE_MAX} characters"
+        )));
+    }
+    check_placeholders(
+        &welcome,
+        &hd2sm_core::placeholders::WELCOME_PLACEHOLDERS,
+        "the welcome message",
+    )?;
     server.settings.announcements = Announcements {
         mode: input.mode,
         interval: Duration::from_secs(input.interval_seconds),
         messages,
         skip_when_empty: input.skip_when_empty,
+        welcome,
     };
     let detail = serde_json::to_value(&server.settings.announcements).unwrap_or_default();
     save(&admin, &me, server, "server.announcements", detail).await

@@ -73,6 +73,8 @@ impl Cause {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Joined(Observed),
+    /// In the game and not to be kicked: say the welcome message (once a visit).
+    Welcome(Observed),
     Left(Observed),
     /// A player to be kicked is still loading; the kick waits until they are in the game.
     KickDeferred {
@@ -115,6 +117,11 @@ pub struct PlayerTracker {
     /// Players warned for being on the clan's side, and when.
     clan_warned: HashMap<String, Timestamp>,
     access: AccessRules,
+    /// Players welcomed this visit.
+    welcomed: BTreeSet<(String, Option<Ipv4Addr>)>,
+    /// The first update after a reset has been seen: players already there then (hd2sm took over a
+    /// running server) are not welcomed.
+    primed: bool,
 }
 
 impl PlayerTracker {
@@ -182,6 +189,8 @@ impl PlayerTracker {
         self.present.clear();
         self.kicks.clear();
         self.clan_warned.clear();
+        self.welcomed.clear();
+        self.primed = false;
     }
 
     pub fn update(
@@ -210,6 +219,7 @@ impl PlayerTracker {
                 team: None,
             }));
         }
+        self.welcomed.retain(|key| current.contains(key));
         self.present = current;
         self.kicks
             .retain(|name, _| players.iter().any(|p| &p.name == name));
@@ -223,6 +233,14 @@ impl PlayerTracker {
             };
             let ban = bans.check(server, &identity, now).cloned();
             let cause = self.cause(now, player, ban.as_ref(), &mut actions);
+            if cause.is_none()
+                && player.in_game
+                && !self.kicks.contains_key(&player.name)
+                && self.welcomed.insert((player.name.clone(), player.ip))
+                && self.primed
+            {
+                actions.push(Action::Welcome(player.clone()));
+            }
             match self.kicks.get(&player.name) {
                 // Not kicked yet: follow the rules (a ban lifted while they load ends the wait).
                 Some(kick) if kick.attempts == 0 && cause.is_none() => {
@@ -283,6 +301,7 @@ impl PlayerTracker {
                 attempt: kick.attempts,
             });
         }
+        self.primed = true;
         actions
     }
 }
@@ -467,10 +486,13 @@ mod tests {
         BanMatcher::new([ban], t(0))
     }
 
+    /// The actions as words, without welcomes (tested on their own).
     fn kinds(actions: &[Action]) -> Vec<String> {
         actions
             .iter()
+            .filter(|a| !matches!(a, Action::Welcome(_)))
             .map(|a| match a {
+                Action::Welcome(p) => format!("welcome {}", p.name),
                 Action::Joined(p) => format!("joined {}", p.name),
                 Action::Left(p) => format!("left {}", p.name),
                 Action::KickDeferred { player, .. } => format!("deferred {}", player.name),
@@ -484,6 +506,70 @@ mod tests {
                 Action::ClanWarn { player, .. } => format!("warned {}", player.name),
             })
             .collect()
+    }
+
+    fn welcomes(actions: &[Action]) -> Vec<String> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Welcome(p) => Some(p.name.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn players_are_welcomed_once_in_the_game_once_a_visit() {
+        let mut tracker = PlayerTracker::default();
+        let none = BanMatcher::new(Vec::new(), t(0));
+        let loading = |name: &str, ip| Observed {
+            in_game: false,
+            ..player(1, name, ip)
+        };
+        // Already there when hd2sm took over: not welcomed.
+        let actions = tracker.update(
+            t(0),
+            SERVER,
+            &[player(0, "Old", [192, 0, 2, 1])],
+            &none,
+            None,
+        );
+        assert!(welcomes(&actions).is_empty());
+        // Loading: not yet; in the game: once.
+        let actions = tracker.update(
+            t(2),
+            SERVER,
+            &[
+                player(0, "Old", [192, 0, 2, 1]),
+                loading("New", [192, 0, 2, 2]),
+            ],
+            &none,
+            None,
+        );
+        assert!(welcomes(&actions).is_empty());
+        let both = [
+            player(0, "Old", [192, 0, 2, 1]),
+            player(1, "New", [192, 0, 2, 2]),
+        ];
+        let actions = tracker.update(t(4), SERVER, &both, &none, None);
+        assert_eq!(welcomes(&actions), ["New"]);
+        let actions = tracker.update(t(6), SERVER, &both, &none, None);
+        assert!(welcomes(&actions).is_empty(), "once");
+        // Leaving and coming back is a new visit.
+        tracker.update(t(8), SERVER, &both[..1], &none, None);
+        let actions = tracker.update(t(10), SERVER, &both, &none, None);
+        assert_eq!(welcomes(&actions), ["New"]);
+        // Someone to be kicked is not welcomed.
+        let banned = ip_ban("192.0.2.3/32", None);
+        let griefer = player(2, "Griefer", [192, 0, 2, 3]);
+        let actions = tracker.update(
+            t(12),
+            SERVER,
+            &[both[0].clone(), both[1].clone(), griefer],
+            &banned,
+            None,
+        );
+        assert!(welcomes(&actions).is_empty(), "{:?}", kinds(&actions));
     }
 
     #[test]

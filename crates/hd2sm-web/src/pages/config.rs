@@ -425,6 +425,7 @@ struct SettingsPage {
     interval_minutes: u64,
     messages: String,
     skip_when_empty: bool,
+    welcome: String,
     schedules: Vec<ScheduleRow>,
     days: Vec<DayChoice>,
     w: WatchdogForm,
@@ -536,6 +537,7 @@ pub(crate) async fn settings(
         interval_minutes: (s.announcements.interval.as_secs() / 60).max(1),
         messages: s.announcements.messages.join("\n"),
         skip_when_empty: s.announcements.skip_when_empty,
+        welcome: s.announcements.welcome.clone(),
         schedules: s
             .schedules
             .iter()
