@@ -83,6 +83,7 @@ impl Game {
                 players: Some(layout),
                 writes: Vec::new(),
                 coop_patch: Vec::new(),
+                cdkey_patch: Vec::new(),
             }],
         }
     }

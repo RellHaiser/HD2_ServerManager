@@ -219,6 +219,14 @@ profile asks for more (up to 32), hd2sm changes that limit in the server's memor
 ServerManager did. This works on the 2004 server builds hd2sm recognises; another build keeps 6, and the
 server's Events tab says why. Raising a running server above 6 takes effect at its next restart.
 
+**Skip CD-key checks** (a checkbox in the profile editor, off by default). CD keys are no longer handed out,
+and the shared key the current GOG and Steam releases install is the same for everyone, so the server
+rejects a second player on it as "CD Key in use". With this on, hd2sm patches the server's key check out as
+it starts it, and clients join without a valid key. Like the co-op change, it works on the 2004 builds hd2sm
+recognises; another build keeps checking keys, with a note on the Events tab. Changing the setting takes
+effect at the server's next restart. Leave it off if you run your own CD-key validation master and want keys
+checked.
+
 **Mods.**
 - **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`
   and similar) is refused from the web; add such mods at the host, where the files are listed:

@@ -214,6 +214,10 @@ pub struct ExeProfile {
     /// built-in profiles have them: a profile file cannot say what hd2sm writes into a server.
     #[serde(skip)]
     pub coop_patch: Vec<CodePatch>,
+    /// The code changes that make the server accept a join without a valid CD key (empty: not known for
+    /// this build). Built-in only, for the same reason as `coop_patch`.
+    #[serde(skip)]
+    pub cdkey_patch: Vec<CodePatch>,
 }
 
 /// Bytes changed in a server's code before it runs: at `address` (the build has a fixed load address),
@@ -249,6 +253,25 @@ const COOP_SABRE: [CodePatch; 2] = coop_patch(0x007A_2A0A);
 /// `HD2DS.exe` (2004-10-18).
 const COOP_HD2: [CodePatch; 2] = coop_patch(0x007A_25E0);
 
+/// Accepting a join without a valid CD key (the same code in both 2004 builds, at different addresses).
+/// `OnKeyChecked` is the server's verdict on a key query: `test eax, eax` / `jz` then `mov [query], 4`
+/// (KEY_GOOD) on the fall-through, with the jump leading to KEY_IN_USE / KEY_BAD. Turning the `jz 74 16`
+/// into two `nop`s makes every verdict KEY_GOOD, so a bad key, the shared GOG/Steam key rejected as "in
+/// use", or a validation timeout all pass. CD keys are no longer distributed, and only fan-run GameSpy
+/// master lists make internet play work at all; without this a second player on the shared key cannot join.
+const fn cdkey_patch(jz: u32) -> [CodePatch; 1] {
+    [CodePatch {
+        address: jz,
+        original: &[0x74, 0x16],
+        patched: &[0x90, 0x90],
+    }]
+}
+
+/// `HD2DS_SabreSquadron.exe` (2004-10-18, also the large-address-aware copy): the `jz` in `OnKeyChecked`.
+const CDKEY_SABRE: [CodePatch; 1] = cdkey_patch(0x0078_BB06);
+/// `HD2DS.exe` (2004-10-18): the `jz` in `OnKeyChecked`.
+const CDKEY_HD2: [CodePatch; 1] = cdkey_patch(0x0078_B6D6);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExeProfiles {
     #[serde(default, rename = "profile")]
@@ -258,24 +281,27 @@ pub struct ExeProfiles {
 /// The builds examined in spike S4: the dedicated servers dated 2004-10-18 (PE timestamps), the same in the
 /// GOG release and every mod install checked, plus a copy of the Sabre Squadron server with only the
 /// large-address-aware flag set (one header byte differs, so the code and addresses are the same).
-const BUILTIN: [(&str, ExeKind, &str, &[CodePatch]); 3] = [
+const BUILTIN: [(&str, ExeKind, &str, &[CodePatch], &[CodePatch]); 3] = [
     (
         "HD2DS_SabreSquadron.exe (2004-10-18)",
         ExeKind::SabreSquadron,
         "276567d57ba5fee6a613901a3bccc995b3200dd3cc376353e814eeff98d31a6e",
         &COOP_SABRE,
+        &CDKEY_SABRE,
     ),
     (
         "HD2DS_SabreSquadron.exe (2004-10-18, large-address-aware)",
         ExeKind::SabreSquadron,
         "d73e3f640ab71f31636249f48e40666d55c564e705e928a4f27a67ef43861c0c",
         &COOP_SABRE,
+        &CDKEY_SABRE,
     ),
     (
         "HD2DS.exe (2004-10-18)",
         ExeKind::Hd2,
         "48ba25814ab429fed4418d8610b2eca5aaeb594d83a29a0ca6b99fa152f1c152",
         &COOP_HD2,
+        &CDKEY_HD2,
     ),
 ];
 
@@ -285,13 +311,14 @@ impl ExeProfiles {
         Self {
             profiles: BUILTIN
                 .iter()
-                .map(|&(name, kind, sha256, coop)| ExeProfile {
+                .map(|&(name, kind, sha256, coop, cdkey)| ExeProfile {
                     name: name.to_owned(),
                     kind,
                     sha256: parse_hex(sha256).expect("built-in hashes are valid"),
                     players: Some(PlayerLayout::DEDICATED_SERVER),
                     writes: Vec::new(),
                     coop_patch: coop.to_vec(),
+                    cdkey_patch: cdkey.to_vec(),
                 })
                 .collect(),
         }
@@ -569,8 +596,15 @@ mod tests {
         assert_eq!(builtin.profiles.len(), 3);
         assert!(builtin.profiles.iter().all(|p| p.players == Some(SERVER)));
         assert!(builtin.profiles.iter().all(|p| p.coop_patch.len() == 2));
-        for patch in COOP_SABRE.iter().chain(&COOP_HD2) {
+        assert!(builtin.profiles.iter().all(|p| p.cdkey_patch.len() == 1));
+        for patch in COOP_SABRE
+            .iter()
+            .chain(&COOP_HD2)
+            .chain(&CDKEY_SABRE)
+            .chain(&CDKEY_HD2)
+        {
             assert_eq!(patch.original.len(), patch.patched.len());
+            assert_ne!(patch.original, patch.patched);
         }
         // A profile file cannot carry a patch.
         let text = "[[profile]]\nname = \"x\"\nkind = \"hd2\"\nsha256 = \"{}\"\ncoop_patch = []\n";
@@ -589,12 +623,47 @@ mod tests {
             ("HD2DS_SabreSquadron.exe", ExeKind::SabreSquadron),
             ("HD2DS.exe", ExeKind::Hd2),
         ] {
-            let hash = sha256_file(&Path::new(&dir).join(file)).unwrap();
+            let path = Path::new(&dir).join(file);
+            let hash = sha256_file(&path).unwrap();
             let profile = builtin
                 .identify(&hash)
                 .unwrap_or_else(|| panic!("{file} ({}) is not a built-in build", to_hex(&hash)));
             assert_eq!(profile.kind, kind);
+
+            // The `original` bytes of each patch really sit at its address in the shipped exe.
+            let bytes = std::fs::read(&path).unwrap();
+            for patch in profile.coop_patch.iter().chain(&profile.cdkey_patch) {
+                let offset = va_to_file_offset(&bytes, patch.address)
+                    .unwrap_or_else(|| panic!("{file}: address {:#x} not in any section", patch.address));
+                assert_eq!(
+                    &bytes[offset..offset + patch.original.len()],
+                    patch.original,
+                    "{file}: bytes at {:#x} are not the patch's `original`",
+                    patch.address
+                );
+            }
         }
+    }
+
+    /// The file offset of a virtual address in a PE, or `None` when it is in no section.
+    fn va_to_file_offset(pe: &[u8], va: u32) -> Option<usize> {
+        let at = |o: usize| u32::from_le_bytes(pe[o..o + 4].try_into().unwrap());
+        let at16 = |o: usize| u16::from_le_bytes(pe[o..o + 2].try_into().unwrap());
+        let coff = at(0x3c) as usize;
+        let base = at(coff + 24 + 28);
+        let sections = at16(coff + 6) as usize;
+        let opt = at16(coff + 20) as usize;
+        let rva = va.checked_sub(base)?;
+        for i in 0..sections {
+            let s = coff + 24 + opt + 40 * i;
+            let vaddr = at(s + 12);
+            let vsize = at(s + 8);
+            let raw = at(s + 20);
+            if rva >= vaddr && rva < vaddr + vsize {
+                return Some((raw + (rva - vaddr)) as usize);
+            }
+        }
+        None
     }
 
     const HASH: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -692,6 +761,7 @@ mod tests {
             players: None,
             writes: Vec::new(),
             coop_patch: Vec::new(),
+            cdkey_patch: Vec::new(),
         };
         let base = ExeProfiles {
             profiles: vec![profile("a", 1), profile("b", 2)],

@@ -11,7 +11,8 @@ use hd2sm_core::console::{ConsoleCmd, ConsoleLine, KickName, split_asay};
 use hd2sm_core::diff::diff_profiles;
 use hd2sm_core::host::{
     COOP_PLAYERS, COOP_PLAYERS_LIFTED, ConsoleSink, DsHost, DsProcess, ExitInfo, LAN_PORT,
-    LaunchRequest, PlayerTable, ProcessRecord, is_plausible, matches_query, wants_coop_lifted,
+    LaunchRequest, PlayerTable, ProcessRecord, is_plausible, matches_query, wants_cdkey_skipped,
+    wants_coop_lifted,
 };
 use hd2sm_core::model::{DesiredState, Domain, Profile, ProfileField, ServerId};
 use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
@@ -203,6 +204,7 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         start_after_maintenance: false,
         implausible_reported: false,
         coop_lifted: None,
+        cdkey_skipped: None,
         previous_port: None,
         foreign_reply_reported: false,
     };
@@ -277,6 +279,8 @@ struct Actor<H: DsHost, Q> {
     implausible_reported: bool,
     /// Whether the co-op limit is lifted in the running process (`None`: not known).
     coop_lifted: Option<bool>,
+    /// Whether the CD-key check is patched out in the running process (`None`: not known).
+    cdkey_skipped: Option<bool>,
     /// The port the running process was started with, when the spec's port changed since: its
     /// `XDServer_<port>.txt` is deleted after it exits too.
     previous_port: Option<u16>,
@@ -484,6 +488,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.view.restart_required.clear();
         self.view.settings_need_restart = false;
         self.coop_lifted = None;
+        self.cdkey_skipped = None;
         self.process = Some(Arc::new(Mutex::new(process)));
         self.console = None;
         self.last_query_ok = None;
@@ -514,6 +519,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                     message: format!("took over the running server process {pid}"),
                 });
                 self.check_coop(false).await;
+                self.check_cdkey(false).await;
             }
             Ok(Ok(None)) => {}
             Ok(Err(error)) => self.warn(format!("could not take over the old process: {error}")),
@@ -554,6 +560,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             &self.spec.name,
         );
         request.lift_coop_limit = wants_coop_lifted(&profile);
+        request.skip_cdkey_check = wants_cdkey_skipped(&profile);
         let host = self.env.host.clone();
         match spawn_blocking(move || host.launch(&request)).await {
             Ok(Ok(process)) => {
@@ -563,6 +570,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 self.set_state(ServerState::Starting { attempt });
                 self.emit(EventKind::ProcessStarted { record });
                 self.check_coop(true).await;
+                self.check_cdkey(true).await;
             }
             Ok(Err(error)) => {
                 self.attempt_failed(attempt, format!("launch failed: {error}"))
@@ -592,6 +600,28 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             Err(reason) if wanted => self.warn(format!(
                 "co-op stays limited to {COOP_PLAYERS} players: {reason}"
             )),
+            _ => {}
+        }
+    }
+
+    /// Whether the CD-key check is patched out in the process just started (`launched`) or taken over, and
+    /// a warning when the profile asks for it and it is not.
+    async fn check_cdkey(&mut self, launched: bool) {
+        let Some(result) = self.call(|p| p.cdkey_check_skipped()).await else {
+            return;
+        };
+        let wanted = wants_cdkey_skipped(&self.spec.profile);
+        self.cdkey_skipped = result.as_ref().ok().copied();
+        match result {
+            Ok(true) if launched => self.emit(EventKind::CdKeyCheckSkipped),
+            Ok(true) => {}
+            Ok(false) if wanted => self.warn(
+                "the CD-key check is not patched out in this process: restart the server to skip it"
+                    .to_owned(),
+            ),
+            Err(reason) if wanted => {
+                self.warn(format!("the CD-key check stays in force: {reason}"))
+            }
             _ => {}
         }
     }
