@@ -177,12 +177,18 @@ impl Live {
     }
 }
 
-/// Deletes rollups past their keeping time.
-pub async fn purge(store: &Store, now: Timestamp) -> Result<usize, StoreError> {
+/// Deletes rollups past their keeping time (by default [`KEEP_MINUTES`] and [`KEEP_QUARTERS`]; the
+/// retention settings say).
+pub async fn purge(
+    store: &Store,
+    now: Timestamp,
+    keep_minutes: SignedDuration,
+    keep_quarters: SignedDuration,
+) -> Result<usize, StoreError> {
     let mut deleted = 0;
     for (resolution, keep) in [
-        (Resolution::Minute, KEEP_MINUTES),
-        (Resolution::QuarterHour, KEEP_QUARTERS),
+        (Resolution::Minute, keep_minutes),
+        (Resolution::QuarterHour, keep_quarters),
     ] {
         if let Ok(before) = now.checked_sub(keep) {
             deleted += store.purge_metrics(resolution, before).await?;

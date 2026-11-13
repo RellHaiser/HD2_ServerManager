@@ -107,9 +107,9 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
     use std::sync::Arc;
 
     use hd2sm_supervisor::{SystemClock, UdpProbe};
-    use hd2sm_web::admin::{self, Admin, AdminConfig, players};
+    use hd2sm_web::admin::{self, Admin, AdminConfig};
     use hd2sm_web::listener::{self, RustlsConfig, Transport};
-    use hd2sm_web::live::{self, SAMPLE_EVERY};
+    use hd2sm_web::live::SAMPLE_EVERY;
     use hd2sm_win::WinHost;
     use hd2sm_win::host_metrics::HostSampler;
     use jiff::tz::TimeZone;
@@ -281,15 +281,27 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
                 }
                 if last_purge.is_none_or(|at| at.elapsed() >= METRICS_PURGE_EVERY) {
                     last_purge = Some(tokio::time::Instant::now());
-                    match live::purge(&store, Timestamp::now()).await {
-                        Ok(0) => {}
-                        Ok(deleted) => tracing::debug!("deleted {deleted} old metric rollups"),
-                        Err(error) => tracing::error!("deleting old metrics failed: {error}"),
-                    }
-                    match players::purge(&store, Timestamp::now()).await {
-                        Ok(0) => {}
-                        Ok(deleted) => tracing::debug!("deleted {deleted} old player visits"),
-                        Err(error) => tracing::error!("deleting old player visits failed: {error}"),
+                    let purged = match hd2sm_web::retention::settings(&store).await {
+                        Ok(retention) => {
+                            hd2sm_web::retention::purge(&store, &retention, Timestamp::now()).await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    match purged {
+                        Ok(purged) if purged.is_empty() => {}
+                        Ok(purged) => tracing::info!(
+                            "deleted by the retention settings: {} visits, {} events, {} public \
+                             actions, {} audit entries, {} metric rollups; IPs removed from {} visits \
+                             and {} events",
+                            purged.visits,
+                            purged.events,
+                            purged.public_actions,
+                            purged.audit,
+                            purged.metrics,
+                            purged.ips_in_visits,
+                            purged.ips_in_events
+                        ),
+                        Err(error) => tracing::error!("deleting old records failed: {error}"),
                     }
                 }
             }

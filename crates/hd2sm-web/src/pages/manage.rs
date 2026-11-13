@@ -500,3 +500,30 @@ pub(crate) async fn audit(
         Err(error) => error_page(Some(&me), error),
     }
 }
+
+#[derive(Template)]
+#[template(path = "installation_settings.html")]
+struct InstallationSettingsPage {
+    page: PageMeta,
+    r: hd2sm_core::retention::Retention,
+    /// IP addresses' days, empty when kept as long as the rest.
+    ips: String,
+    /// May forget a player (`players.view_ip` everywhere too).
+    can_forget: bool,
+}
+
+pub(crate) async fn installation_settings(State(admin): State<Arc<Admin>>, me: Viewer) -> Response {
+    if let Err(error) = me.require(Permission::InstallSettings, On::Installation) {
+        return error_page(Some(&me), error);
+    }
+    let r = match crate::retention::settings(admin.store()).await {
+        Ok(r) => r,
+        Err(error) => return error_page(Some(&me), error.into()),
+    };
+    render(&InstallationSettingsPage {
+        page: PageMeta::signed_in(&me, "Settings", "/admin/settings"),
+        ips: r.ips_days.map(|d| d.to_string()).unwrap_or_default(),
+        r,
+        can_forget: me.can(Permission::PlayersViewIp, On::EveryServer),
+    })
+}

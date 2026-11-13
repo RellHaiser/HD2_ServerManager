@@ -10,7 +10,7 @@
 //! A search for an IP address looks only at those servers, so it cannot tell a user who may not see IPs
 //! which names used an address.
 //!
-//! Visits are kept [`KEEP_VISITS`]; `hd2sm run` calls [`purge`] every hour.
+//! Visits are kept as long as the retention settings say (90 days by default; `crate::retention`).
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
@@ -21,25 +21,14 @@ use axum::extract::{Query, State};
 use hd2sm_core::access::KickRule;
 use hd2sm_core::model::{BanId, ServerId};
 use hd2sm_core::rbac::{On, Permission};
-use hd2sm_store::{Alias, PlayerQuery, ServerRecord, Store, StoreError, VisitEnd};
-use jiff::{SignedDuration, Timestamp};
+use hd2sm_store::{Alias, PlayerQuery, ServerRecord, VisitEnd};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use super::Admin;
 use super::session::{CurrentUser, SignedIn};
 use crate::control;
 use crate::error::{ApiError, ApiResult};
-
-/// How long ended visits are kept.
-pub const KEEP_VISITS: SignedDuration = SignedDuration::from_hours(90 * 24);
-
-/// Deletes visits that ended more than [`KEEP_VISITS`] ago.
-pub async fn purge(store: &Store, now: Timestamp) -> Result<usize, StoreError> {
-    match now.checked_sub(KEEP_VISITS) {
-        Ok(before) => store.purge_player_sessions(before).await,
-        Err(_) => Ok(0),
-    }
-}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PlayersQuery {

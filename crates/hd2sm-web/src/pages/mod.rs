@@ -66,6 +66,7 @@ pub(crate) fn routes() -> Router<Arc<Admin>> {
         .route("/admin/users", get(manage::users))
         .route("/admin/audit", get(manage::audit))
         .route("/admin/doctor", get(manage::doctor))
+        .route("/admin/settings", get(manage::installation_settings))
         .route("/admin/base-installs", get(base::base_installs))
         .route("/admin/mods", get(mods::mods_page))
         .route("/admin/servers/{slug}/public", get(public::public_page))
@@ -152,6 +153,7 @@ impl PageMeta {
             links.push(("/admin/mods", "Mods"));
         }
         if me.can(Permission::InstallSettings, On::Installation) {
+            links.push(("/admin/settings", "Settings"));
             links.push(("/admin/doctor", "Doctor"));
         }
         links.push(("/admin/account", "Account"));

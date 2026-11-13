@@ -3,13 +3,10 @@
 
 use hd2sm_core::model::ServerId;
 use hd2sm_core::public::{PublicAction, PublicSettings};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
 
 use crate::{Store, StoreError, from_json, millis, timestamp, to_json};
-
-/// How long public actions are kept.
-pub const PUBLIC_ACTIONS_KEPT: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 /// What became of a visitor's request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +79,8 @@ impl Store {
         .await
     }
 
-    /// Records a visitor's action (done or refused); rows older than [`PUBLIC_ACTIONS_KEPT`] go.
+    /// Records a visitor's action (done or refused); `hd2sm run` purges old ones by the retention
+    /// settings.
     pub async fn record_public_action(
         &self,
         server: ServerId,
@@ -92,9 +90,6 @@ impl Store {
         detail: String,
         at: Timestamp,
     ) -> Result<(), StoreError> {
-        let cutoff = at
-            .checked_sub(PUBLIC_ACTIONS_KEPT)
-            .map_err(|e| StoreError::Invalid(e.to_string()))?;
         self.run(move |c, _| {
             c.execute(
                 "INSERT INTO public_actions (server_id, action, ip_hash, outcome, detail, at)
@@ -108,7 +103,6 @@ impl Store {
                     millis(at)
                 ],
             )?;
-            c.execute("DELETE FROM public_actions WHERE at < ?1", [millis(cutoff)])?;
             Ok(())
         })
         .await

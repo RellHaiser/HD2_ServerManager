@@ -36,6 +36,8 @@ enum Needs {
     ServerBanManage(Target),
     /// Searching player history by IP, or aliases: `players.view_ip` on some server the user can see.
     ViewIpSomewhere,
+    /// Forgetting a player: `install.settings` and `players.view_ip` on every server.
+    SettingsAndViewIpEverywhere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -397,6 +399,24 @@ fn cases(w: &World) -> Vec<Case> {
             None,
             Perm(P::InstallSettings, Installation),
         ),
+        case(
+            "GET",
+            "/admin/api/settings/retention",
+            None,
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "PUT",
+            "/admin/api/settings/retention",
+            Some(json!({ "visits_days": 60 })),
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "POST",
+            "/admin/api/players/forget",
+            Some(json!({ "name": "Nobody" })),
+            SettingsAndViewIpEverywhere,
+        ),
         // Deleting a server is checked in tests/lifecycle.rs (it has to be stopped).
         case(
             "POST",
@@ -753,6 +773,10 @@ fn expect(assignments: &[Assignment], needs: Needs, w: &World) -> Outcome {
             [w.rig.alpha, w.rig.bravo]
                 .into_iter()
                 .any(|s| visible.includes(s) && allowed(P::PlayersViewIp, On::Server(s))),
+        ),
+        Needs::SettingsAndViewIpEverywhere => verdict(
+            allowed(P::InstallSettings, On::Installation)
+                && allowed(P::PlayersViewIp, On::EveryServer),
         ),
         Needs::BanList => verdict(
             allowed(P::BansView, On::Installation)

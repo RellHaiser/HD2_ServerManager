@@ -229,6 +229,9 @@ async fn players_page(
         older,
         aliases_for,
         aliases,
-        keep_days: crate::admin::players::KEEP_VISITS.as_hours() / 24,
+        keep_days: crate::retention::settings(admin.store())
+            .await
+            .map(|r| i64::from(r.visits_days))
+            .unwrap_or_default(),
     })
 }

@@ -31,6 +31,7 @@ pub mod metrics;
 pub mod mods;
 pub mod players;
 pub mod public;
+pub mod retention;
 mod schema;
 pub mod servers;
 pub mod settings;

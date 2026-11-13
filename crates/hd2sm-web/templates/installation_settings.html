@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Installation settings</h1>
+
+<section class="panel" id="retention">
+  <h2>How long hd2sm keeps things</h2>
+  <p class="hint">Applied every hour while hd2sm runs. Player visits and the event log hold players' IP addresses; the public site's actions keep visitors' addresses only as daily hashes; the audit log holds admins' addresses. Backups keep what they held when they were made.</p>
+  <form class="stack" hx-put="/admin/api/settings/retention" hx-swap="none" data-done="Saved: it applies within the hour." data-then="reload">
+    <div class="fields">
+      <label>Player visits <input name="visits_days" type="number" min="1" max="3650" value="{{ r.visits_days }}" required>
+        <span class="hint">days after they ended</span></label>
+      <label>IP addresses <input name="ips_days" type="number" min="1" max="3650" value="{{ ips }}" placeholder="as long as the rest" data-nullable>
+        <span class="hint">days; then removed from visits and events, the rest staying</span></label>
+      <label>Event log <input name="events_days" type="number" min="7" max="3650" value="{{ r.events_days }}" required>
+        <span class="hint">days</span></label>
+      <label>Public site actions <input name="public_actions_days" type="number" min="1" max="365" value="{{ r.public_actions_days }}" required>
+        <span class="hint">days</span></label>
+      <label>Audit log <input name="audit_days" type="number" min="30" max="3650" value="{{ r.audit_days }}" required>
+        <span class="hint">days</span></label>
+      <label>Metrics, one a minute <input name="metrics_minute_days" type="number" min="1" max="90" value="{{ r.metrics_minute_days }}" required>
+        <span class="hint">days</span></label>
+      <label>Metrics, one a quarter hour <input name="metrics_quarter_days" type="number" min="7" max="3650" value="{{ r.metrics_quarter_days }}" required>
+        <span class="hint">days</span></label>
+    </div>
+    <div><button class="primary">Save</button></div>
+  </form>
+</section>
+
+{% if can_forget %}
+<section class="panel" id="forget">
+  <h2>Forget a player</h2>
+  <p class="hint">Deletes every visit with this name (case and extra spaces aside) and/or this IP address, on every server, and the events that name them. Bans stay: remove those on the Bans page. The audit log records that it was done, without the address.</p>
+  <form class="inline" hx-post="/admin/api/players/forget" hx-swap="none" hx-confirm="Delete this player's history on every server? This cannot be undone." data-done="Forgotten.">
+    <label>Name <input name="name" maxlength="64" autocomplete="off"></label>
+    <label>IP address <input name="ip" class="mono" maxlength="15" autocomplete="off"></label>
+    <button class="danger">Forget</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

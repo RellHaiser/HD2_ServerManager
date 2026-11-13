@@ -39,6 +39,7 @@
 //! | `GET /admin/api/stream` (server-sent events: metric points, server events) | what the user may see: `server.metrics` per series, `server.logs` per server |
 //! | `GET /admin/api/servers/{slug}/metrics?range=1h\|24h\|7d\|90d` · `GET /admin/api/host/metrics?range=` | `server.metrics` (every server for the host) |
 //! | `GET /admin/api/doctor` | `install.settings` |
+//! | `GET/PUT /admin/api/settings/retention` · `POST /admin/api/players/forget` `{name?, ip?}` (see `retention`) | `install.settings` (forgetting also `players.view_ip` everywhere) |
 //! | `GET /admin/api/base-installs` (registering them is `hd2sm base` on the host) | `install.base_installs` |
 //! | `GET/PUT …/servers/{slug}/public` (listing, description, self-service; see `public`) | `server.public` |
 //! | `GET …/servers/{slug}/instance` · `PUT …/instance/plan` · `POST …/instance/rebuild` · `POST …/instance/verify` · `POST …/instance/cancel` (see `instance`) | `server.instance` |
@@ -57,6 +58,7 @@ mod monitor;
 pub mod players;
 pub(crate) mod public;
 pub(crate) mod restart_all;
+pub(crate) mod retention;
 pub(crate) mod servers;
 pub mod session;
 mod users;
@@ -402,6 +404,11 @@ pub fn router(admin: Arc<Admin>) -> Router {
             post(servers::cancel_restart),
         )
         .route("/admin/api/restart-all", post(restart_all::restart_all))
+        .route(
+            "/admin/api/settings/retention",
+            get(retention::show).put(retention::set),
+        )
+        .route("/admin/api/players/forget", post(retention::forget))
         .route(
             "/admin/api/servers/{slug}/maintenance",
             get(maintenance::show)

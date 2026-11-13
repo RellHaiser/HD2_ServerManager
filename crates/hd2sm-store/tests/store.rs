@@ -1628,18 +1628,8 @@ async fn public_actions_feed_cooldowns_and_limits() {
     let review = store.public_actions(alpha.id, 10).await.unwrap();
     assert_eq!(review.len(), 3);
     assert_eq!(review[1].outcome, "refused:players");
-    // Old rows go when new ones come.
-    store
-        .record_public_action(
-            alpha.id,
-            PublicAction::NextMap,
-            "cc".into(),
-            Outcome::Done,
-            String::new(),
-            t(31 * 24 * 3600),
-        )
-        .await
-        .unwrap();
+    // Old rows go with the hourly purge.
+    assert_eq!(store.purge_public_actions_before(t(25)).await.unwrap(), 2);
     assert_eq!(store.public_actions(alpha.id, 10).await.unwrap().len(), 1);
 }
 
@@ -1747,4 +1737,77 @@ async fn maintenance_is_each_servers_with_the_installations() {
             "the installation's too"
         );
     }
+}
+
+#[tokio::test]
+async fn old_ips_go_and_a_player_can_be_forgotten() {
+    use hd2sm_store::{NewAudit, PlayerQuery};
+    use std::net::Ipv4Addr;
+
+    let store = memory().await;
+    let alpha = store.create_server(server("alpha", 11001)).await.unwrap();
+    let ann: Ipv4Addr = "198.51.100.10".parse().unwrap();
+    let bob: Ipv4Addr = "198.51.100.11".parse().unwrap();
+    let later: Ipv4Addr = "198.51.100.12".parse().unwrap();
+    for (name, ip, at) in [
+        ("Ann", ann, t(0)),
+        ("Bob", bob, t(100)),
+        ("ANN ", later, t(5000)),
+    ] {
+        store
+            .player_joined(alpha.id, name.into(), Some(ip), Some(1), at)
+            .await
+            .unwrap();
+        store
+            .append_events(vec![NewEvent {
+                server: Some(alpha.id),
+                at,
+                kind: "player_joined".into(),
+                data: serde_json::json!({ "slot": 1, "name": name, "ip": ip }),
+            }])
+            .await
+            .unwrap();
+    }
+    let visits = |store: &Store| {
+        let store = store.clone();
+        async move { store.player_sessions(PlayerQuery::default()).await.unwrap() }
+    };
+
+    // IPs older than t(1000) go; the visits and events stay.
+    assert_eq!(store.forget_ips_before(t(1000)).await.unwrap(), (2, 2));
+    let left = visits(&store).await;
+    assert_eq!(left.len(), 3);
+    assert_eq!(left.iter().filter(|v| v.ip.is_some()).count(), 1);
+    let events = store
+        .events(EventQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        events.iter().filter(|e| e.data.get("ip").is_some()).count(),
+        1
+    );
+    assert!(events.iter().all(|e| e.data.get("name").is_some()));
+
+    // Forgetting Ann by name (case and spaces aside): her visits and the events that name her.
+    let gone = store.forget_player(Some("ann".into()), None).await.unwrap();
+    assert_eq!((gone.visits, gone.events), (2, 2));
+    let left = visits(&store).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].name, "Bob");
+    // By IP: nothing left for Bob's address (it went with the old IPs), so nothing changes.
+    let gone = store.forget_player(None, Some(bob)).await.unwrap();
+    assert_eq!((gone.visits, gone.events), (0, 0));
+    assert!(store.forget_player(Some("  ".into()), None).await.is_err());
+
+    // The audit log by age.
+    for at in [t(0), t(10_000)] {
+        store
+            .append_audit(NewAudit::new(at, Actor::System, "test.entry"))
+            .await
+            .unwrap();
+    }
+    assert_eq!(store.purge_audit_before(t(5000)).await.unwrap(), 1);
 }

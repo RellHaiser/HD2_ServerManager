@@ -90,7 +90,11 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   built from a base install, with a first profile (and `hd2sm server add … --base <name>` does the same
   at the host). A stopped server's port changes on its Settings tab, where it can also be deleted
   (password again, its name typed again), with its instance folder.
-- **Next:** 6f, retention settings.
+- **Step 6f, retention settings:** a Settings page says how long hd2sm keeps player visits, their IP
+  addresses (optionally removed sooner than the rest), the event log, public actions, the audit log and
+  metrics; `hd2sm run` deletes what is older every hour. "Forget a player" deletes a name's or an
+  address's visits and events on every server.
+- **Next:** 6g, a Prometheus endpoint.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

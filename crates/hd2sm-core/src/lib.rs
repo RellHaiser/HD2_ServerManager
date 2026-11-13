@@ -47,6 +47,7 @@ pub mod mods;
 pub mod placeholders;
 pub mod public;
 pub mod rbac;
+pub mod retention;
 pub mod rules;
 pub mod schedule;
 pub mod script;
