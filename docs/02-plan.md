@@ -584,10 +584,20 @@ Each server reserves `port ..= port + 3` (game port and the `+3` query port; spi
 Overlaps between servers are rejected; `doctor` also checks the OS for other processes on those ports and for
 matching firewall rules.
 
-Only `domain internet` servers are supported (live check). With `domain local` the server ignores `port`
-and hosts DirectPlay on the fixed port 31567 (the console's `port` command itself switches the domain to
-internet, which is why `port` must come before `domain`). It also answers no status queries, so hd2sm
-could not tell it is up. `check_profile` rejects `domain local`.
+**LAN servers** (`domain local`, for parity with spectre; `docs/04-live-check.md`, run 12). The server then
+ignores `port` (also when `port` comes first) and hosts on UDP 31567, bound to the computer's LAN address,
+and 31568. It answers no status query on any port, neither hd2sm's request nor GameSpy's text queries. So:
+- **one LAN server per computer:** the store refuses a LAN profile as a server's active one, whether
+  activated or saved, while another server's active profile is LAN;
+- **watching:** the supervisor sees a LAN server hosting, and still up, when its process has UDP 31567
+  open (`DsProcess::udp_ports`, the system's UDP table). The window check still catches hangs, and
+  players come from the server's memory (known builds), so bans and kicks work. The map and other status
+  details are unknown, and next map from the public site is refused;
+- **firewall and doctor:** `setup` makes its firewall rule for 31567–31568, and `doctor` checks those
+  ports;
+- **import:** keeps a LAN server LAN, the first one only.
+
+`check_profile` warns about all this.
 
 ---
 

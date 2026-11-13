@@ -1825,3 +1825,44 @@ async fn old_ips_go_and_a_player_can_be_forgotten() {
     }
     assert_eq!(store.purge_audit_before(t(5000)).await.unwrap(), 1);
 }
+
+#[tokio::test]
+async fn only_one_server_runs_a_lan_profile() {
+    let store = memory().await;
+    let mut ids = Vec::new();
+    for (slug, port) in [("one", 11001), ("two", 11011)] {
+        ids.push(store.create_server(server(slug, port)).await.unwrap().id);
+    }
+    let mut lan = profile("LAN");
+    lan.domain = hd2sm_core::model::Domain::Local;
+    let first = store.create_profile(ids[0], lan.clone()).await.unwrap();
+    store.set_active_profile(ids[0], first.id).await.unwrap();
+    let second = store.create_profile(ids[1], lan.clone()).await.unwrap();
+    let refused = store
+        .set_active_profile(ids[1], second.id)
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("one LAN server"), "{refused}");
+
+    // An internet profile is fine, but it cannot be turned into a LAN one while it is active.
+    let mut internet = lan.clone();
+    internet.name = "Internet".into();
+    internet.domain = hd2sm_core::model::Domain::Internet;
+    let other = store
+        .create_profile(ids[1], internet.clone())
+        .await
+        .unwrap();
+    store.set_active_profile(ids[1], other.id).await.unwrap();
+    let mut switched = internet.clone();
+    switched.domain = hd2sm_core::model::Domain::Local;
+    assert!(store.update_profile(other.id, switched).await.is_err());
+
+    // Once the first server leaves LAN, the second may have it.
+    let mut first_internet = lan.clone();
+    first_internet.domain = hd2sm_core::model::Domain::Internet;
+    store
+        .update_profile(first.id, first_internet)
+        .await
+        .unwrap();
+    store.set_active_profile(ids[1], second.id).await.unwrap();
+}

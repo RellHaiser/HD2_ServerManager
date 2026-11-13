@@ -32,6 +32,9 @@ pub struct MockServer {
     pub script_at_launch: Option<String>,
     /// What [`DsProcess::coop_limit_lifted`] says: lifted when the launch asked for it.
     pub coop_lifted: Result<bool, String>,
+    /// What [`DsProcess::udp_ports`] says: a LAN start script (`domain local`) opens 31567–31568, as the
+    /// real server does.
+    pub udp_ports: Vec<u16>,
 }
 
 type LineHandler = Box<dyn FnMut(&mut MockServer, &str) + Send>;
@@ -132,6 +135,12 @@ impl DsHost for MockHost {
                 responding: Some(true),
                 window: true,
                 terminated: false,
+                udp_ports: match std::fs::read_to_string(request.game_dir.join(START_SCRIPT_FILE)) {
+                    Ok(script) if script.lines().any(|l| l == "domain local") => {
+                        vec![hd2sm_core::host::LAN_PORT, hd2sm_core::host::LAN_PORT + 1]
+                    }
+                    _ => Vec::new(),
+                },
                 script_at_launch: std::fs::read_to_string(request.game_dir.join(START_SCRIPT_FILE))
                     .ok(),
                 coop_lifted,
@@ -219,6 +228,13 @@ impl DsProcess for MockProcess {
 
     fn coop_limit_lifted(&mut self) -> Result<bool, String> {
         self.with(|s| s.coop_lifted.clone())
+    }
+
+    fn udp_ports(&mut self) -> Result<Vec<u16>, HostError> {
+        self.with(|s| match s.exit {
+            Some(_) => Err(HostError::Exited),
+            None => Ok(s.udp_ports.clone()),
+        })
     }
 
     fn terminate(&mut self) -> Result<(), HostError> {

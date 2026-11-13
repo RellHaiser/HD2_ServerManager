@@ -171,6 +171,11 @@ pub enum HostError {
     },
 }
 
+/// The UDP port a LAN (`domain local`) server hosts on, whatever its `port` setting; it also opens the next
+/// one. A LAN server answers no status query on any of them (live check), so hd2sm sees it hosting from its
+/// process having this port open. Only one LAN server can run on a computer.
+pub const LAN_PORT: u16 = 31567;
+
 /// Starts and finds dedicated server processes.
 pub trait DsHost: Send + Sync + 'static {
     type Process: DsProcess;
@@ -201,6 +206,9 @@ pub trait DsProcess: Send + 'static {
 
     /// Whether the console window answers messages; `None` when that cannot be told.
     fn window_responding(&mut self) -> Option<bool>;
+
+    /// The UDP ports the process has open (how a LAN server is seen hosting).
+    fn udp_ports(&mut self) -> Result<Vec<u16>, HostError>;
 
     /// Whether the co-op limit is lifted in this process (`Ok(false)`: the server's own limit), or why
     /// that cannot be told or done (an unknown build, or the change failed at launch).

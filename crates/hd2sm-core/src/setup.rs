@@ -98,12 +98,21 @@ impl FirewallRule {
     /// A game server's ports, the game port to the query port (game port + 3), UDP. `slug` is the server's
     /// URL name.
     pub fn server(slug: &str, game_port: u16, program: PathBuf) -> Self {
-        let last = game_port.saturating_add(3);
+        Self::server_ports(slug, (game_port, game_port.saturating_add(3)), program)
+    }
+
+    /// A LAN server's ports: it hosts on [`crate::host::LAN_PORT`] and the next one, whatever its port.
+    pub fn lan_server(slug: &str, program: PathBuf) -> Self {
+        let lan = crate::host::LAN_PORT;
+        Self::server_ports(slug, (lan, lan + 1), program)
+    }
+
+    fn server_ports(slug: &str, (first, last): (u16, u16), program: PathBuf) -> Self {
         Self {
             name: format!("hd2sm-server-{slug}"),
-            display_name: format!("hd2sm server {slug} (UDP {game_port}-{last})"),
+            display_name: format!("hd2sm server {slug} (UDP {first}-{last})"),
             protocol: Protocol::Udp,
-            ports: (game_port, last),
+            ports: (first, last),
             program,
         }
     }

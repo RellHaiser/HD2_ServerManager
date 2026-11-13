@@ -10,10 +10,10 @@ use hd2sm_core::bans::{Ban, BanMatcher};
 use hd2sm_core::console::{ConsoleCmd, ConsoleLine, KickName, split_asay};
 use hd2sm_core::diff::diff_profiles;
 use hd2sm_core::host::{
-    COOP_PLAYERS, COOP_PLAYERS_LIFTED, ConsoleSink, DsHost, DsProcess, ExitInfo, LaunchRequest,
-    PlayerTable, ProcessRecord, is_plausible, matches_query, wants_coop_lifted,
+    COOP_PLAYERS, COOP_PLAYERS_LIFTED, ConsoleSink, DsHost, DsProcess, ExitInfo, LAN_PORT,
+    LaunchRequest, PlayerTable, ProcessRecord, is_plausible, matches_query, wants_coop_lifted,
 };
-use hd2sm_core::model::{DesiredState, Profile, ProfileField, ServerId};
+use hd2sm_core::model::{DesiredState, Domain, Profile, ProfileField, ServerId};
 use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
 use hd2sm_core::schedule::{COUNTDOWN, PendingRestart, RestartSchedule};
 use hd2sm_core::script::{START_SCRIPT_FILE, build_start_script};
@@ -805,16 +805,43 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         }
     }
 
+    /// A LAN (`domain local`) server: it answers no status query, so it is watched through its port.
+    fn lan(&self) -> bool {
+        self.spec.profile.domain == Domain::Local
+    }
+
+    /// Whether a LAN server's process has its hosting port open.
+    async fn lan_port_open(&mut self) -> bool {
+        matches!(self.call(|p| p.udp_ports()).await, Some(Ok(ports)) if ports.contains(&LAN_PORT))
+    }
+
+    /// The server's status: the query's reply, or for a LAN server `None` when its port is open.
+    async fn check_alive(&mut self) -> Result<Option<QueryResult>, String> {
+        if self.lan() {
+            if self.lan_port_open().await {
+                Ok(None)
+            } else {
+                Err(format!(
+                    "UDP {LAN_PORT} is not open (a LAN server answers no status query)"
+                ))
+            }
+        } else {
+            self.query().await.map(Some).map_err(|e| e.to_string())
+        }
+    }
+
     async fn tick_starting(&mut self, now: Timestamp, attempt: u32) {
         if self.process.is_none() {
             return;
         }
         if now >= self.next_query {
             self.next_query = after(now, self.spec.policy.query_every);
-            if let Ok(result) = self.query().await
-                && result.status.is_hosting()
-            {
-                return self.became_hosting(now, result).await;
+            match self.check_alive().await {
+                Ok(None) => return self.became_hosting(now, None).await,
+                Ok(Some(result)) if result.status.is_hosting() => {
+                    return self.became_hosting(now, Some(result)).await;
+                }
+                _ => {}
             }
         }
         let started = self.attempt_started.unwrap_or(now);
@@ -825,12 +852,14 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         }
     }
 
-    async fn became_hosting(&mut self, now: Timestamp, result: QueryResult) {
+    async fn became_hosting(&mut self, now: Timestamp, result: Option<QueryResult>) {
         self.set_state(ServerState::Running);
         self.view.hosting_since = Some(now);
         self.view.last_error = None;
         self.last_query_ok = Some(now);
-        self.record_status(now, result);
+        if let Some(result) = result {
+            self.record_status(now, result);
+        }
         // The start script holds the passwords.
         self.remove_script().await;
         self.announcer.restart(now);
@@ -868,10 +897,12 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
 
         if now >= self.next_query {
             self.next_query = after(now, policy.query_every);
-            match self.query().await {
+            match self.check_alive().await {
                 Ok(result) => {
                     self.last_query_ok = Some(now);
-                    self.record_status(now, result);
+                    if let Some(result) = result {
+                        self.record_status(now, result);
+                    }
                     if self.view.state == ServerState::Unresponsive {
                         self.set_state(ServerState::Running);
                     }

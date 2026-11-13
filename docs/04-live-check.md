@@ -8,7 +8,18 @@ and found DirectPlay's helper holding a game folder open. **Run 7** (no client) 
 instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
 **Run 9** is the Phase 5 acceptance (5e): the public site's self-service on the real server with a player;
 passed. **Run 10** is the Phase 6 acceptance (6l), from the release zip in a fresh folder: passed after three
-fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server.
+fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm.
+
+## Run 12 (2026-11-13): a LAN server
+
+Setup: the run 8 install (`live`), hd2sm at the LAN change; LAN only, so nothing listed on the internet.
+
+| Check | What happened | Result |
+|---|---|---|
+| Which ports, and any status reply | Started by hand with `domain local`: with `port 11101` before it, as hd2sm writes it, the server still hosted on UDP 31567, bound to the computer's LAN address, and 31568 on all addresses. No reply on any of them, or on 11101/11104: not to hd2sm's status request, nor to GameSpy's `\status\` and `\info\` text queries. (So `docs/01-reference-analysis.md`'s "`port` before `domain local` keeps both" does not hold for the hosting port.) | Settled the design |
+| Running under hd2sm | `live` given a LAN profile (`hd2sm profile set … --activate`: the LAN warning, saved). `doctor`: "UDP 31567–31568 free (a LAN server)". Started through the control API, marked running 2 s later from its open port, and still running 70 s on: no false "unresponsive", which would come at 60 s. | Pass |
+| A player, with you | You joined from the game: one player in the table read from memory, in game, with an address, and a `player_joined` event. So bans and kicks work for LAN players. | Pass |
+| Stop | Stopped through the API: `quit`, stopped. `live` put back on its internet profile. | Pass |
 
 ## Run 11 (2026-11-13): 32 players in co-op
 

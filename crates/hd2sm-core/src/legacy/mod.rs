@@ -384,18 +384,24 @@ fn profile(source: Source, p: &LegacyProfile, n: &mut Notes<'_>) -> Option<Profi
         p.name.trim().to_owned()
     };
     let mut profile = Profile::new(name, session_name, style, rotation);
-    match p.domain.trim().to_ascii_lowercase().as_str() {
-        "" | "internet" => {}
-        "local" | "lan" => n.add(
-            NoteLevel::Warning,
-            "domain local changed to internet: hd2sm cannot supervise a local server (docs/02-plan.md §8.4)",
-        ),
-        other => n.add(
-            NoteLevel::Warning,
-            format!("unknown domain {other:?}; internet used"),
-        ),
-    }
-    profile.domain = Domain::Internet;
+    profile.domain = match p.domain.trim().to_ascii_lowercase().as_str() {
+        "" | "internet" => Domain::Internet,
+        "local" | "lan" => {
+            n.add(
+                NoteLevel::Warning,
+                "domain local: a LAN server, hosting on UDP 31567–31568 whatever its port; only one can \
+                 run on a computer",
+            );
+            Domain::Local
+        }
+        other => {
+            n.add(
+                NoteLevel::Warning,
+                format!("unknown domain {other:?}; internet used"),
+            );
+            Domain::Internet
+        }
+    };
     let numbers: [(&str, Option<i64>, &mut u16); 11] = [
         ("max clients", p.max_clients, &mut profile.max_clients),
         ("point limit", p.point_limit, &mut profile.point_limit),
@@ -931,6 +937,27 @@ pub fn plan(
                 });
             }
         }
+    }
+    // Only one LAN server can run on a computer (it hosts on a fixed port): the first one keeps LAN.
+    let mut lan_kept = false;
+    for server in &mut servers {
+        let Some(active) = server.active.and_then(|i| server.profiles.get_mut(i)) else {
+            continue;
+        };
+        if active.domain != Domain::Local {
+            continue;
+        }
+        if lan_kept {
+            active.domain = Domain::Internet;
+            notes.push(Note {
+                level: NoteLevel::Warning,
+                place: format!("server {}", server.name),
+                text:
+                    "its LAN profile changed to internet: only one LAN server can run on a computer"
+                        .into(),
+            });
+        }
+        lan_kept = true;
     }
     ImportPlan {
         source,

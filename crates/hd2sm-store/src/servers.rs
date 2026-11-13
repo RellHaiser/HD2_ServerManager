@@ -303,6 +303,35 @@ fn load_profile(
     }
 }
 
+/// Refuses a LAN profile as a server's active one while another server's active profile is LAN: a LAN server
+/// hosts on a fixed port, so only one can run on a computer.
+fn check_one_lan(c: &Connection, server: ServerId, rules_json: &str) -> Result<(), StoreError> {
+    let lan: Option<String> = c
+        .query_row("SELECT json_extract(?1, '$.domain')", [rules_json], |row| {
+            row.get(0)
+        })
+        .optional()?
+        .flatten();
+    if lan.as_deref() != Some("local") {
+        return Ok(());
+    }
+    let other: Option<String> = c
+        .query_row(
+            "SELECT s.slug FROM servers s JOIN profiles p ON p.id = s.active_profile_id \
+             WHERE s.id != ?1 AND json_extract(p.rules, '$.domain') = 'local' LIMIT 1",
+            [server.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match other {
+        Some(slug) => Err(StoreError::Conflict(format!(
+            "{slug} already runs a LAN (domain local) profile; only one LAN server can run on a computer, \
+             as it hosts on the fixed port 31567"
+        ))),
+        None => Ok(()),
+    }
+}
+
 fn write_profile(
     c: &Connection,
     sealer: &dyn Sealer,
@@ -319,6 +348,18 @@ fn write_profile(
     let (rules, secrets) = split_secrets(profile);
     let (sealed, scheme) = seal_secrets(sealer, &secrets)?;
     let rules = to_json(&rules)?;
+    if let Some(id) = id {
+        let active: Option<i64> = c
+            .query_row(
+                "SELECT id FROM servers WHERE id = ?1 AND active_profile_id = ?2",
+                [server.0, id.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if active.is_some() {
+            check_one_lan(c, server, &rules)?;
+        }
+    }
     let now = millis(Timestamp::now());
     match id {
         None => {
@@ -379,6 +420,21 @@ impl Store {
             load_servers(c, "WHERE slug = ?1", Some(&slug))?
                 .pop()
                 .ok_or_else(|| StoreError::NotFound(format!("server {slug:?}")))
+        })
+        .await
+    }
+
+    /// The servers whose active profile is a LAN (`domain local`) one: at most one.
+    pub async fn lan_servers(&self) -> Result<Vec<ServerId>, StoreError> {
+        self.run(|c, _| {
+            let mut statement = c.prepare(
+                "SELECT s.id FROM servers s JOIN profiles p ON p.id = s.active_profile_id \
+                 WHERE json_extract(p.rules, '$.domain') = 'local'",
+            )?;
+            let ids = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<i64>, _>>()?;
+            Ok(ids.into_iter().map(ServerId).collect())
         })
         .await
     }
@@ -516,6 +572,12 @@ impl Store {
                 }
                 Some(_) => {}
             }
+            let rules: String = c.query_row(
+                "SELECT rules FROM profiles WHERE id = ?1",
+                [profile.0],
+                |row| row.get(0),
+            )?;
+            check_one_lan(c, server, &rules)?;
             c.execute(
                 "UPDATE servers SET active_profile_id = ?1, updated_at = ?2 WHERE id = ?3",
                 params![profile.0, millis(Timestamp::now()), server.0],

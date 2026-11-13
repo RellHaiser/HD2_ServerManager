@@ -302,6 +302,13 @@ impl DsProcess for WinProcess {
         window::responds(self.console_window()?)
     }
 
+    fn udp_ports(&mut self) -> Result<Vec<u16>, HostError> {
+        if self.poll_exit().is_some() {
+            return Err(HostError::Exited);
+        }
+        super::ports::udp_ports(self.record.pid)
+    }
+
     fn terminate(&mut self) -> Result<(), HostError> {
         // SAFETY: the handle is open with terminate rights for as long as `self` lives.
         let ok = unsafe { TerminateProcess(self.handle(), 1) };

@@ -7,6 +7,7 @@ use std::net::UdpSocket;
 use std::sync::Arc;
 
 use hd2sm_core::doctor::{Check, Status, hosts_check};
+use hd2sm_core::host::LAN_PORT;
 use hd2sm_core::instance::{INSTANCE_GAME_DIR, MANIFEST_FILE};
 use hd2sm_core::maplist::parse_mpmaplist;
 use hd2sm_core::model::{ExeKind, ServerId};
@@ -71,6 +72,7 @@ impl HostDoctor {
             ),
         });
         let servers = self.store.servers().await.unwrap_or_default();
+        let lan = self.store.lan_servers().await.unwrap_or_default();
         let mut exes: Vec<ExeKind> = servers.iter().map(|s| s.settings.exe).collect();
         if exes.is_empty() {
             exes.push(ExeKind::SabreSquadron);
@@ -120,14 +122,15 @@ impl HostDoctor {
         checks.extend(self.setup_checks(&servers).await);
         checks.push(crate::autostart::check(&self.settings).await);
         for server in &servers {
-            checks.extend(self.server_checks(server).await);
+            checks.extend(self.server_checks(server, lan.contains(&server.id)).await);
         }
         checks
     }
 
     /// The firewall rules and folder permissions, from `hd2sm setup`'s plan.
     async fn setup_checks(&self, servers: &[ServerRecord]) -> Vec<Check> {
-        let wanted = crate::setup::wanted(&self.settings, servers, Timestamp::now());
+        let lan = self.store.lan_servers().await.unwrap_or_default();
+        let wanted = crate::setup::wanted(&self.settings, servers, &lan, Timestamp::now());
         match crate::setup::steps(wanted).await {
             Ok(steps) => setup_checks(&steps),
             Err(error) => vec![Check::new(
@@ -342,7 +345,7 @@ impl HostDoctor {
         }
     }
 
-    async fn server_checks(&self, server: &ServerRecord) -> Vec<Check> {
+    async fn server_checks(&self, server: &ServerRecord, lan: bool) -> Vec<Check> {
         let area = server.settings.slug.as_str();
         let mut checks = Vec::new();
         let dir = server.settings.game_dir.clone();
@@ -482,14 +485,23 @@ impl HostDoctor {
                 )),
             );
         }
-        let port = server.settings.port.get();
-        let ports = port..=server.settings.port.query_port();
+        // A LAN server hosts on 31567–31568 whatever its port setting.
+        let (port, last) = if lan {
+            (LAN_PORT, LAN_PORT + 1)
+        } else {
+            (
+                server.settings.port.get(),
+                server.settings.port.query_port(),
+            )
+        };
+        let ports = port..=last;
+        let what = if lan { " (a LAN server)" } else { "" };
         if self.running(server.id).await {
             checks.push(Check::new(
                 area,
                 "Ports",
                 Status::Ok,
-                format!("UDP {port}–{} in use by the server", port + 3),
+                format!("UDP {port}–{last} in use by the server{what}"),
             ));
         } else {
             let taken: Vec<u16> = ports
@@ -500,7 +512,7 @@ impl HostDoctor {
                     area,
                     "Ports",
                     Status::Ok,
-                    format!("UDP {port}–{} free", port + 3),
+                    format!("UDP {port}–{last} free{what}"),
                 )
             } else {
                 let list: Vec<String> = taken.iter().map(u16::to_string).collect();

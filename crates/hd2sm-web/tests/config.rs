@@ -185,7 +185,34 @@ async fn bad_profiles_are_refused() {
             Some(json!({ "domain": "local" })),
         )
         .await;
-    assert_eq!(local.status, 400, "{}", local.json);
+    // A LAN server is allowed, with a warning; a second one is not (it hosts on a fixed port).
+    assert_eq!(local.status, 200, "{}", local.json);
+    assert!(
+        local.json["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["field"] == "domain" && i["severity"] == "warning"),
+        "{}",
+        local.json
+    );
+    let bravo_main = rig.add_profile(rig.bravo, "Bravo LAN").await;
+    let second = rig
+        .call(
+            "PUT",
+            &format!("/admin/api/servers/bravo/profiles/{bravo_main}"),
+            Some(&me),
+            Some(json!({ "domain": "local" })),
+        )
+        .await;
+    // Bravo's first profile is its active one.
+    assert_eq!(second.status, 409, "{}", second.json);
+    assert!(
+        second.json["error"]
+            .as_str()
+            .unwrap()
+            .contains("one LAN server")
+    );
     let active = rig
         .call("DELETE", &format!("{profiles}/{main}"), Some(&me), None)
         .await;

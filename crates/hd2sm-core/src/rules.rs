@@ -185,13 +185,15 @@ pub fn check_profile(profile: &Profile) -> Vec<Issue> {
         ));
     }
 
-    // Seen on the real server (docs/04-live-check.md): in LAN mode it ignores `port` and hosts on 31567,
-    // and it answers no status queries, so hd2sm could never see it running and would restart it.
+    // Seen on the real server (docs/04-live-check.md, run 12): in LAN mode it ignores `port`, hosts on UDP
+    // 31567–31568 and answers no status query. hd2sm then sees it hosting from its process having 31567
+    // open, and its players from its memory (known builds only).
     if profile.domain == Domain::Local {
-        issues.push(Issue::error(
+        issues.push(Issue::warning(
             ProfileField::Domain,
-            "hd2sm cannot run a LAN (domain local) server: the game then ignores the port, hosts on \
-             31567 and answers no status queries",
+            "a LAN server: it hosts on UDP 31567–31568 whatever the port (so only one can run on this \
+             computer), is not listed on the master server and answers no status queries, so hd2sm shows \
+             no map or game details for it",
         ));
     }
 
@@ -293,11 +295,11 @@ mod tests {
     }
 
     #[test]
-    fn lan_servers_cannot_be_supervised() {
+    fn lan_servers_are_allowed_with_a_warning() {
         let mut p = profile(Style::Objectives);
         p.domain = Domain::Local;
         let issues = check_profile(&p);
-        assert!(has_errors(&issues));
+        assert!(!has_errors(&issues), "{issues:?}");
         assert!(
             issues
                 .iter()

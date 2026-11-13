@@ -6,6 +6,7 @@ mod dpapi;
 pub(crate) mod links;
 mod memory;
 mod metrics;
+mod ports;
 mod process;
 pub(crate) mod security;
 pub(crate) mod system;

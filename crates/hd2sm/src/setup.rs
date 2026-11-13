@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
-use hd2sm_core::model::{Actor, ExeKind};
+use hd2sm_core::model::{Actor, ExeKind, ServerId};
 use hd2sm_core::setup::{FirewallRule, Outcome, State, Step, Wanted, apply, plan};
 use hd2sm_store::{NewAudit, ServerRecord};
 use hd2sm_win::probes;
@@ -17,7 +17,12 @@ use crate::base_commands::same_or_inside;
 use crate::config::Settings;
 
 /// What this host should have for these settings and servers. `now` names the copy of the `hosts` file.
-pub fn wanted(settings: &Settings, servers: &[ServerRecord], now: Timestamp) -> Wanted {
+pub fn wanted(
+    settings: &Settings,
+    servers: &[ServerRecord],
+    lan: &[ServerId],
+    now: Timestamp,
+) -> Wanted {
     let mut exes: Vec<&'static str> = servers
         .iter()
         .map(|s| s.settings.exe.exe_file_name())
@@ -33,11 +38,13 @@ pub fn wanted(settings: &Settings, servers: &[ServerRecord], now: Timestamp) -> 
         let mut rules: Vec<FirewallRule> = servers
             .iter()
             .map(|s| {
-                FirewallRule::server(
-                    &s.settings.slug,
-                    s.settings.port.get(),
-                    program_path(&s.settings.game_dir.join(s.settings.exe.exe_file_name())),
-                )
+                let program =
+                    program_path(&s.settings.game_dir.join(s.settings.exe.exe_file_name()));
+                if lan.contains(&s.id) {
+                    FirewallRule::lan_server(&s.settings.slug, program)
+                } else {
+                    FirewallRule::server(&s.settings.slug, s.settings.port.get(), program)
+                }
             })
             .collect();
         if !settings.admin.bind.ip().is_loopback() {
@@ -121,7 +128,8 @@ fn outcome_detail(outcome: &Outcome) -> String {
 pub async fn run(settings: Settings, make_changes: bool) -> anyhow::Result<()> {
     let store = crate::app::open_store(&settings).await?;
     let servers = store.servers().await?;
-    let wanted = wanted(&settings, &servers, Timestamp::now());
+    let lan = store.lan_servers().await?;
+    let wanted = wanted(&settings, &servers, &lan, Timestamp::now());
     let steps = steps(wanted.clone()).await?;
     for step in &steps {
         line(step.state.label(), &step.title, step.state.detail());

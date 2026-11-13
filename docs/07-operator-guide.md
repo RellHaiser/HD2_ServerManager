@@ -209,6 +209,11 @@ hd2sm server add alpha --name "Alpha" --port 11001 --base Vanilla
 Profiles tab, or as TOML files (`hd2sm profile template`, then `hd2sm profile set alpha file.toml
 --activate`). A profile with no admin password gets a random one each time the server starts.
 
+**A LAN server** (domain Local) is possible, but only one per computer. Whatever its port, it hosts on UDP
+31567–31568 and is not listed on the master server. It answers no status query, so hd2sm sees it running
+from its open port and its players from the server's memory (bans and kicks work). The map and other game
+details stay unknown, and its public page cannot offer next map.
+
 **Co-op for more than 6 players.** The game allows only 6 players in a cooperative game. When a co-op
 profile asks for more (up to 32), hd2sm changes that limit in the server's memory as it starts it, as
 ServerManager did. This works on the 2004 server builds hd2sm recognises; another build keeps 6, and the

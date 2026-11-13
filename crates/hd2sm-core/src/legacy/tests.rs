@@ -94,7 +94,7 @@ fn profiles_map_values_and_note_what_changed() {
         "the current profile, after the left-out one"
     );
     let p = &server.profiles[0];
-    assert_eq!(p.domain, Domain::Internet);
+    assert_eq!(p.domain, Domain::Local, "a LAN server stays one");
     assert_eq!(p.coop_difficulty, Difficulty::VeryHard);
     assert_eq!(p.voice_chat, VoiceCodec::Sc06);
     assert_eq!(p.coop_lives, 0);

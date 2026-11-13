@@ -310,6 +310,32 @@ async fn starts_confirms_and_stops_gracefully() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_lan_server_is_watched_through_its_port() {
+    let mut rig = Rig::new();
+    // A LAN server answers no status query.
+    rig.world.set(|w| w.silent = true);
+    let mut spec = rig.spec();
+    spec.profile.domain = hd2sm_core::model::Domain::Local;
+    rig.add(spec).await;
+    run_for(3).await;
+    assert_eq!(rig.state(), ServerState::Running, "its port is open");
+    assert!(
+        !rig.script().exists(),
+        "the start script is removed once hosting"
+    );
+
+    // The port closes (the server stopped hosting): unresponsive after the usual time.
+    rig.host.update(rig.last_pid(), |s| s.udp_ports.clear());
+    run_for(65).await;
+    assert_eq!(rig.state(), ServerState::Unresponsive);
+    rig.host.update(rig.last_pid(), |s| {
+        s.udp_ports = vec![hd2sm_core::host::LAN_PORT]
+    });
+    run_for(3).await;
+    assert_eq!(rig.state(), ServerState::Running);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_public_restart_never_undoes_a_stop() {
     let mut rig = Rig::new();
     rig.add(rig.spec()).await;

@@ -218,7 +218,7 @@ async fn edit_page(
         domains: choices(
             &[
                 (Domain::Internet, "Internet (listed)"),
-                (Domain::Local, "Local (not supported by hd2sm)"),
+                (Domain::Local, "Local (LAN: port 31567, one per computer)"),
             ],
             p.domain,
         ),
