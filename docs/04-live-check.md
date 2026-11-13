@@ -8,7 +8,35 @@ and found DirectPlay's helper holding a game folder open. **Run 7** (no client) 
 instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
 **Run 9** is the Phase 5 acceptance (5e): the public site's self-service on the real server with a player;
 passed. **Run 10** is the Phase 6 acceptance (6l), from the release zip in a fresh folder: passed after three
-fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm.
+fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm. **Run 13** patched out the server's CD-key check so two players on the shared GOG/Steam key could both join.
+
+## Run 13 (2026-11-13): skip the CD-key check (6n), two players on the shared key
+
+Setup: the run 8 base install (`H:\HD2_LiveCheck`, read-only) and its `live` instance
+(`H:\hd2sm_instances_check\live\game`, Sabre Squadron, build 2004-10-18); hd2sm at commit `695dcc3` with a
+throwaway data folder; the server on port 11101, `domain internet`, password, objectives (Alps3, Africa1),
+listed publicly with your consent while it ran (16:46–16:55 local time). This machine's registry CD key is
+the shared `1234-5678-9abc-dddf`. Two game clients joined: client 1 from `H:\HD2_Unmodified`
+(`192.168.1.32`), client 2 (`192.168.1.29`), each reading the same shared key.
+
+| Check | What happened | Result |
+|---|---|---|
+| One player, patch off | Client 1 joined the unpatched server with no trouble: slot 0, in game, a `player_joined` event. A single client on the shared key is fine. | As expected |
+| A second player, patch off | Client 2 joined the same server on the same key and was **bounced with a CD-key message**. The server stayed at 1/32; no second slot, no `player_joined`. The breakage: the shared key is rejected for a second player. | Pass (breakage reproduced) |
+| Patch on | `skip_cdkey_check` turned on, the profile reactivated, the server restarted (quit, exit 1, new process). The new process logged **`cdkey_check_skipped`**, which fires only after `WinHost` verified `74 16` at `0x78BB06` in the live process and read it back as `90 90`. Hosting again 3 s later. | Pass |
+| Both players, patch on | Both clients rejoined on the shared key and **both got in**: slot 0 `Test` (`192.168.1.32`) and slot 1 `=RpR=RellHaiser` (`192.168.1.29`), both in game, two `player_joined` events (16:52:27, 16:52:58), read from the server's memory. The join a minute earlier had been refused. | Pass |
+| Stop | Stopped through the API: `quit`, exit 1, stopped at 16:55:41; the public listing ended. hd2sm then stopped; no server or manager process left. | Pass |
+
+So on the real 2004 Sabre build the patch does what the disassembly said: without it the server enforces the
+key check and rejects a second player on the shared key; with it every verdict is KEY_GOOD and both players
+join. The in-process byte verification (the `cdkey_check_skipped` event) ran on the live server, not just the
+file on disk.
+
+Note: client 2 was on a different LAN address (`192.168.1.29`), so if it is a second machine it presented its
+own copy of the shared key; either way the server's key check refused the second join and the patch removed
+that refusal. Not covered: a build other than the two 2004 ones (hd2sm leaves such a server checking keys with
+a warning, tested only offline), and the `HD2DS.exe` patch site `0x78B6D6` on a real server (byte-verified in
+the shipped exe offline; this run used the Sabre build).
 
 ## Run 12 (2026-11-13): a LAN server
 
