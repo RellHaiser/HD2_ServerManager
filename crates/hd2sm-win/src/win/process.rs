@@ -12,17 +12,18 @@ use hd2sm_core::host::{
 };
 use windows_sys::Win32::Foundation::{FALSE, HANDLE, HWND, STILL_ACTIVE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_INFORMATION,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ, QueryFullProcessImageNameW,
-    STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ,
+    QueryFullProcessImageNameW, ResumeThread, STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 use super::console::WinConsole;
 use super::util::{ZERO_FILETIME, filetime, os_error, path_from_wide, same_path, wide};
 use super::{memory, metrics, window};
-use crate::exe_profile::{ExeProfiles, PlayerLayout, sha256_file, to_hex};
+use crate::exe_profile::{CodePatch, ExeProfile, ExeProfiles, PlayerLayout, sha256_file, to_hex};
 
 /// Starts and finds dedicated servers on this machine.
 #[derive(Debug, Clone, Default)]
@@ -37,18 +38,36 @@ impl WinHost {
         }
     }
 
-    /// The player-table layout for this exe, or why there is none.
-    fn layout_for(&self, exe: &Path) -> Result<PlayerLayout, String> {
+    /// This exe's profile, or why there is none.
+    fn identify(&self, exe: &Path) -> Result<ExeProfile, String> {
         let hash = sha256_file(exe).map_err(|e| format!("cannot hash {}: {e}", exe.display()))?;
-        match self.profiles.identify(&hash) {
-            Some(profile) => profile
-                .players
-                .ok_or_else(|| format!("no player table is known for {}", profile.name)),
-            None => Err(format!(
+        self.profiles.identify(&hash).cloned().ok_or_else(|| {
+            format!(
                 "unrecognised server build (SHA-256 {}); add an exe profile to read its players",
                 to_hex(&hash)
-            )),
-        }
+            )
+        })
+    }
+}
+
+/// The player-table layout of a build, or why there is none.
+fn layout_of(profile: &Result<ExeProfile, String>) -> Result<PlayerLayout, String> {
+    let profile = profile.as_ref().map_err(Clone::clone)?;
+    profile
+        .players
+        .ok_or_else(|| format!("no player table is known for {}", profile.name))
+}
+
+/// The co-op patch of a build, or why there is none.
+fn coop_of(profile: &Result<ExeProfile, String>) -> Result<Vec<CodePatch>, String> {
+    let profile = profile.as_ref().map_err(Clone::clone)?;
+    if profile.coop_patch.is_empty() {
+        Err(format!(
+            "lifting the co-op limit is not known for {}",
+            profile.name
+        ))
+    } else {
+        Ok(profile.coop_patch.clone())
     }
 }
 
@@ -60,7 +79,11 @@ impl DsHost for WinHost {
         if !exe.is_file() {
             return Err(HostError::NotFound(exe.display().to_string()));
         }
-        let layout = self.layout_for(&exe);
+        let profile = self.identify(&exe);
+        let layout = layout_of(&profile);
+        let coop = coop_of(&profile);
+        // Patched before it runs a single instruction: the start script sets `maxclients` at once.
+        let suspended = request.lift_coop_limit && coop.is_ok();
         // Before the server can start DirectPlay's helper with its game folder as working directory,
         // which would keep that folder from being rebuilt while any server runs (`directplay`).
         super::directplay::ensure_helper();
@@ -84,7 +107,7 @@ impl DsHost for WinHost {
                 null(),
                 null(),
                 FALSE,
-                0,
+                if suspended { CREATE_SUSPENDED } else { 0 },
                 null(),
                 directory.as_ptr(),
                 &startup,
@@ -95,23 +118,38 @@ impl DsHost for WinHost {
             return Err(os_error("CreateProcessW"));
         }
         // SAFETY: CreateProcessW succeeded, so both handles are open and ours to close.
-        let (process, _thread) = unsafe {
+        let (process, thread) = unsafe {
             (
                 OwnedHandle::from_raw_handle(info.hProcess),
                 OwnedHandle::from_raw_handle(info.hThread),
             )
         };
+        let mut coop_error = None;
+        if suspended {
+            if let Ok(patches) = &coop
+                && let Err(error) = memory::apply_patches(raw(&process), patches)
+            {
+                coop_error = Some(error);
+            }
+            // SAFETY: the thread handle is open; it is the process's only thread, created suspended.
+            if unsafe { ResumeThread(raw(&thread)) } == u32::MAX {
+                let error = os_error("ResumeThread");
+                // SAFETY: the process handle is open with every right; it never ran.
+                unsafe { TerminateProcess(raw(&process), 1) };
+                return Err(error);
+            }
+        } else if request.lift_coop_limit {
+            coop_error = coop.as_ref().err().cloned();
+        }
         let record = ProcessRecord {
             pid: info.dwProcessId,
             creation_time: creation_time(raw(&process))?,
             exe_path: image_path(raw(&process)).unwrap_or(exe),
         };
-        Ok(WinProcess::new(
-            process,
-            record,
-            layout,
-            request.window_title.clone(),
-        ))
+        let mut process = WinProcess::new(process, record, layout, request.window_title.clone());
+        process.coop = coop;
+        process.coop_error = coop_error;
+        Ok(process)
     }
 
     fn adopt(&self, record: &ProcessRecord) -> Result<Option<WinProcess>, HostError> {
@@ -136,13 +174,11 @@ impl DsHost for WinHost {
         if !same_path(&path, &record.exe_path) {
             return Ok(None);
         }
-        let layout = self.layout_for(&path);
-        Ok(Some(WinProcess::new(
-            process,
-            record.clone(),
-            layout,
-            String::new(),
-        )))
+        let profile = self.identify(&path);
+        let mut process =
+            WinProcess::new(process, record.clone(), layout_of(&profile), String::new());
+        process.coop = coop_of(&profile);
+        Ok(Some(process))
     }
 }
 
@@ -157,6 +193,10 @@ pub struct WinProcess {
     /// The console window, once found (kept as an integer so the type stays `Send`).
     window: Option<usize>,
     image_base: Option<u64>,
+    /// The build's co-op patch, or why there is none.
+    coop: Result<Vec<CodePatch>, String>,
+    /// Why lifting the co-op limit at launch failed.
+    coop_error: Option<String>,
 }
 
 impl WinProcess {
@@ -173,6 +213,8 @@ impl WinProcess {
             window_title,
             window: None,
             image_base: None,
+            coop: Err("not looked up".into()),
+            coop_error: None,
         }
     }
 
@@ -211,6 +253,20 @@ impl DsProcess for WinProcess {
 
     fn poll_exit(&mut self) -> Option<ExitInfo> {
         exit_info(self.handle())
+    }
+
+    fn coop_limit_lifted(&mut self) -> Result<bool, String> {
+        if let Some(error) = &self.coop_error {
+            return Err(error.clone());
+        }
+        let patches = self.coop.as_ref().map_err(Clone::clone)?;
+        match memory::patch_state(self.handle(), patches) {
+            Ok(Some(lifted)) => Ok(lifted),
+            Ok(None) => {
+                Err("the server's code there is neither as shipped nor as hd2sm changes it".into())
+            }
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn players(&mut self) -> Result<PlayerTable, HostError> {

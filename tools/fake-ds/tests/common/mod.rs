@@ -82,6 +82,7 @@ impl Game {
                 sha256: sha256_file(&self.exe()).unwrap(),
                 players: Some(layout),
                 writes: Vec::new(),
+                coop_patch: Vec::new(),
             }],
         }
     }

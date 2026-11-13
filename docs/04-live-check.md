@@ -8,7 +8,19 @@ and found DirectPlay's helper holding a game folder open. **Run 7** (no client) 
 instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
 **Run 9** is the Phase 5 acceptance (5e): the public site's self-service on the real server with a player;
 passed. **Run 10** is the Phase 6 acceptance (6l), from the release zip in a fresh folder: passed after three
-fixes it found.
+fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server.
+
+## Run 11 (2026-11-13): 32 players in co-op
+
+Setup: the run 8 install; `live` (port 11101) given a co-op profile (Libya1, Libya2) with `maxclients 32`,
+listed publicly with your consent while it ran (08:52–08:53 local time). No player joined.
+
+| Check | What happened | Result |
+|---|---|---|
+| With the change | Started, then the status reply showed: `game_type` Cooperative, map Libya1, **`max_players` 32**. The event log has `coop_limit_lifted` (32). | Pass |
+| Before the change | The same profile started by the previous release: Cooperative, Libya1, **`max_players` 6**. | As expected |
+
+Not tried: more than 6 players actually in a co-op game.
 
 ## Run 10 (2026-11-12): Phase 6 acceptance (6l), from the release zip
 

@@ -811,6 +811,61 @@ async fn adopts_a_server_started_before_a_restart() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn co_op_for_more_than_six_lifts_the_limit_at_launch() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.profile.style = Style::Cooperative;
+    spec.profile.max_clients = 32;
+    rig.add(spec.clone()).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    assert!(
+        rig.host
+            .server(rig.last_pid())
+            .unwrap()
+            .request
+            .lift_coop_limit
+    );
+    assert!(
+        rig.events()
+            .contains(&EventKind::CoopLimitLifted { players: 32 })
+    );
+
+    // Six or fewer: the server's own limit is left alone.
+    let mut rig = Rig::new();
+    let mut small = rig.spec();
+    small.profile.style = Style::Cooperative;
+    small.profile.max_clients = 6;
+    rig.add(small.clone()).await;
+    assert!(
+        !rig.host
+            .server(rig.last_pid())
+            .unwrap()
+            .request
+            .lift_coop_limit
+    );
+
+    // Raised live above six on a process without the lift: waits for a restart.
+    let mut raised = small.clone();
+    raised.profile.max_clients = 24;
+    rig.send(Command::UpdateSpec(Box::new(raised)));
+    run_for(1).await;
+    assert!(
+        rig.handle()
+            .snapshot()
+            .restart_required
+            .contains(&ProfileField::MaxClients)
+    );
+
+    // A build without the patch: started anyway, with a warning.
+    let mut rig = Rig::new();
+    rig.host.refuse_coop_lift("unrecognised server build");
+    rig.add(spec).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    assert!(rig.events().iter().any(|e| matches!(e,
+        EventKind::Warning { message } if message.contains("co-op stays limited to 6 players: unrecognised"))));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_server_set_to_stop_is_stopped_when_taken_over() {
     let mut rig = Rig::new();
     let request = LaunchRequest::with_start_script(

@@ -83,7 +83,9 @@ impl NumericSetting {
     pub fn effect(self, value: u16, style: Style) -> Effect {
         let coop = style.is_cooperative();
         Effect::Set(match self {
-            Self::MaxClients => value.min(if coop { 6 } else { 32 }),
+            // In co-op the server's own limit is 6; hd2sm lifts it to 32 on the builds it knows (see
+            // `check_profile`), so 32 is what a co-op profile can ask for.
+            Self::MaxClients => value.min(crate::host::COOP_PLAYERS_LIFTED),
             Self::RoundLimit if value < 100 => value.max(1),
             Self::RoundLimit => 99,
             Self::RespawnTime if value <= MAX_TIMER => value.max(3),
@@ -207,6 +209,21 @@ pub fn check_profile(profile: &Profile) -> Vec<Issue> {
         }
     }
 
+    if crate::host::wants_coop_lifted(profile)
+        && profile.max_clients <= crate::host::COOP_PLAYERS_LIFTED
+    {
+        issues.push(Issue::warning(
+            ProfileField::MaxClients,
+            format!(
+                "the game allows {} players in co-op: hd2sm lifts that to {} when it starts the server, on \
+                 the 2004 server builds it recognises (another build keeps {})",
+                crate::host::COOP_PLAYERS,
+                crate::host::COOP_PLAYERS_LIFTED,
+                crate::host::COOP_PLAYERS
+            ),
+        ));
+    }
+
     if let (Some(password), Some(admin_pass)) = (&profile.password, &profile.admin_pass)
         && password == admin_pass
     {
@@ -243,7 +260,8 @@ mod tests {
         let dm = Style::Deathmatch;
         let coop = Style::Cooperative;
         assert_eq!(N::MaxClients.effect(40, dm), Effect::Set(32));
-        assert_eq!(N::MaxClients.effect(12, coop), Effect::Set(6));
+        assert_eq!(N::MaxClients.effect(12, coop), Effect::Set(12));
+        assert_eq!(N::MaxClients.effect(40, coop), Effect::Set(32));
         assert_eq!(N::RoundLimit.effect(0, dm), Effect::Set(1));
         assert_eq!(N::RoundLimit.effect(150, dm), Effect::Set(99));
         assert_eq!(N::RespawnTime.effect(0, dm), Effect::Set(3));
@@ -305,7 +323,17 @@ mod tests {
                 ProfileField::MaxClients
             ]
         );
-        assert_eq!(issues[2].message, "the game uses 6 instead of 32");
+        assert!(
+            issues[2].message.contains("lifts that to 32"),
+            "{}",
+            issues[2].message
+        );
+        p.max_clients = 6;
+        assert!(
+            !check_profile(&p)
+                .iter()
+                .any(|i| i.field == ProfileField::MaxClients)
+        );
     }
 
     #[test]

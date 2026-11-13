@@ -16,6 +16,19 @@ use crate::console::ConsoleLine;
 use crate::model::ExeKind;
 use crate::script::LAUNCH_ARGS;
 
+/// The co-op player limit the server keeps on its own: `maxclients` above it is cut to it in a
+/// cooperative game.
+pub const COOP_PLAYERS: u16 = 6;
+
+/// What hd2sm lifts the co-op limit to, on server builds whose code for it is known: the player table
+/// has 32 records (spike S4), so more would overrun it.
+pub const COOP_PLAYERS_LIFTED: u16 = 32;
+
+/// Whether a profile needs the co-op limit lifted: a cooperative game for more than [`COOP_PLAYERS`].
+pub fn wants_coop_lifted(profile: &crate::model::Profile) -> bool {
+    profile.style.is_cooperative() && profile.max_clients > COOP_PLAYERS
+}
+
 /// Starting a dedicated server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
@@ -25,6 +38,9 @@ pub struct LaunchRequest {
     pub args: Vec<String>,
     /// Title given to the console window, so operators can tell servers apart.
     pub window_title: String,
+    /// Lift the co-op player limit to [`COOP_PLAYERS_LIFTED`] before the server runs (only on builds whose
+    /// code for it is known; [`DsProcess::coop_limit_lifted`] says whether it worked).
+    pub lift_coop_limit: bool,
 }
 
 impl LaunchRequest {
@@ -35,6 +51,7 @@ impl LaunchRequest {
             exe,
             args: LAUNCH_ARGS.iter().map(|arg| (*arg).to_owned()).collect(),
             window_title: format!("hd2sm - {server_name}"),
+            lift_coop_limit: false,
         }
     }
 
@@ -184,6 +201,10 @@ pub trait DsProcess: Send + 'static {
 
     /// Whether the console window answers messages; `None` when that cannot be told.
     fn window_responding(&mut self) -> Option<bool>;
+
+    /// Whether the co-op limit is lifted in this process (`Ok(false)`: the server's own limit), or why
+    /// that cannot be told or done (an unknown build, or the change failed at launch).
+    fn coop_limit_lifted(&mut self) -> Result<bool, String>;
 
     fn terminate(&mut self) -> Result<(), HostError>;
 }

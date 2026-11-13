@@ -30,6 +30,8 @@ pub struct MockServer {
     /// The start script as it was in the game folder at launch (`None`: missing), which is what a real
     /// server would have read.
     pub script_at_launch: Option<String>,
+    /// What [`DsProcess::coop_limit_lifted`] says: lifted when the launch asked for it.
+    pub coop_lifted: Result<bool, String>,
 }
 
 type LineHandler = Box<dyn FnMut(&mut MockServer, &str) + Send>;
@@ -39,6 +41,7 @@ struct State {
     next_pid: u32,
     servers: BTreeMap<u32, MockServer>,
     launch_failures: Vec<HostError>,
+    coop_refusal: Option<String>,
     line_handler: Option<LineHandler>,
 }
 
@@ -54,6 +57,11 @@ impl MockHost {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lifting the co-op limit fails from now on, for `reason` (an unknown build, say).
+    pub fn refuse_coop_lift(&self, reason: &str) {
+        self.lock().coop_refusal = Some(reason.to_owned());
     }
 
     /// The next launch fails with `error`.
@@ -108,6 +116,10 @@ impl DsHost for MockHost {
             creation_time: u64::from(pid) * 1_000,
             exe_path: request.exe_path(),
         };
+        let coop_lifted = match (&state.coop_refusal, request.lift_coop_limit) {
+            (Some(reason), true) => Err(reason.clone()),
+            (_, lift) => Ok(lift),
+        };
         state.servers.insert(
             pid,
             MockServer {
@@ -122,6 +134,7 @@ impl DsHost for MockHost {
                 terminated: false,
                 script_at_launch: std::fs::read_to_string(request.game_dir.join(START_SCRIPT_FILE))
                     .ok(),
+                coop_lifted,
             },
         );
         Ok(MockProcess {
@@ -202,6 +215,10 @@ impl DsProcess for MockProcess {
 
     fn window_responding(&mut self) -> Option<bool> {
         self.with(|s| if s.exit.is_some() { None } else { s.responding })
+    }
+
+    fn coop_limit_lifted(&mut self) -> Result<bool, String> {
+        self.with(|s| s.coop_lifted.clone())
     }
 
     fn terminate(&mut self) -> Result<(), HostError> {

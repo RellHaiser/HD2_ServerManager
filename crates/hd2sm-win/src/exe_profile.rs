@@ -210,7 +210,44 @@ pub struct ExeProfile {
     /// Files, relative to the game folder, that the server writes; instances copy them instead of linking.
     #[serde(default)]
     pub writes: Vec<String>,
+    /// The code changes that lift the co-op player limit (empty: not known for this build). Only the
+    /// built-in profiles have them: a profile file cannot say what hd2sm writes into a server.
+    #[serde(skip)]
+    pub coop_patch: Vec<CodePatch>,
 }
+
+/// Bytes changed in a server's code before it runs: at `address` (the build has a fixed load address),
+/// `original` becomes `patched`. Applied only where all of a patch's `original` bytes are found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodePatch {
+    pub address: u32,
+    pub original: &'static [u8],
+    pub patched: &'static [u8],
+}
+
+/// Lifting the co-op limit (the same code in both 2004 builds, at different addresses). When `maxclients`
+/// is set, the server cuts it to 32 and then, in a cooperative game, to 6:
+/// `cmp eax, 6` / `jle` / `mov eax, 6`. Both 6s become 32 ([`hd2sm_core::host::COOP_PLAYERS_LIFTED`]): no
+/// more, since the player table has 32 records. ServerManager wrote 64 here.
+const fn coop_patch(cmp: u32) -> [CodePatch; 2] {
+    [
+        CodePatch {
+            address: cmp,
+            original: &[0x83, 0xF8, 0x06],
+            patched: &[0x83, 0xF8, 0x20],
+        },
+        CodePatch {
+            address: cmp + 9,
+            original: &[0xB8, 0x06, 0x00, 0x00, 0x00],
+            patched: &[0xB8, 0x20, 0x00, 0x00, 0x00],
+        },
+    ]
+}
+
+/// `HD2DS_SabreSquadron.exe` (2004-10-18, also the large-address-aware copy).
+const COOP_SABRE: [CodePatch; 2] = coop_patch(0x007A_2A0A);
+/// `HD2DS.exe` (2004-10-18).
+const COOP_HD2: [CodePatch; 2] = coop_patch(0x007A_25E0);
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExeProfiles {
@@ -221,21 +258,24 @@ pub struct ExeProfiles {
 /// The builds examined in spike S4: the dedicated servers dated 2004-10-18 (PE timestamps), the same in the
 /// GOG release and every mod install checked, plus a copy of the Sabre Squadron server with only the
 /// large-address-aware flag set (one header byte differs, so the code and addresses are the same).
-const BUILTIN: [(&str, ExeKind, &str); 3] = [
+const BUILTIN: [(&str, ExeKind, &str, &[CodePatch]); 3] = [
     (
         "HD2DS_SabreSquadron.exe (2004-10-18)",
         ExeKind::SabreSquadron,
         "276567d57ba5fee6a613901a3bccc995b3200dd3cc376353e814eeff98d31a6e",
+        &COOP_SABRE,
     ),
     (
         "HD2DS_SabreSquadron.exe (2004-10-18, large-address-aware)",
         ExeKind::SabreSquadron,
         "d73e3f640ab71f31636249f48e40666d55c564e705e928a4f27a67ef43861c0c",
+        &COOP_SABRE,
     ),
     (
         "HD2DS.exe (2004-10-18)",
         ExeKind::Hd2,
         "48ba25814ab429fed4418d8610b2eca5aaeb594d83a29a0ca6b99fa152f1c152",
+        &COOP_HD2,
     ),
 ];
 
@@ -245,12 +285,13 @@ impl ExeProfiles {
         Self {
             profiles: BUILTIN
                 .iter()
-                .map(|&(name, kind, sha256)| ExeProfile {
+                .map(|&(name, kind, sha256, coop)| ExeProfile {
                     name: name.to_owned(),
                     kind,
                     sha256: parse_hex(sha256).expect("built-in hashes are valid"),
                     players: Some(PlayerLayout::DEDICATED_SERVER),
                     writes: Vec::new(),
+                    coop_patch: coop.to_vec(),
                 })
                 .collect(),
         }
@@ -527,6 +568,13 @@ mod tests {
         assert_eq!(builtin.validate(), Ok(()));
         assert_eq!(builtin.profiles.len(), 3);
         assert!(builtin.profiles.iter().all(|p| p.players == Some(SERVER)));
+        assert!(builtin.profiles.iter().all(|p| p.coop_patch.len() == 2));
+        for patch in COOP_SABRE.iter().chain(&COOP_HD2) {
+            assert_eq!(patch.original.len(), patch.patched.len());
+        }
+        // A profile file cannot carry a patch.
+        let text = "[[profile]]\nname = \"x\"\nkind = \"hd2\"\nsha256 = \"{}\"\ncoop_patch = []\n";
+        assert!(ExeProfiles::from_toml(&text.replace("{}", &"ab".repeat(32))).is_err());
     }
 
     /// The built-in hashes against real server exes, when a game folder is given:
@@ -643,6 +691,7 @@ mod tests {
             sha256: [byte; 32],
             players: None,
             writes: Vec::new(),
+            coop_patch: Vec::new(),
         };
         let base = ExeProfiles {
             profiles: vec![profile("a", 1), profile("b", 2)],

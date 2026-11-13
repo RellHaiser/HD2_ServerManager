@@ -10,10 +10,10 @@ use hd2sm_core::bans::{Ban, BanMatcher};
 use hd2sm_core::console::{ConsoleCmd, ConsoleLine, KickName, split_asay};
 use hd2sm_core::diff::diff_profiles;
 use hd2sm_core::host::{
-    ConsoleSink, DsHost, DsProcess, ExitInfo, LaunchRequest, PlayerTable, ProcessRecord,
-    is_plausible, matches_query,
+    COOP_PLAYERS, COOP_PLAYERS_LIFTED, ConsoleSink, DsHost, DsProcess, ExitInfo, LaunchRequest,
+    PlayerTable, ProcessRecord, is_plausible, matches_query, wants_coop_lifted,
 };
-use hd2sm_core::model::{DesiredState, Profile, ServerId};
+use hd2sm_core::model::{DesiredState, Profile, ProfileField, ServerId};
 use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
 use hd2sm_core::schedule::{COUNTDOWN, PendingRestart, RestartSchedule};
 use hd2sm_core::script::{START_SCRIPT_FILE, build_start_script};
@@ -202,6 +202,7 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         maintenance_until: None,
         start_after_maintenance: false,
         implausible_reported: false,
+        coop_lifted: None,
         previous_port: None,
         foreign_reply_reported: false,
     };
@@ -274,6 +275,8 @@ struct Actor<H: DsHost, Q> {
     /// It stopped during maintenance while meant to run: start it when the maintenance ends.
     start_after_maintenance: bool,
     implausible_reported: bool,
+    /// Whether the co-op limit is lifted in the running process (`None`: not known).
+    coop_lifted: Option<bool>,
     /// The port the running process was started with, when the spec's port changed since: its
     /// `XDServer_<port>.txt` is deleted after it exits too.
     previous_port: Option<u16>,
@@ -480,6 +483,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.view.process = None;
         self.view.restart_required.clear();
         self.view.settings_need_restart = false;
+        self.coop_lifted = None;
         self.process = Some(Arc::new(Mutex::new(process)));
         self.console = None;
         self.last_query_ok = None;
@@ -509,6 +513,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 self.emit(EventKind::Warning {
                     message: format!("took over the running server process {pid}"),
                 });
+                self.check_coop(false).await;
             }
             Ok(Ok(None)) => {}
             Ok(Err(error)) => self.warn(format!("could not take over the old process: {error}")),
@@ -543,11 +548,12 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             }
             Err(_) => return,
         }
-        let request = LaunchRequest::with_start_script(
+        let mut request = LaunchRequest::with_start_script(
             self.spec.game_dir.clone(),
             self.spec.exe,
             &self.spec.name,
         );
+        request.lift_coop_limit = wants_coop_lifted(&profile);
         let host = self.env.host.clone();
         match spawn_blocking(move || host.launch(&request)).await {
             Ok(Ok(process)) => {
@@ -556,12 +562,37 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 self.attempt_started = Some(now);
                 self.set_state(ServerState::Starting { attempt });
                 self.emit(EventKind::ProcessStarted { record });
+                self.check_coop(true).await;
             }
             Ok(Err(error)) => {
                 self.attempt_failed(attempt, format!("launch failed: {error}"))
                     .await;
             }
             Err(_) => {}
+        }
+    }
+
+    /// Whether the co-op limit is lifted in the process just started (`launched`) or taken over, and a
+    /// warning when the profile needs it and it is not.
+    async fn check_coop(&mut self, launched: bool) {
+        let Some(result) = self.call(|p| p.coop_limit_lifted()).await else {
+            return;
+        };
+        let wanted = wants_coop_lifted(&self.spec.profile);
+        self.coop_lifted = result.as_ref().ok().copied();
+        match result {
+            Ok(true) if launched => self.emit(EventKind::CoopLimitLifted {
+                players: COOP_PLAYERS_LIFTED,
+            }),
+            Ok(true) => {}
+            Ok(false) if wanted => self.warn(format!(
+                "co-op is limited to {COOP_PLAYERS} players in this process: restart the server to lift it \
+                 to {COOP_PLAYERS_LIFTED}"
+            )),
+            Err(reason) if wanted => self.warn(format!(
+                "co-op stays limited to {COOP_PLAYERS} players: {reason}"
+            )),
+            _ => {}
         }
     }
 
@@ -1222,7 +1253,15 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
     }
 
     async fn apply_profile(&mut self, profile: Profile) {
-        let diff = diff_profiles(&self.spec.profile, &profile);
+        let mut diff = diff_profiles(&self.spec.profile, &profile);
+        // More than 6 co-op players needs the limit lifted, which happens only when the server starts.
+        if wants_coop_lifted(&profile)
+            && self.process.is_some()
+            && self.coop_lifted != Some(true)
+            && !diff.restart_required.contains(&ProfileField::MaxClients)
+        {
+            diff.restart_required.push(ProfileField::MaxClients);
+        }
         self.spec.profile = profile;
         self.tracker.set_access(self.spec.access());
         if self.view.state.is_up() {

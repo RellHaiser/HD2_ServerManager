@@ -269,6 +269,10 @@ pub enum EventKind {
         until: Timestamp,
     },
     MaintenanceEnded,
+    /// The co-op player limit was lifted in this process before it ran.
+    CoopLimitLifted {
+        players: u16,
+    },
 }
 
 impl EventKind {
@@ -296,6 +300,7 @@ impl EventKind {
             Self::RestartCancelled { .. } => "restart_cancelled",
             Self::MaintenanceStarted { .. } => "maintenance_started",
             Self::MaintenanceEnded => "maintenance_ended",
+            Self::CoopLimitLifted { .. } => "coop_limit_lifted",
         }
     }
 }

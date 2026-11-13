@@ -209,6 +209,11 @@ hd2sm server add alpha --name "Alpha" --port 11001 --base Vanilla
 Profiles tab, or as TOML files (`hd2sm profile template`, then `hd2sm profile set alpha file.toml
 --activate`). A profile with no admin password gets a random one each time the server starts.
 
+**Co-op for more than 6 players.** The game allows only 6 players in a cooperative game. When a co-op
+profile asks for more (up to 32), hd2sm changes that limit in the server's memory as it starts it, as
+ServerManager did. This works on the 2004 server builds hd2sm recognises; another build keeps 6, and the
+server's Events tab says why. Raising a running server above 6 takes effect at its next restart.
+
 **Mods.**
 - **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`
   and similar) is refused from the web; add such mods at the host, where the files are listed:
