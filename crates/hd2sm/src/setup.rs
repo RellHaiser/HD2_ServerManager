@@ -2,7 +2,7 @@
 //! servers ([`hd2sm_core::setup`]); with `--apply`, from an elevated prompt, the changes made and each one
 //! checked again. The admin site never makes these changes (§12.2); its Doctor page shows the same checks.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use hd2sm_core::model::{Actor, ExeKind};
@@ -28,14 +28,15 @@ pub fn wanted(settings: &Settings, servers: &[ServerRecord], now: Timestamp) -> 
     exes.sort_unstable();
     exes.dedup();
     let firewall = settings.setup.firewall.then(|| {
-        let program = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("hd2sm.exe"));
+        let program =
+            program_path(&std::env::current_exe().unwrap_or_else(|_| PathBuf::from("hd2sm.exe")));
         let mut rules: Vec<FirewallRule> = servers
             .iter()
             .map(|s| {
                 FirewallRule::server(
                     &s.settings.slug,
                     s.settings.port.get(),
-                    s.settings.game_dir.join(s.settings.exe.exe_file_name()),
+                    program_path(&s.settings.game_dir.join(s.settings.exe.exe_file_name())),
                 )
             })
             .collect();
@@ -76,6 +77,26 @@ pub fn wanted(settings: &Settings, servers: &[ServerRecord], now: Timestamp) -> 
         folders,
         account: settings.setup.account.clone(),
         database: settings.database(),
+    }
+}
+
+/// The path Windows Firewall gets for a program: the file's real full path (long names, `\` separators,
+/// no `\\?\` prefix). The firewall refuses `/` separators, and a rule must name the program as the
+/// running process's image path does, not by an 8.3 short name (found in the 6l acceptance). A path that
+/// cannot be resolved (no file yet) keeps its text, with `\` separators.
+pub fn program_path(path: &Path) -> PathBuf {
+    match std::fs::canonicalize(path) {
+        Ok(real) => {
+            let text = real.to_string_lossy().into_owned();
+            match text.strip_prefix(r"\\?\") {
+                Some(rest) => match rest.strip_prefix(r"UNC\") {
+                    Some(share) => PathBuf::from(format!(r"\\{share}")),
+                    None => PathBuf::from(rest),
+                },
+                None => real,
+            }
+        }
+        Err(_) => PathBuf::from(path.to_string_lossy().replace('/', "\\")),
     }
 }
 
@@ -162,4 +183,27 @@ pub async fn run(settings: Settings, make_changes: bool) -> anyhow::Result<()> {
     }
     println!("\nAll changes made and checked.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firewall_programs_are_real_full_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("HD2DS_SabreSquadron.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let slashed = PathBuf::from(exe.to_string_lossy().replace('\\', "/"));
+        let path = program_path(&slashed);
+        let text = path.to_string_lossy();
+        assert!(!text.contains('/'), "{text}");
+        assert!(!text.starts_with(r"\\?\"), "{text}");
+        assert!(path.is_file(), "{text}");
+        if cfg!(windows) {
+            assert!(!text.contains('~'), "long names, not 8.3: {text}");
+        }
+        let missing = program_path(Path::new("C:/nowhere/x.exe"));
+        assert_eq!(missing, PathBuf::from(r"C:\nowhere\x.exe"));
+    }
 }

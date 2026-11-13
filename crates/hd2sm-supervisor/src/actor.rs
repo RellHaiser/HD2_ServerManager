@@ -312,6 +312,12 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         if self.process.is_none() && self.spec.desired == DesiredState::Running {
             self.next_start = Some((self.now(), 1));
         }
+        // Set to stop while hd2sm was not running (`hd2sm server stop`): a server taken over is stopped,
+        // as a running hd2sm would have done (found in the 6l acceptance: it was left running, and a
+        // second stop changed nothing stored, so it sent nothing).
+        if self.process.is_some() && self.spec.desired == DesiredState::Stopped {
+            self.begin_stop(false).await;
+        }
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {

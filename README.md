@@ -49,12 +49,15 @@ the release notes.
 
 ## Status
 
-Version 0.1, before its first release. All of the above is built and tested; the [plan](docs/02-plan.md)
-records each step (Phases 0–6) and what was tried.
+Version 0.1, before its first release: all six phases are built, and the acceptance run from the release zip
+has passed. The [plan](docs/02-plan.md) records each step and what was tried.
 - **Tried on a real server with a game client:** the core (running and watching servers, the console,
-  bans, instances and mods, the public site's buttons).
-- **Tried with a stand-in server only:** several of the newest features.
-- **Not tried yet:** host setup and the start-at-logon task on a real computer. The
+  bans, instances and mods, the public site's buttons, the welcome message, restart when empty).
+- **Tried from the release zip with a stand-in server:** upgrades with takeover, servers created and
+  deleted on the admin site, restart all, maintenance, backups and restore, `hd2sm setup --apply`, and the
+  start-at-logon task.
+- **Not tried yet:** the task starting at a real sign-in, the release workflow, and sites reached from the
+  internet. The
   [operator guide's last section](docs/07-operator-guide.md#16-what-has-been-tried-on-a-real-server) has
   the details.
 

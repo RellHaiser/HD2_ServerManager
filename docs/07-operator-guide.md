@@ -418,22 +418,21 @@ In short:
 - running, watching and restarting servers: crashes, hangs, the crash-loop limit;
 - start scripts and passwords, the console, chat and announcements, kicks and bans by address;
 - instances from a base install, with and without mods, two servers side by side;
-- the public site's restart and next-map buttons.
+- the public site's restart and next-map buttons;
+- the welcome message and restart when empty, run by the release program.
 
-**Tried only with a stand-in server** (a test program that behaves like the server's console):
-- restart when empty;
-- restart all;
-- maintenance windows;
-- welcome messages;
-- servers added and deleted on the admin site;
-- backups on schedule, restore and takeover after a stop;
-- the Prometheus endpoint;
-- the launcher's restarts.
+**Tried from the release zip in a fresh folder, with a stand-in server** (a test program that behaves like
+the server's console):
+- upgrades with the servers taken over, and the backup before a database update;
+- servers created on the admin site from a base install and deleted;
+- restart all, maintenance windows, daily backups and restore, the Prometheus endpoint;
+- `hd2sm setup --apply`, which made the firewall rules and folder permissions on the development
+  computer;
+- the autostart task: made, started, stopped and removed.
 
-**Not tried yet** (before the first release, step 6l):
-- `hd2sm setup --apply`, which changes Windows' firewall, registry, hosts file and folder permissions;
+**Not tried yet:**
 - the autostart task at a real sign-in, and an auto-logon session that stays locked;
 - a release built by the release workflow;
 - a real Prometheus;
-- the security review's fixes against the real server;
+- `setup --apply` for DirectPlay and the hosts file (both were already set up on the development computer);
 - the public or admin site reached from the internet.

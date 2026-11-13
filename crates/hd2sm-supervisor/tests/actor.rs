@@ -811,6 +811,27 @@ async fn adopts_a_server_started_before_a_restart() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_server_set_to_stop_is_stopped_when_taken_over() {
+    let mut rig = Rig::new();
+    let request = LaunchRequest::with_start_script(
+        rig.dir.path().to_path_buf(),
+        ExeKind::SabreSquadron,
+        "Test",
+    );
+    let record = rig.host.launch(&request).unwrap().record().clone();
+    let mut spec = rig.spec();
+    spec.desired = DesiredState::Stopped;
+    let probe = rig.probe();
+    rig.supervisor
+        .add(spec, probe, Some(record.clone()))
+        .unwrap();
+    run_for(2).await;
+    assert_eq!(rig.state(), ServerState::Stopped);
+    assert_eq!(rig.typed(record.pid), ["quit"], "stopped gracefully");
+    assert_eq!(rig.launches(), 1, "not started again");
+}
+
+#[tokio::test(start_paused = true)]
 async fn stored_configuration_changes_are_applied() {
     let mut rig = Rig::new();
     let mut spec = rig.spec();

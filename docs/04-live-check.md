@@ -7,7 +7,56 @@ space, and clan mode sides. All passed. **Run 6** (no client) tried Phase 4b's i
 and found DirectPlay's helper holding a game folder open. **Run 7** (no client) tried Phase 4d's mods on an
 instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
 **Run 9** is the Phase 5 acceptance (5e): the public site's self-service on the real server with a player;
-passed.
+passed. **Run 10** is the Phase 6 acceptance (6l), from the release zip in a fresh folder: passed after three
+fixes it found.
+
+## Run 10 (2026-11-12): Phase 6 acceptance (6l), from the release zip
+
+Setup:
+- the release zip built by `tools/release/package.py` from a release build, its SHA-256 and `SHA256SUMS`
+  checked, unpacked into a fresh scratch folder;
+- `hd2sm.toml` copied from `hd2sm.example.toml`, changed only to test ports, the public site on loopback, and
+  two-step sign-in off for the test admin;
+- the data: copies of two scratch databases. One holds the stand-in servers (fake-ds) `alpha` and `bravo`
+  (schema 13); the other is the oldest one, schema 1, in a folder of its own;
+- the real server for the player checks: the run 8 install (`live`, port 11101, listed publicly with your
+  consent while it ran, 22:56–23:06 local time), run by the release program;
+- you ran `hd2sm setup --apply` in an elevated prompt; everything else ran as your account.
+
+| Check | What happened | Result |
+|---|---|---|
+| Pre-update backup | The release program opened the schema-1 copy: `pre-schema-1-….zip` written, then the schema updated 1 → 13. | Pass |
+| Upgrade with the servers taken over | `alpha` started by the build from before 6k, which was then stopped (`hd2sm stop`; `alpha` kept running). The release program then took it over: same process, no restart. Two more upgrades the same way later in the run (programs swapped while stopped, the second time through the task). | Pass |
+| A server created on the admin site and deleted | Through the admin API, as the test admin: `charlie` from the base install `Standin` (registered from a copy of the stand-in's folder, files made read-only). Built in under a second: 2 files, both hard links. Started; later stopped. Deleting was refused without sudo, then done with it. The instance folder was gone; the base files were still there and read-only. | Pass |
+| Restart all, staggered | `alpha` and `charlie` running; restart all from the admin API: `alpha` restarted at 04:32:52 UTC, `charlie` 29.9 s later, both running again. | Pass |
+| Prometheus | `GET /metrics` on the control API: 24 families, 52 samples; states, players, maintenance, and the two restarts counted as `requested`. | Pass |
+| Maintenance holds off the watchdog and the public restart | `alpha`'s watchdog on, 3 minutes of maintenance, then `fake_crash`: crashed and not restarted (the watchdog restarts after 10 s otherwise). Its public page said "Under maintenance … about 2 minutes left", with both buttons off and the reason. A restart posted anyway was refused with `maintenance`. At the end of the maintenance `alpha` was started within 4 s. | Pass |
+| Daily backups | A fresh folder takes a catch-up backup a minute after start (none in the last 26 h); the one set for 22:44 came at 22:44:00. | Pass |
+| Restore | With hd2sm stopped, `hd2sm restore` of the 22:44 backup; the database it replaced was saved first. | Pass |
+| `setup` | The change list: two firewall rules (one per stand-in server) and the data folder's permissions; DirectPlay and its setting already right; the hosts file skipped (no `gamespy_host`). **`--apply`, first try:** the permissions were set (4 folders, 10 files; `icacls` showed SYSTEM, Administrators and your account only), but both rules failed: the firewall refuses the stored game folder's `/` separators (bug 1). **Second try** with that fixed: the rules were made, but the check afterwards misread their ports (bug 2). With that fixed, `setup` found nothing left to change. | Pass after two fixes |
+| Autostart | `autostart install` (task for your account, pointing at the test folder), `autostart start`: hd2sm answered within seconds and took `alpha` over. `hd2smw.exe` and `hd2sm.exe` ran with no window, at normal priority. `hd2sm stop`: the task went back to Ready, last result 0. Then `autostart remove`: no task left. Not tried: starting at a real sign-in. | Pass |
+| Welcome message, with you | On `live`, the welcome "Welcome {name} to {server}: hd2sm acceptance test": you saw it in game once you were in. | Pass |
+| Restart when empty, with you | Asked with a 10-minute limit while you played: waiting (`restart_waiting`, 1 player). You left at 05:00:47.6 UTC; the restart came at the same instant and the new process started 1 s later. You saw no message while it waited: by design the countdown starts 5 minutes before the limit (see below). | Pass |
+| Stopping the real server afterwards | My stop request was mangled by the shell, and hd2sm was then stopped while `live` still ran. `hd2sm server stop live` and a new start took `live` over **but left it running** (bug 3). An explicit stop also changed nothing, because nothing stored changed. Stopped by setting it to run and then to stop: it quit cleanly. | Bug 3, fixed |
+
+**Bugs found and fixed:**
+1. **Firewall program path.** Firewall rules named the exe by the stored game folder joined with `\`. A folder
+   stored with `/` gave `C:/…/game\HD2DS_SabreSquadron.exe`, which Windows Firewall refuses ("The application
+   contains invalid characters"). A short name (`ABCDEF~1`) would also not match the running process's path.
+   `setup::program_path` now gives the file's real full path: long names, `\`, no `\\?\`.
+2. **Port ranges in stored rules.** Windows stores a port range as `LPort2_10=11101-11104` and a single port as
+   `LPort=`. Only `LPort` was read, so a correct rule looked wrong. Both are read now; the test uses the string
+   Windows 11 stored.
+3. **A server set to stop while hd2sm was not running stayed running when taken over.** At start the actor
+   only started servers meant to run. A server it had taken over that was meant to be stopped is now stopped
+   with `quit`. Tested in the actor tests, and live with `alpha`: taken over, `quit`, exited in 1 s.
+
+**Seen, not changed:** while a restart waits for players, nothing is said in game until the countdown, 5
+minutes before the limit. With a 10-minute limit, a player who leaves within 5 minutes hears nothing. A
+notice when the wait starts would help; it is a later change.
+
+**Not covered:** the release workflow on GitHub (no tag pushed), the task starting at a real sign-in or in a
+locked auto-logon session, and the test firewall rules' effect on traffic from outside.
 
 ## Run 9 (2026-11-12): Phase 5 acceptance (5e), self-service on the real server
 

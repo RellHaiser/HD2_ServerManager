@@ -178,10 +178,11 @@ impl StoredRule {
         self.field("EmbedCtxt")
     }
 
-    /// Its local ports; `None` when one is not a number or range (a keyword such as `RPC`).
+    /// Its local ports; `None` when one is not a number or range (a keyword such as `RPC`). Windows keeps
+    /// single ports as `LPort=` and ranges as `LPort2_10=` (seen in the 6l acceptance).
     fn local_ports(&self) -> Option<BTreeSet<u16>> {
         let mut ports = BTreeSet::new();
-        for value in self.values("LPort") {
+        for value in self.values("LPort").chain(self.values("LPort2_10")) {
             let (first, last): (u16, u16) = match value.split_once('-') {
                 Some((first, last)) => (first.trim().parse().ok()?, last.trim().parse().ok()?),
                 None => {
@@ -985,8 +986,14 @@ mod tests {
             if self.fail_firewall.get() {
                 return Err("access denied".to_owned());
             }
+            // As Windows stores them: a range under `LPort2_10`, one port under `LPort`.
+            let key = if rule.ports.0 == rule.ports.1 {
+                "LPort"
+            } else {
+                "LPort2_10"
+            };
             let text = format!(
-                "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol={}|LPort={}|App={}|Name={}|EmbedCtxt=hd2sm|",
+                "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol={}|{key}={}|App={}|Name={}|EmbedCtxt=hd2sm|",
                 rule.protocol.number(),
                 rule.ports_text(),
                 rule.program.display(),
@@ -1276,7 +1283,8 @@ mod tests {
         );
 
         let stored = |text: &str| StoredRule::parse("hd2sm-server-alpha", text);
-        let good = "v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort=11001-11004|\
+        // As Windows 11 stored a rule made by `setup --apply`.
+        let good = "v2.32|Action=Allow|Active=TRUE|Dir=In|Protocol=17|LPort2_10=11001-11004|\
                     App=c:\\HD2\\hd2ds.EXE|Name=hd2sm server alpha|EmbedCtxt=hd2sm|";
         assert_eq!(stored(good).differences(&server), Vec::<String>::new());
         assert_eq!(stored(good).group(), Some("hd2sm"));
