@@ -500,10 +500,16 @@
     var text = cssVar("--muted", "#888");
     var line = cssVar("--line", "#ddd");
     var specs = CHARTS[panel.getAttribute("data-charts")] || [];
-    panel.hd2smCharts = specs.map(function (spec) {
+    // Every box goes into the grid before any is measured: a lone first box would take the whole row
+    // (auto-fit), its chart would be drawn that wide and then overlap the boxes added after it.
+    var boxes = specs.map(function () {
       var box = document.createElement("div");
       box.className = "chart";
       grid.appendChild(box);
+      return box;
+    });
+    panel.hd2smCharts = specs.map(function (spec, index) {
+      var box = boxes[index];
       var columns = [data.times.slice()].concat(
         spec.lines.map(function (entry) {
           return (data.values[entry[0]] || emptyColumn(data.times)).slice();
