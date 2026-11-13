@@ -623,7 +623,8 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             }
             _ if self.maintenance_until.is_some() => {
                 self.set_state(ServerState::Crashed);
-                if self.spec.desired == DesiredState::Running {
+                // Only what the watchdog would have done anyway, done later.
+                if self.spec.policy.watchdog && self.spec.desired == DesiredState::Running {
                     self.start_after_maintenance = true;
                     self.warn(
                         "the server stopped during maintenance: it is started again when the maintenance ends",

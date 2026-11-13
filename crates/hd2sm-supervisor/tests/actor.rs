@@ -1083,6 +1083,17 @@ async fn a_crash_during_maintenance_waits_for_its_end() {
     assert!(events.contains(&EventKind::MaintenanceEnded), "{events:?}");
     assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
     assert_eq!(rig.handle().snapshot().maintenance_until, None);
+
+    // With the watchdog off, a crash stays a crash, maintenance or not.
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.policy.watchdog = false;
+    spec.maintenance = maintenance_for(&rig, 2);
+    rig.add(spec).await;
+    run_for(5).await;
+    rig.crash(3);
+    run_for(300).await;
+    assert_eq!((rig.launches(), rig.state()), (1, ServerState::Crashed));
 }
 
 #[tokio::test(start_paused = true)]
