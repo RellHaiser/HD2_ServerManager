@@ -97,6 +97,20 @@ pub fn is_plausible(players: &[SlotPlayer]) -> bool {
     names_ok && slots_unique
 }
 
+/// Whether a table whose names fail [`is_plausible`] is still player data: the same players, by name, as
+/// the status query reports (memory that is not the player table would not match). A player who puts
+/// control characters in their name must not switch off IP checks for the whole server (security review
+/// D4).
+pub fn matches_query(players: &[SlotPlayer], query_names: &[&str]) -> bool {
+    let slots_unique = players.windows(2).all(|pair| pair[0].slot < pair[1].slot);
+    slots_unique
+        && !players.is_empty()
+        && players.len() == query_names.len()
+        && players
+            .iter()
+            .all(|p| query_names.contains(&p.name.as_str()))
+}
+
 /// Counters for one process at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct ProcessSample {
@@ -240,5 +254,26 @@ mod tests {
         let mut sink = Recorder(Vec::new());
         sink.type_line(&ConsoleCmd::NextMap.to_line()).unwrap();
         assert_eq!(sink.0, ["nextmap"]);
+    }
+
+    #[test]
+    fn odd_names_still_count_when_the_query_agrees() {
+        let player = |slot, name: &str| SlotPlayer {
+            slot,
+            name: name.to_owned(),
+            ip: Some(std::net::Ipv4Addr::new(192, 0, 2, slot)),
+            in_game: true,
+        };
+        let table = vec![player(0, "alpha"), player(3, "b\u{1}ad")];
+        assert!(!is_plausible(&table));
+        assert!(matches_query(&table, &["b\u{1}ad", "alpha"]));
+        assert!(!matches_query(&table, &["alpha"]), "another count");
+        assert!(!matches_query(&table, &["alpha", "other"]), "other names");
+        let garbage = vec![player(5, "\u{2}x"), player(2, "\u{3}y")];
+        assert!(
+            !matches_query(&garbage, &["\u{2}x", "\u{3}y"]),
+            "slots out of order"
+        );
+        assert!(!matches_query(&[], &[]));
     }
 }

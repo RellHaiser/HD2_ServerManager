@@ -25,6 +25,8 @@
 //!   (DISM), the registry, the `hosts` file, firewall rules (read from the registry, made with the
 //!   NetSecurity cmdlets), accounts and folder permissions (§14).
 
+#![deny(unsafe_code)]
+
 pub mod autostart;
 pub mod exe_profile;
 pub mod files;
@@ -36,6 +38,7 @@ pub mod probes;
 pub mod setup;
 mod shell;
 #[cfg(windows)]
+#[allow(unsafe_code)]
 mod win;
 
 pub use exe_profile::{ExeProfile, ExeProfiles, PlayerLayout};

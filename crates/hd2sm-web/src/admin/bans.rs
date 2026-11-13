@@ -74,6 +74,22 @@ fn visible_ban(me: &SignedIn, view: BanView) -> VisibleBan {
     }
 }
 
+/// A ban as returned after a change: its address hidden, as in the list, from someone who may not see it
+/// (security review A3).
+fn ban_reply(me: &SignedIn, ban: Ban) -> Json<serde_json::Value> {
+    let on = match ban.scope {
+        BanScope::Global => On::EveryServer,
+        BanScope::Server(id) => On::Server(id),
+    };
+    let hidden = ban.ip.is_some() && !me.can(Permission::PlayersViewIp, on);
+    let mut value = serde_json::to_value(&ban).unwrap_or_default();
+    if hidden && let Some(fields) = value.as_object_mut() {
+        fields.insert("ip".into(), serde_json::Value::Null);
+        fields.insert("ip_hidden".into(), true.into());
+    }
+    Json(value)
+}
+
 fn ban_json(ban: VisibleBan) -> serde_json::Value {
     let mut value = serde_json::to_value(&ban.view).unwrap_or_default();
     if ban.ip_hidden
@@ -229,7 +245,7 @@ pub async fn extend(
     me: CurrentUser,
     Path(id): Path<i64>,
     Json(body): Json<ExtendBody>,
-) -> ApiResult<Json<Ban>> {
+) -> ApiResult<Json<serde_json::Value>> {
     if !(1..=EXTEND_MAX_MINUTES).contains(&body.minutes) {
         return Err(ApiError::bad_request(format!(
             "minutes must be between 1 and {EXTEND_MAX_MINUTES}"
@@ -250,7 +266,7 @@ pub async fn extend(
                 .with(json!({ "from": from, "to": ban.expires_at })),
         )
         .await;
-    Ok(Json(ban))
+    Ok(ban_reply(&me, ban))
 }
 
 /// `POST /admin/api/bans/{id}/permanent`: a timed ban never ends.
@@ -258,7 +274,7 @@ pub async fn make_permanent(
     State(admin): State<Arc<Admin>>,
     me: CurrentUser,
     Path(id): Path<i64>,
-) -> ApiResult<Json<Ban>> {
+) -> ApiResult<Json<serde_json::Value>> {
     let record = manageable_ban(&admin, &me, id).await?;
     let from = record.ban.expires_at;
     let ban = control::make_ban_permanent(admin.backend(), record.ban).await?;
@@ -269,7 +285,7 @@ pub async fn make_permanent(
                 .with(json!({ "from": from })),
         )
         .await;
-    Ok(Json(ban))
+    Ok(ban_reply(&me, ban))
 }
 
 pub async fn revoke(
@@ -277,7 +293,7 @@ pub async fn revoke(
     me: CurrentUser,
     Path(id): Path<i64>,
     Json(body): Json<RevokeBody>,
-) -> ApiResult<Json<Ban>> {
+) -> ApiResult<Json<serde_json::Value>> {
     let record = manageable_ban(&admin, &me, id).await?;
     let ban =
         control::revoke_ban(admin.backend(), record.ban, me.actor(), body.reason.clone()).await?;
@@ -288,5 +304,5 @@ pub async fn revoke(
                 .with(json!({ "reason": body.reason })),
         )
         .await;
-    Ok(Json(ban))
+    Ok(ban_reply(&me, ban))
 }

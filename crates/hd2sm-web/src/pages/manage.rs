@@ -128,12 +128,16 @@ pub(crate) async fn bans(
     }
 }
 
-/// The common reasons, then the ones used most, without repeats (ignoring case).
-async fn ban_reasons(admin: &Admin) -> ApiResult<Vec<String>> {
+/// The common reasons, then the ones used most, without repeats (ignoring case). The used ones come from
+/// every server's bans, so only someone who sees all bans gets them (security review A7).
+async fn ban_reasons(admin: &Admin, me: &SignedIn) -> ApiResult<Vec<String>> {
     let mut reasons: Vec<String> = hd2sm_core::bans::COMMON_REASONS
         .iter()
         .map(|r| (*r).to_owned())
         .collect();
+    if !me.can(Permission::BansView, On::Installation) {
+        return Ok(reasons);
+    }
     for reason in admin.store().ban_reasons(12).await? {
         if !reasons.iter().any(|r| r.eq_ignore_ascii_case(&reason)) {
             reasons.push(reason);
@@ -232,7 +236,7 @@ async fn bans_page(
             ("revoked", "revoked"),
             ("all", "all"),
         ],
-        reasons: ban_reasons(admin).await?,
+        reasons: ban_reasons(admin, me).await?,
         prefill,
     })
 }

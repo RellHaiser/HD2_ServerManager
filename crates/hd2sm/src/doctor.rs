@@ -324,7 +324,11 @@ impl HostDoctor {
                 Status::Warning,
                 "none: plain HTTP",
             )
-            .fix("only use this behind a reverse proxy that does HTTPS"),
+            .fix(if admin.trusted_proxies.is_empty() {
+                "only use this behind a reverse proxy that does HTTPS, and list that proxy in admin.trusted_proxies: otherwise every visitor counts as the proxy for sign-in limits, admin.allow_ips and the audit log"
+            } else {
+                "only use this behind a reverse proxy that does HTTPS"
+            }),
         });
         checks
     }

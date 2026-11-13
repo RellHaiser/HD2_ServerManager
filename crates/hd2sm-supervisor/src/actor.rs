@@ -11,7 +11,7 @@ use hd2sm_core::console::{ConsoleCmd, ConsoleLine, KickName, split_asay};
 use hd2sm_core::diff::diff_profiles;
 use hd2sm_core::host::{
     ConsoleSink, DsHost, DsProcess, ExitInfo, LaunchRequest, PlayerTable, ProcessRecord,
-    is_plausible,
+    is_plausible, matches_query,
 };
 use hd2sm_core::model::{DesiredState, Profile, ServerId};
 use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
@@ -202,6 +202,7 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         maintenance_until: None,
         start_after_maintenance: false,
         implausible_reported: false,
+        previous_port: None,
         foreign_reply_reported: false,
     };
     actor.tracker.set_access(actor.spec.access());
@@ -273,6 +274,9 @@ struct Actor<H: DsHost, Q> {
     /// It stopped during maintenance while meant to run: start it when the maintenance ends.
     start_after_maintenance: bool,
     implausible_reported: bool,
+    /// The port the running process was started with, when the spec's port changed since: its
+    /// `XDServer_<port>.txt` is deleted after it exits too.
+    previous_port: Option<u16>,
     /// A reply from another server's query port was reported (once per process).
     foreign_reply_reported: bool,
 }
@@ -436,7 +440,15 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
     /// and deletes the file on `quit`; a crash or a kill leaves it behind (`docs/02-plan.md` §18). Deleted
     /// after every exit; a file that cannot be deleted is a warning.
     async fn remove_leftover_settings(&mut self) {
-        let file = format!("XDServer_{}.txt", self.spec.port.get());
+        let mut ports = vec![self.spec.port.get()];
+        ports.extend(self.previous_port.take());
+        for port in ports {
+            self.remove_settings_file(port).await;
+        }
+    }
+
+    async fn remove_settings_file(&mut self, port: u16) {
+        let file = format!("XDServer_{port}.txt");
         let path = self.spec.game_dir.join(&file);
         let result = spawn_blocking(move || std::fs::remove_file(path)).await;
         if let Ok(Err(error)) = result
@@ -504,7 +516,13 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             return;
         }
         let now = self.now();
-        let script = match build_start_script(self.spec.port, &self.spec.profile) {
+        let mut profile = self.spec.profile.clone();
+        if profile.admin_pass.is_none() {
+            // Without `adminpass` the server keeps a built-in default (the client's source port shows
+            // one), which players could know: give it one nobody knows (security review D9).
+            profile.admin_pass = Some(random_admin_pass());
+        }
+        let script = match build_start_script(self.spec.port, &profile) {
             Ok(script) => script,
             Err(error) => return self.give_up(format!("cannot start: {error}")).await,
         };
@@ -902,8 +920,18 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
 
     async fn poll_players(&mut self, now: Timestamp) {
         let table = self.call(|p| p.players()).await;
+        let query_names: Vec<String> = self
+            .view
+            .status
+            .iter()
+            .flat_map(|s| &s.players)
+            .map(|p| p.name.clone())
+            .collect();
+        let query_names: Vec<&str> = query_names.iter().map(String::as_str).collect();
         let observed: Vec<Observed> = match table {
-            Some(Ok(PlayerTable::Slots(slots))) if is_plausible(&slots) => {
+            Some(Ok(PlayerTable::Slots(slots)))
+                if is_plausible(&slots) || matches_query(&slots, &query_names) =>
+            {
                 self.implausible_reported = false;
                 self.view.slots_unavailable = None;
                 let teams: std::collections::HashMap<&str, i32> = self
@@ -1287,6 +1315,14 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         if needs_restart && self.process.is_some() {
             self.view.settings_need_restart = true;
         }
+        if spec.port != self.spec.port {
+            if self.process.is_some() {
+                self.previous_port.get_or_insert(self.spec.port.get());
+            } else {
+                let old = self.spec.port.get();
+                self.remove_settings_file(old).await;
+            }
+        }
         self.spec.port = spec.port;
         self.spec.exe = spec.exe;
         self.spec.game_dir = spec.game_dir;
@@ -1312,6 +1348,13 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             Command::Start => self.want_running().await,
             Command::Stop => self.want_stopped().await,
             Command::UpdateSpec(spec) => self.update_spec(*spec, now).await,
+            Command::PublicRestart
+                if self.spec.desired != DesiredState::Running
+                    || self.maintenance_until.is_some() =>
+            {
+                // The site's gate read an older state: an admin has stopped the server, or maintenance
+                // began, since. A visitor never starts a server an admin wants stopped (review B4).
+            }
             command @ (Command::Restart | Command::PublicRestart) => {
                 let reason = if matches!(command, Command::PublicRestart) {
                     RestartReason::Public
@@ -1388,4 +1431,18 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             Command::Detach => {}
         }
     }
+}
+
+/// A random admin password for a profile without one: letters and digits, starting with a letter.
+fn random_admin_pass() -> hd2sm_core::console::Password {
+    use rand::RngExt;
+    const LETTERS: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ";
+    const ALL: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = rand::rng();
+    let mut text = String::with_capacity(20);
+    text.push(char::from(LETTERS[rng.random_range(0..LETTERS.len())]));
+    for _ in 0..19 {
+        text.push(char::from(ALL[rng.random_range(0..ALL.len())]));
+    }
+    hd2sm_core::console::Password::new(text).expect("letters and digits fit a password")
 }

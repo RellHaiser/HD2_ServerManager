@@ -154,6 +154,14 @@ pub fn chat_text(text: &str) -> ApiResult<String> {
     if text.trim().is_empty() {
         return Err(ApiError::bad_request("the message is empty"));
     }
+    // Typing is slow (a 300-character message is 7 lines); a long one would hold up kicks and
+    // password changes queued behind it (security review D6).
+    let max = crate::admin::config::MESSAGE_MAX;
+    if text.chars().count() > max {
+        return Err(ApiError::bad_request(format!(
+            "a message can be at most {max} characters"
+        )));
+    }
     Ok(text.to_owned())
 }
 

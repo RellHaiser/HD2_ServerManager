@@ -45,7 +45,9 @@ unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return TRUE;
     }
     let title = text_of(hwnd, GetWindowTextW).to_lowercase();
-    if title.contains("console") {
+    // hd2sm retitles the console window it found (`hd2sm - <server>`): after a restart of hd2sm that is
+    // how it is found again (security review D8).
+    if title.contains("console") || title.starts_with("hd2sm - ") {
         search.console = Some(hwnd);
         return FALSE;
     }

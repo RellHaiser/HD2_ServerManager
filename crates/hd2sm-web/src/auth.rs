@@ -164,7 +164,9 @@ pub fn secret_from_base32(text: &str) -> Option<Vec<u8>> {
 
 /// Failed-login throttling, per key (an IP address and a username are throttled separately). After
 /// [`LoginThrottle::FREE_ATTEMPTS`] failures within the window, each further failure doubles a lockout,
-/// from one minute up to an hour. A success clears the key. Kept in memory: a restart forgets it.
+/// from one minute up to an hour. The count is kept for [`LoginThrottle::FORGET`] after the last failure,
+/// so a lockout running out does not give the free attempts back (security review A4). A success clears
+/// the key. Kept in memory: a restart forgets it.
 #[derive(Debug, Default)]
 pub struct LoginThrottle {
     entries: Mutex<HashMap<String, Entry>>,
@@ -175,6 +177,7 @@ struct Entry {
     failures: u32,
     window_start: Timestamp,
     locked_until: Option<Timestamp>,
+    last_failure: Timestamp,
 }
 
 impl LoginThrottle {
@@ -182,6 +185,7 @@ impl LoginThrottle {
     pub const WINDOW: Duration = Duration::from_secs(15 * 60);
     pub const FIRST_LOCKOUT: Duration = Duration::from_secs(60);
     pub const MAX_LOCKOUT: Duration = Duration::from_secs(60 * 60);
+    pub const FORGET: Duration = Duration::from_secs(24 * 60 * 60);
 
     /// `Err(wait)` while the key is locked out.
     pub fn check(&self, key: &str, now: Timestamp) -> Result<(), Duration> {
@@ -207,15 +211,18 @@ impl LoginThrottle {
             failures: 0,
             window_start: now,
             locked_until: None,
+            last_failure: now,
         });
         if entry.locked_until.is_none() && now.duration_since(entry.window_start) > window {
             *entry = Entry {
                 failures: 0,
                 window_start: now,
                 locked_until: None,
+                last_failure: now,
             };
         }
         entry.failures += 1;
+        entry.last_failure = now;
         if entry.failures > Self::FREE_ATTEMPTS {
             let doublings = (entry.failures - Self::FREE_ATTEMPTS - 1).min(16);
             let lockout = Self::FIRST_LOCKOUT
@@ -234,14 +241,16 @@ impl LoginThrottle {
             .remove(key);
     }
 
-    /// Drops entries with nothing left to remember (call now and then).
+    /// Drops entries with nothing left to remember (call now and then): a key that was never locked once
+    /// its window is over, any key a day after its last failure.
     pub fn prune(&self, now: Timestamp) {
         let window = SignedDuration::try_from(Self::WINDOW).unwrap_or(SignedDuration::ZERO);
+        let forget = SignedDuration::try_from(Self::FORGET).unwrap_or(SignedDuration::ZERO);
         self.entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_, e| match e.locked_until {
-                Some(until) => until > now,
+                Some(_) => now.duration_since(e.last_failure) <= forget,
                 None => now.duration_since(e.window_start) <= window,
             });
     }
@@ -378,6 +387,25 @@ mod tests {
         throttle.failed("user:bob", t(5 * 300));
         assert!(throttle.check("user:bob", t(5 * 300)).is_ok());
         throttle.prune(t(10_000));
+        assert!(throttle.entries.lock().unwrap().is_empty());
+
+        // A lockout running out does not give the free attempts back until a day has passed.
+        let throttle = LoginThrottle::default();
+        for i in 0..6 {
+            throttle.failed("user:carol", t(i));
+        }
+        throttle.prune(t(3600));
+        assert!(
+            throttle.check("user:carol", t(3600)).is_ok(),
+            "the lockout ran out"
+        );
+        throttle.failed("user:carol", t(3600));
+        assert_eq!(
+            throttle.check("user:carol", t(3600)),
+            Err(Duration::from_secs(120)),
+            "still escalating"
+        );
+        throttle.prune(t(3600 + 86_401));
         assert!(throttle.entries.lock().unwrap().is_empty());
     }
 }

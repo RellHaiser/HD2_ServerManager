@@ -834,6 +834,7 @@ dependencies = [
  "hd2sm-query",
  "hd2sm-win",
  "jiff",
+ "rand",
  "serde",
  "serde_json",
  "tempfile",

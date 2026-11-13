@@ -493,6 +493,11 @@ pub enum VetError {
     Parse(#[from] ParseError),
     #[error("only one command per line")]
     SeveralCommands,
+    #[error(
+        "`{0}` is a command word: as an argument the server may run it as a second command (when it is \
+         not hosting it reads some commands' arguments differently)"
+    )]
+    KeywordArgument(String),
     #[error("`{0}` is not allowed from the admin console")]
     NotAllowed(&'static str),
     #[error(
@@ -523,6 +528,10 @@ pub fn vet_admin_line(
     if line.len() > MAX_TYPED_LINE_LEN {
         return Err(VetError::TooLong);
     }
+    // `mapname` hands its word to a printf-style format inside the server, and other commands may too.
+    if line.contains('%') {
+        return Err(VetError::BadChar('%'));
+    }
     let commands = parse_hosting_line(line)?;
     let [command] = commands.as_slice() else {
         return Err(VetError::SeveralCommands);
@@ -534,6 +543,13 @@ pub fn vet_admin_line(
         && matches!(command.args.first(), Some(Token::Number(_)))
     {
         return Err(VetError::KickBySlot);
+    }
+    if let Some(word) = command.args.iter().find_map(|arg| match arg {
+        Token::Keyword(keyword) => Some(keyword.name().to_owned()),
+        Token::Word(word) if Keyword::lookup(word).is_some() => Some(word.clone()),
+        _ => None,
+    }) {
+        return Err(VetError::KeywordArgument(word));
     }
     Ok(ConsoleLine(line.to_owned()))
 }
@@ -580,6 +596,11 @@ fn check_value(value: &str, max: usize, form: Form) -> Result<(), ValueError> {
         }
         if c == ' ' && matches!(form, Form::Bare) {
             return Err(ValueError::Space);
+        }
+        // A map name becomes a printf-style format inside the server (`mapname`): `%` would read or
+        // write memory there (security review D1).
+        if c == '%' && matches!(form, Form::Bare) {
+            return Err(ValueError::BadChar(c));
         }
     }
     if value.len() > max {
@@ -753,6 +774,9 @@ fn clean_asay_text(text: &str) -> String {
         .chars()
         .map(|c| match c {
             c if c.is_whitespace() => ' ',
+            // Whether the server prints chat through a printf-style format is not known; a player's
+            // name in a welcome message must not be able to find out (security review D1).
+            '%' => '?',
             c if is_console_char(c) => c,
             _ => '?',
         })
@@ -1037,6 +1061,7 @@ mod tests {
         assert!(MapName::new("Br(Silent-Op)").is_ok());
         assert_eq!(MapName::new("Two words"), Err(ValueError::Space));
         assert_eq!(MapName::new(">x"), Err(ValueError::LeadingSeparator));
+        assert_eq!(MapName::new("a%n"), Err(ValueError::BadChar('%')));
         assert_eq!(MapName::new("3rdMap"), Err(ValueError::LeadingNumber));
         assert!(SessionName::new(">x<").is_ok());
         // `adminpass "…"` must fit a typed line of 49 characters (spike S6).
@@ -1141,5 +1166,25 @@ mod tests {
         assert_eq!(line.as_str(), "adminpass \"hunter2\"");
         let line = ConsoleCmd::NextMap.to_line();
         assert_eq!(line.redacted(), "nextmap");
+    }
+
+    #[test]
+    fn review_fixes_in_vetting() {
+        let allowed = Keyword::allowed_in_admin_console;
+        assert_eq!(
+            vet_admin_line("mapname %s%n", allowed),
+            Err(VetError::BadChar('%'))
+        );
+        assert_eq!(
+            vet_admin_line("nextmap quit", allowed),
+            Err(VetError::KeywordArgument("quit".to_owned()))
+        );
+        assert!(matches!(
+            vet_admin_line("kickplayer exec", allowed),
+            Err(VetError::KeywordArgument(_))
+        ));
+        assert!(vet_admin_line("nextmap Alps3", allowed).is_ok());
+        assert!(vet_admin_line("asay restart in 5 minutes", allowed).is_ok());
+        assert_eq!(split_asay("100% sure")[0].as_str(), "100? sure");
     }
 }

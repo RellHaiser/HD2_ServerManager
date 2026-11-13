@@ -33,7 +33,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::Sha256;
 
 use super::{Public, Visitor, missing_page, too_many, unavailable};
@@ -48,19 +48,14 @@ pub const TOKEN_FOR: Duration = Duration::from_secs(10 * 60);
 const TRIES_PER_MINUTE: u32 = 10;
 
 const FORM_KEY: &str = "public.form_key";
-const IP_SALT: &str = "public.ip_salt";
+/// Where versions before the security review kept the daily key.
+const OLD_IP_SALT: &str = "public.ip_salt";
 
 /// The form key and today's address salt, once read.
 #[derive(Default)]
 pub(super) struct Keys {
     form: Option<[u8; 32]>,
     salt: Option<(Date, [u8; 32])>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct DailySalt {
-    day: String,
-    salt: String,
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -288,35 +283,20 @@ impl Public {
         Ok(key)
     }
 
-    /// The visitor's address as stored: a keyed hash whose key is replaced every day (UTC).
+    /// The visitor's address as stored: a keyed hash whose key is replaced every day (UTC). The key is kept
+    /// in memory only, never in the database or its backups, so a day's rows cannot be matched to
+    /// addresses afterwards (security review B6); a restart starts a new key.
     async fn ip_hash(&self, ip: Option<IpAddr>, now: Timestamp) -> Result<String, StoreError> {
         let today = now.to_zoned(TimeZone::UTC).date();
         let mut keys = self.keys.lock().await;
         let salt = match keys.salt {
             Some((day, salt)) if day == today => salt,
             _ => {
-                let store = self.backend.store();
-                let stored = store
-                    .setting::<DailySalt>(IP_SALT)
-                    .await?
-                    .filter(|s| s.day == today.to_string())
-                    .and_then(|s| key32(&s.salt));
-                let salt = match stored {
-                    Some(salt) => salt,
-                    None => {
-                        let salt = random32();
-                        store
-                            .set_setting(
-                                IP_SALT,
-                                &DailySalt {
-                                    day: today.to_string(),
-                                    salt: to_hex(&salt),
-                                },
-                            )
-                            .await?;
-                        salt
-                    }
-                };
+                let salt = random32();
+                if keys.salt.is_none() {
+                    // Versions before the review stored the key; it must not stay there.
+                    self.backend.store().delete_setting(OLD_IP_SALT).await?;
+                }
                 keys.salt = Some((today, salt));
                 salt
             }

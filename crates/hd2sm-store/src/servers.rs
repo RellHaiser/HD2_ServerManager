@@ -58,7 +58,9 @@ impl NewServer {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
             && !self.slug.starts_with('-')
-            && !self.slug.ends_with('-');
+            && !self.slug.ends_with('-')
+            // The slug names the server's instance folder.
+            && !hd2sm_core::mods::is_device_name(&self.slug);
         if !slug_ok {
             return Err(StoreError::Invalid(format!(
                 "the URL name must be 1–{SLUG_MAX} lower-case letters, digits or dashes"
@@ -406,6 +408,11 @@ impl Store {
             if c.execute("DELETE FROM servers WHERE id = ?1", [id.0])? == 0 {
                 return Err(StoreError::NotFound(format!("server {}", id.0)));
             }
+            // Ids can be given out again: a new server must not inherit this one's history.
+            c.execute(
+                "DELETE FROM metrics WHERE series = ?1",
+                [format!("server:{}", id.0)],
+            )?;
             Ok(())
         })
         .await

@@ -203,6 +203,39 @@ async fn the_bans_page_offers_the_workflow_to_who_may_use_it() {
         )
         .await;
     assert_eq!(refused.status, 403);
+    assert!(
+        !html.contains("<option value=\"Testing\">"),
+        "reasons used on other servers are not shown to a server's operator"
+    );
+
+    // An operator who may not see addresses does not get one back from a change either.
+    let by_ip = rig
+        .call(
+            "POST",
+            "/admin/api/bans",
+            Some(&admin),
+            Some(json!({ "ip": "192.0.2.77", "reason": "Spawn killing", "minutes": 60, "server": "alpha" })),
+        )
+        .await;
+    assert_eq!(by_ip.status, 201, "{}", by_ip.json);
+    let by_ip = by_ip.json["id"].as_i64().unwrap();
+    for (path, body) in [
+        ("extend", Some(json!({ "minutes": 60 }))),
+        ("permanent", None),
+        ("revoke", Some(json!({ "reason": "appeal" }))),
+    ] {
+        let changed = rig
+            .call(
+                "POST",
+                &format!("/admin/api/bans/{by_ip}/{path}"),
+                Some(&operator),
+                body,
+            )
+            .await;
+        assert_eq!(changed.status, 200, "{path}: {}", changed.json);
+        assert_eq!(changed.json["ip"], Value::Null, "{path}");
+        assert_eq!(changed.json["ip_hidden"], json!(true), "{path}");
+    }
 
     let (status, html) = rig
         .raw("GET", "/admin/bans?status=expiring", Some(&admin))

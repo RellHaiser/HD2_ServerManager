@@ -7,6 +7,7 @@
 //! The game servers hd2sm starts open their own windows; only hd2sm's console is hidden.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#![forbid(unsafe_code)]
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};

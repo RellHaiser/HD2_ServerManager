@@ -310,6 +310,35 @@ async fn starts_confirms_and_stops_gracefully() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_public_restart_never_undoes_a_stop() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    // The site's gate saw it running; the admin's stop arrives first.
+    rig.send(Command::Stop);
+    rig.send(Command::PublicRestart);
+    run_for(2).await;
+    assert_eq!(rig.state(), ServerState::Stopped);
+    assert_eq!(rig.handle().snapshot().desired, DesiredState::Stopped);
+    assert_eq!(rig.launches(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_profile_without_an_admin_password_gets_a_random_one() {
+    let mut rig = Rig::new();
+    rig.world.set(|w| w.silent = true);
+    let mut spec = rig.spec();
+    spec.profile.admin_pass = None;
+    rig.add(spec).await;
+    let script = std::fs::read_to_string(rig.script()).unwrap();
+    let line = script
+        .lines()
+        .find(|l| l.starts_with("adminpass "))
+        .expect("an admin password nobody knows");
+    assert_eq!(line.len(), "adminpass \"\"".len() + 20, "{line}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_settings_file_a_crash_leaves_is_deleted() {
     let mut rig = Rig::new();
     rig.add(rig.spec()).await;

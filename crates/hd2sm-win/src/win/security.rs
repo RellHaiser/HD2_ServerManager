@@ -2,12 +2,11 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
 use hd2sm_core::setup::{folder_dacl, inherited_file_dacl, inherited_folder_dacl};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1,
@@ -15,16 +14,20 @@ use windows_sys::Win32::Security::Authorization::{
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorOwner, GetTokenInformation,
     LookupAccountNameW, LookupAccountSidW, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SID_NAME_USE, SetFileSecurityW, SidTypeUser, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS,
+    SID_NAME_USE, SetKernelObjectSecurity, SidTypeUser, TOKEN_ELEVATION, TOKEN_INFORMATION_CLASS,
     TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetFileInformationByHandle, GetFinalPathNameByHandleW, OPEN_EXISTING,
+    READ_CONTROL, VOLUME_NAME_DOS, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::core::PWSTR;
 
 use super::util::wide;
-
-/// `FILE_ATTRIBUTE_REPARSE_POINT` (winnt.h): symbolic links and junctions.
-const REPARSE_POINT: u32 = 0x400;
 
 fn last_error() -> String {
     io::Error::last_os_error().to_string()
@@ -317,15 +320,98 @@ impl Dacl {
         dacl_text(self.0.0)
     }
 
-    /// Sets this DACL on one file or folder, without touching anything inside.
-    pub(crate) fn set_on(&self, path: &Path) -> io::Result<()> {
-        let name = wide(path);
-        // SAFETY: `name` is NUL-terminated and the descriptor is valid for the call.
-        if unsafe { SetFileSecurityW(name.as_ptr(), DACL_SECURITY_INFORMATION, self.0.0) } == 0 {
+    /// Sets this DACL on the object behind `handle`, without touching anything inside.
+    fn set_on(&self, handle: &Opened) -> io::Result<()> {
+        // SAFETY: the handle is open with WRITE_DAC and the descriptor is valid for the call.
+        if unsafe { SetKernelObjectSecurity(handle.handle, DACL_SECURITY_INFORMATION, self.0.0) }
+            == 0
+        {
             return Err(io::Error::last_os_error());
         }
         Ok(())
     }
+}
+
+/// A file or folder opened without following a link or junction, with what Windows says about it.
+struct Opened {
+    handle: HANDLE,
+    info: BY_HANDLE_FILE_INFORMATION,
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateFileW and is closed once.
+        unsafe { CloseHandle(self.handle) };
+    }
+}
+
+impl Opened {
+    fn open(path: &Path) -> io::Result<Self> {
+        let name = wide(path);
+        // SAFETY: `name` is NUL-terminated and outlives the call; no security attributes or template.
+        // OPEN_REPARSE_POINT opens a link or junction itself, never what it points to.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // The handle is owned (and closed) by `opened` from here on, also on the error path.
+        let mut opened = Self {
+            handle,
+            // SAFETY: plain-old-data, filled in below.
+            info: unsafe { std::mem::zeroed() },
+        };
+        // SAFETY: the handle is open and `opened.info` is writable.
+        if unsafe { GetFileInformationByHandle(opened.handle, &mut opened.info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(opened)
+    }
+
+    fn is_link(&self) -> bool {
+        self.info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+
+    fn is_dir(&self) -> bool {
+        self.info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    /// Where the opened object really is (`\\?\C:\…`), however the path that opened it went.
+    fn final_path(&self) -> io::Result<String> {
+        let mut buffer = vec![0u16; 1024];
+        loop {
+            // SAFETY: the buffer is writable for the length passed, in characters.
+            let len = unsafe {
+                GetFinalPathNameByHandleW(
+                    self.handle,
+                    buffer.as_mut_ptr(),
+                    buffer.len() as u32,
+                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+                )
+            } as usize;
+            if len == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if len < buffer.len() {
+                return Ok(String::from_utf16_lossy(&buffer[..len]));
+            }
+            buffer.resize(len + 1, 0);
+        }
+    }
+}
+
+/// Paths compare as Windows does: case-insensitively.
+fn same_place(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 /// What [`restrict_tree`] did.
@@ -350,15 +436,30 @@ fn with_auto_inherit_request(sddl: &str) -> String {
 
 /// Puts hd2sm's folder DACL on `root` and the inherited entries on every folder and single-link file
 /// below it.
+///
+/// `setup --apply` runs this elevated over folders the hd2sm account can change, so it must not be led
+/// elsewhere (security review D3): every entry is opened without following links, its link count and
+/// kind are read from that handle, its real location (`GetFinalPathNameByHandleW`) must be its expected
+/// place under the root, and the DACL is set on the handle. A folder swapped for a junction during the
+/// walk then shows up as somewhere else, and is left alone.
 pub(crate) fn restrict_tree(root: &Path, sid: &str) -> Result<TreeReport, String> {
     let top = Dacl::parse(&with_auto_inherit_request(&folder_dacl(sid)))?;
     let folder = Dacl::parse(&with_auto_inherit_request(&inherited_folder_dacl(sid)))?;
     let file = Dacl::parse(&with_auto_inherit_request(&inherited_file_dacl(sid)))?;
-    top.set_on(root)
-        .map_err(|e| format!("{}: {e}", root.display()))?;
+    let at = |e: io::Error| format!("{}: {e}", root.display());
+    let opened = Opened::open(root).map_err(at)?;
+    if opened.is_link() || !opened.is_dir() {
+        return Err(format!(
+            "{} is a link, a junction or not a folder: give the folder itself",
+            root.display()
+        ));
+    }
+    top.set_on(&opened).map_err(at)?;
+    let root_place = opened.final_path().map_err(at)?;
+    drop(opened);
     let mut report = TreeReport::default();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
+    let mut pending = vec![(root.to_path_buf(), root_place)];
+    while let Some((dir, place)) = pending.pop() {
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) => {
@@ -367,37 +468,52 @@ pub(crate) fn restrict_tree(root: &Path, sid: &str) -> Result<TreeReport, String
             }
         };
         for entry in entries {
-            let path = match entry {
-                Ok(entry) => entry.path(),
+            let entry = match entry {
+                Ok(entry) => entry,
                 Err(error) => {
                     report.failed.push((dir.clone(), error.to_string()));
                     continue;
                 }
             };
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
+            let path = entry.path();
+            let expected = format!("{place}\\{}", entry.file_name().to_string_lossy());
+            let opened = match Opened::open(&path) {
+                Ok(opened) => opened,
                 Err(error) => {
                     report.failed.push((path, error.to_string()));
                     continue;
                 }
             };
-            if meta.file_attributes() & REPARSE_POINT != 0 {
+            if opened.is_link() {
                 report.not_followed += 1;
-            } else if meta.is_dir() {
-                match folder.set_on(&path) {
-                    Ok(()) => report.folders += 1,
-                    Err(error) => report.failed.push((path.clone(), error.to_string())),
+                continue;
+            }
+            if !opened.is_dir() && opened.info.nNumberOfLinks != 1 {
+                report.linked += 1;
+                continue;
+            }
+            match opened.final_path() {
+                Ok(real) if same_place(&real, &expected) => {}
+                Ok(real) => {
+                    report.failed.push((
+                        path,
+                        format!("it is really at {real}: moved during the walk, left alone"),
+                    ));
+                    continue;
                 }
-                pending.push(path);
-            } else {
-                match super::links::link_count(&path) {
-                    Ok(1) => match file.set_on(&path) {
-                        Ok(()) => report.files += 1,
-                        Err(error) => report.failed.push((path, error.to_string())),
-                    },
-                    Ok(_) => report.linked += 1,
-                    Err(error) => report.failed.push((path, error.to_string())),
+                Err(error) => {
+                    report.failed.push((path, error.to_string()));
+                    continue;
                 }
+            }
+            let dacl = if opened.is_dir() { &folder } else { &file };
+            match dacl.set_on(&opened) {
+                Ok(()) if opened.is_dir() => {
+                    report.folders += 1;
+                    pending.push((path, expected));
+                }
+                Ok(()) => report.files += 1,
+                Err(error) => report.failed.push((path, error.to_string())),
             }
         }
     }

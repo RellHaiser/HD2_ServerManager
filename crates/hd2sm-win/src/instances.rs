@@ -181,15 +181,25 @@ fn fill(
 }
 
 /// Links `target` to `source`, or copies it. Returns whether it is a link.
+///
+/// Only a read-only source is linked: a link to a writable file would let a server change the base
+/// install (or the mod) and every other instance with it (security review C2). A copy never replaces a
+/// file that is already there, so a name that Windows takes for an earlier one (an 8.3 short name, for
+/// one) fails instead of writing through that file's link.
 fn place(source: &Path, target: &Path, placement: Placement) -> io::Result<bool> {
-    if placement == Placement::Link {
+    if placement == Placement::Link && fs::metadata(source)?.permissions().readonly() {
         match fs::hard_link(source, target) {
             Ok(()) => return Ok(true),
             Err(error) if cannot_link(&error) => {}
             Err(error) => return Err(error),
         }
     }
-    fs::copy(source, target)?;
+    let mut from = fs::File::open(source)?;
+    let mut to = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    io::copy(&mut from, &mut to)?;
     Ok(false)
 }
 
@@ -267,6 +277,14 @@ pub fn finish(instance: &Path) -> io::Result<()> {
 /// notes): a link to a protected base file goes, the base file stays protected. Links and other reparse
 /// points inside are removed, never followed.
 pub fn remove_tree(root: &Path) -> io::Result<()> {
+    // The starting folder itself must not be a link either (security review C5): `read_dir` would list,
+    // and this would empty, wherever it points.
+    if fs::symlink_metadata(root)?.file_type().is_symlink() || is_reparse_point(root)? {
+        return Err(io::Error::other(format!(
+            "{} is a link or junction: not deleting through it",
+            root.display()
+        )));
+    }
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let path = entry.path();
@@ -278,6 +296,18 @@ pub fn remove_tree(root: &Path) -> io::Result<()> {
         }
     }
     fs::remove_dir(root)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(path: &Path) -> io::Result<bool> {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_REPARSE_POINT: junctions as well as symbolic links.
+    Ok(fs::symlink_metadata(path)?.file_attributes() & 0x400 != 0)
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_path: &Path) -> io::Result<bool> {
+    Ok(false)
 }
 
 /// Deletes one file (or link) without touching its attributes.

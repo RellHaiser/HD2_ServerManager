@@ -111,7 +111,12 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   with `hd2sm.exe`). `autostart status` shows it, `remove` and `start` do what they say, `hd2sm stop`
   stops hd2sm, and `install --dry-run` shows the task and has Task Scheduler check it. The real task has
   not been created on this PC yet.
-- **Next:** 6j, the security review.
+- **Step 6j, security review:** `docs/08-security-review.md`. 27 findings fixed (among them listener
+  timeouts and connection caps, IPv6 limits, `%` in map names, the elevated permission walk, TOTP
+  brute-force and Argon2 floods, a mod version folder clash), 19 recorded with reasons. The largest open
+  item: the game servers run as hd2sm's own account. Fuzz-style tests cover every parser of outside data.
+  The external review before exposing the admin site to the internet is still yours to decide.
+- **Next:** 6k, the release zip and operator guide.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

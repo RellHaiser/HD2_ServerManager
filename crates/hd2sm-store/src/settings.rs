@@ -23,6 +23,15 @@ impl Store {
         .await
     }
 
+    pub async fn delete_setting(&self, key: &str) -> Result<(), StoreError> {
+        let key = key.to_owned();
+        self.run(move |c, _| {
+            c.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn set_setting<T: Serialize>(&self, key: &str, value: &T) -> Result<(), StoreError> {
         let key = key.to_owned();
         let value = to_json(value)?;

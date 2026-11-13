@@ -89,6 +89,18 @@ pub fn client_ip(peer: Option<IpAddr>, headers: &HeaderMap, trusted: &[IpNet]) -
     Some(client.unwrap_or(peer))
 }
 
+/// The address limits are kept for: an IPv6 address stands for its /64, the network one subscriber
+/// usually gets, so a client cannot dodge a limit by changing addresses within it (security review B2).
+pub fn limit_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
+    }
+}
+
 /// Resolves the client's address and refuses addresses outside the admin allow-list (when one is set).
 pub(crate) async fn check_client(
     State(admin): State<Arc<Admin>>,
@@ -147,7 +159,10 @@ impl Client {
 
     /// The login throttle's key for this address.
     pub fn throttle_key(&self) -> String {
-        format!("ip:{}", self.source())
+        match self.ip {
+            Some(ip) => format!("ip:{}", limit_key(ip)),
+            None => "ip:unknown".to_owned(),
+        }
     }
 }
 

@@ -81,11 +81,22 @@ impl Default for PublicConfig {
 #[derive(Debug, Clone, Copy)]
 struct Visitor(Option<IpAddr>);
 
-/// Per-address token buckets.
+/// Per-address token buckets. An address unseen for a whole window has a full bucket, so it is
+/// forgotten then; the sweep runs at most every [`SWEEP_EVERY`], and past [`MAX_ADDRESSES`] new
+/// addresses wait (security review B3: no scan on every request, no unbounded growth).
 #[derive(Debug, Default)]
 struct Limiter {
-    buckets: Mutex<HashMap<IpAddr, (f64, Instant)>>,
+    buckets: Mutex<Buckets>,
 }
+
+#[derive(Debug, Default)]
+struct Buckets {
+    by_address: HashMap<IpAddr, (f64, Instant)>,
+    swept: Option<Instant>,
+}
+
+const SWEEP_EVERY: Duration = Duration::from_secs(10);
+const MAX_ADDRESSES: usize = 200_000;
 
 impl Limiter {
     /// Takes one request from the address's bucket (`per_minute` a minute); `Err` with the seconds to wait
@@ -108,10 +119,19 @@ impl Limiter {
             .buckets
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if buckets.len() > 50_000 {
-            buckets.retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(120));
+        if buckets
+            .swept
+            .is_none_or(|swept| now.duration_since(swept) >= SWEEP_EVERY)
+        {
+            buckets
+                .by_address
+                .retain(|_, (_, at)| now.duration_since(*at) < window);
+            buckets.swept = Some(now);
         }
-        let (tokens, at) = buckets.entry(ip).or_insert((capacity, now));
+        if buckets.by_address.len() >= MAX_ADDRESSES && !buckets.by_address.contains_key(&ip) {
+            return Err(SWEEP_EVERY.as_secs());
+        }
+        let (tokens, at) = buckets.by_address.entry(ip).or_insert((capacity, now));
         *tokens = (*tokens + now.duration_since(*at).as_secs_f64() * per_second).min(capacity);
         *at = now;
         if *tokens >= 1.0 {
@@ -244,8 +264,10 @@ async fn limit(State(public): State<Arc<Public>>, mut request: Request, next: Ne
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip());
+    // Limits and the stored visitor hash go by the address, an IPv6 address by its /64.
     let ip =
-        crate::admin::session::client_ip(peer, request.headers(), &public.config.trusted_proxies);
+        crate::admin::session::client_ip(peer, request.headers(), &public.config.trusted_proxies)
+            .map(crate::admin::session::limit_key);
     if let Some(ip) = ip
         && let Err(wait) =
             public
@@ -466,6 +488,7 @@ const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; base-ur
 async fn headers(request: Request, next: Next) -> Response {
     let api = request.uri().path().starts_with("/api/public/");
     let mut response = next.run(request).await;
+    let failed = response.status().is_client_error() || response.status().is_server_error();
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
@@ -488,10 +511,14 @@ async fn headers(request: Request, next: Next) -> Response {
         );
     }
     if !headers.contains_key(header::CACHE_CONTROL) {
-        headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("public, max-age=3"),
-        );
+        // An error is one visitor's (a limit, a page that is gone): a cache in front must not hand it to
+        // others (security review B8).
+        let value = if failed {
+            "no-store"
+        } else {
+            "public, max-age=3"
+        };
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
     }
     response
 }
@@ -735,6 +762,47 @@ async fn stylesheet(request_headers: HeaderMap) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limiter_forgets_idle_addresses_and_stays_bounded() {
+        let limiter = Limiter::default();
+        let start = Instant::now();
+        let one = IpAddr::from([192, 0, 2, 1]);
+        let two = IpAddr::from([192, 0, 2, 2]);
+        limiter
+            .take_within(one, 2, Duration::from_secs(3600), start)
+            .unwrap();
+        limiter
+            .take_within(one, 2, Duration::from_secs(3600), start)
+            .unwrap();
+        // Ten minutes later another address sweeps. The first is still remembered (its window is an
+        // hour), so it is still limited instead of getting a fresh bucket.
+        let later = start + Duration::from_secs(600);
+        limiter
+            .take_within(two, 2, Duration::from_secs(3600), later)
+            .unwrap();
+        assert!(
+            limiter
+                .take_within(one, 2, Duration::from_secs(3600), later)
+                .is_err(),
+            "not forgotten after 10 minutes"
+        );
+        let much_later = start + Duration::from_secs(7200);
+        limiter.take(two, 5, much_later).unwrap();
+        assert_eq!(
+            limiter.buckets.lock().unwrap().by_address.len(),
+            1,
+            "idle for a window: forgotten"
+        );
+        assert_eq!(
+            crate::admin::session::limit_key("2001:db8:1:2:aaaa::1".parse().unwrap()),
+            "2001:db8:1:2::".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(
+            crate::admin::session::limit_key("::ffff:192.0.2.9".parse().unwrap()),
+            IpAddr::from([192, 0, 2, 9])
+        );
+    }
 
     #[test]
     fn the_limiter_refills_over_time() {

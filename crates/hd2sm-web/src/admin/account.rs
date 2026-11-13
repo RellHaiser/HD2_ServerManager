@@ -6,7 +6,7 @@
 //! never the password.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -131,10 +131,30 @@ fn audit_name(username: &str) -> String {
     username.chars().take(64).collect()
 }
 
-/// Checks a password on the blocking pool (Argon2 takes tens of milliseconds). Without a hash, or for an
-/// over-long password, a dummy check takes the same time and fails.
-async fn password_matches(hash: Option<String>, password: String) -> bool {
-    tokio::task::spawn_blocking(move || match hash {
+/// At most this many Argon2 runs at once: each takes about 19 MiB and a core for tens of milliseconds, so
+/// a flood of sign-ins waits its turn instead of exhausting memory (security review A2).
+static ARGON2_TURNS: LazyLock<tokio::sync::Semaphore> =
+    LazyLock::new(|| tokio::sync::Semaphore::new(4));
+
+/// The throttle key for a signed-in user re-entering their password: not the sign-in key, so someone
+/// who only knows the username cannot lock a signed-in admin out of sudo (security review A5).
+fn reauth_key(user: UserId) -> String {
+    format!("reauth:{user:?}")
+}
+
+/// Checks a password on the blocking pool, one of [`ARGON2_TURNS`] at a time. The throttle is checked
+/// again once it is this request's turn, so failures recorded while it waited count (many requests sent
+/// at once do not all get past the first check). Without a hash, or for an over-long password, a dummy
+/// check takes the same time and fails.
+async fn password_matches(
+    admin: &Admin,
+    keys: &[&str],
+    hash: Option<String>,
+    password: String,
+) -> ApiResult<bool> {
+    let _turn = ARGON2_TURNS.acquire().await.map_err(ApiError::internal)?;
+    admin.throttled(keys)?;
+    Ok(tokio::task::spawn_blocking(move || match hash {
         Some(hash) if password.chars().count() <= PASSWORD_MAX => verify_password(&hash, &password),
         _ => {
             let cut: String = password.chars().take(PASSWORD_MAX).collect();
@@ -143,12 +163,13 @@ async fn password_matches(hash: Option<String>, password: String) -> bool {
         }
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or(false))
 }
 
 /// Checks the policy and hashes on the blocking pool.
 async fn new_password_hash(password: String, username: &str) -> ApiResult<String> {
     check_password(&password, username).map_err(ApiError::bad_request)?;
+    let _turn = ARGON2_TURNS.acquire().await.map_err(ApiError::internal)?;
     tokio::task::spawn_blocking(move || hash_password(&password))
         .await
         .map_err(ApiError::internal)?
@@ -171,9 +192,16 @@ async fn totp_matches(admin: &Admin, user: &UserRecord, code: &str) -> ApiResult
 /// The signed-in user re-entering their password (throttled like a sign-in).
 async fn confirm_password(admin: &Admin, me: &SignedIn, password: String) -> ApiResult<()> {
     let ip_key = me.client.throttle_key();
-    let user_key = user_key(&me.user.username);
+    let user_key = reauth_key(me.user.id);
     admin.throttled(&[&ip_key, &user_key])?;
-    if password_matches(me.user.password_hash.clone(), password).await {
+    if password_matches(
+        admin,
+        &[&ip_key, &user_key],
+        me.user.password_hash.clone(),
+        password,
+    )
+    .await?
+    {
         admin.succeeded(&user_key);
         Ok(())
     } else {
@@ -220,7 +248,7 @@ pub async fn login(
         Err(_) => None,
     };
     let hash = user.as_ref().and_then(|u| u.password_hash.clone());
-    let right = password_matches(hash, body.password).await;
+    let right = password_matches(&admin, &[&ip_key, &user_key], hash, body.password).await?;
     let refusal = match &user {
         None => Some("unknown user"),
         Some(u) if !u.has_password() => Some("no password set yet"),
@@ -243,7 +271,11 @@ pub async fn login(
             ApiError::unauthorized("wrong username or password").with_code("wrong_credentials")
         );
     };
-    admin.succeeded(&user_key);
+    // With TOTP the account's failures are cleared only once the code is right too: a known password must
+    // not reset the count of guesses at the code (security review A1).
+    if !user.totp_enabled {
+        admin.succeeded(&user_key);
+    }
     if let Some(previous) = session::from_cookie(&admin, &headers).await? {
         admin.store().delete_session(previous.id_hash).await?;
     }
@@ -487,6 +519,9 @@ pub async fn new_totp(State(admin): State<Arc<Admin>>, me: SignedIn) -> ApiResul
 
 #[derive(Deserialize)]
 pub struct EnableTotp {
+    /// A code from the current device, when moving to a new one.
+    #[serde(default)]
+    current_code: Option<String>,
     secret: String,
     code: String,
     password: String,
@@ -499,6 +534,14 @@ pub async fn enable_totp(
     Json(body): Json<EnableTotp>,
 ) -> ApiResult<Response> {
     confirm_password(&admin, &me, body.password).await?;
+    if me.user.totp_enabled {
+        // Moving to a new device takes a code from the current one: a stolen session and the password
+        // must not be enough to swap in another second factor (security review A9).
+        let current = body.current_code.as_deref().unwrap_or_default();
+        if !totp_matches(&admin, &me.user, current).await? {
+            return Err(wrong_current_code(&admin, &me).await);
+        }
+    }
     let secret = secret_from_base32(&body.secret)
         .filter(|s| s.len() >= 16)
         .ok_or_else(|| {
@@ -523,11 +566,15 @@ pub async fn enable_totp(
         .await?;
     admin.store().use_totp_step(me.user.id, step).await?;
     let issued = rotate(&admin, &me).await?;
+    let ended = admin
+        .store()
+        .delete_sessions_of(me.user.id, Some(issued.id_hash))
+        .await?;
     admin
-        .audit(
-            me.audit(now, "account.totp_enable")
-                .with(json!({ "replaced": me.user.totp_enabled })),
-        )
+        .audit(me.audit(now, "account.totp_enable").with(json!({
+            "replaced": me.user.totp_enabled,
+            "other_sessions_ended": ended,
+        })))
         .await;
     let user = admin.store().user(me.user.id).await?;
     Ok(issued.reply(
@@ -537,14 +584,31 @@ pub async fn enable_totp(
 }
 
 #[derive(Deserialize)]
-pub struct PasswordOnly {
+pub struct DisableTotp {
     password: String,
+    /// A code from the device being turned off.
+    #[serde(default)]
+    code: String,
+}
+
+/// A wrong code from the current device while changing TOTP: counted and audited like a wrong password.
+async fn wrong_current_code(admin: &Admin, me: &SignedIn) -> ApiError {
+    let ip_key = me.client.throttle_key();
+    let user_key = reauth_key(me.user.id);
+    admin.failed(&[&ip_key, &user_key]);
+    admin
+        .audit(
+            me.audit(admin.now(), "account.reauth_failed")
+                .with(json!({ "reason": "wrong TOTP code" })),
+        )
+        .await;
+    ApiError::forbidden("the code from your current device is wrong").with_code("wrong_code")
 }
 
 pub async fn disable_totp(
     State(admin): State<Arc<Admin>>,
     me: SignedIn,
-    Json(body): Json<PasswordOnly>,
+    Json(body): Json<DisableTotp>,
 ) -> ApiResult<Response> {
     if !me.user.totp_enabled {
         return Err(ApiError::conflict("TOTP is not set up"));
@@ -555,10 +619,22 @@ pub async fn disable_totp(
         ));
     }
     confirm_password(&admin, &me, body.password).await?;
+    if !totp_matches(&admin, &me.user, &body.code).await? {
+        return Err(wrong_current_code(&admin, &me).await);
+    }
     let now = admin.now();
     admin.store().set_totp_secret(me.user.id, None, now).await?;
     let issued = rotate(&admin, &me).await?;
-    admin.audit(me.audit(now, "account.totp_disable")).await;
+    let ended = admin
+        .store()
+        .delete_sessions_of(me.user.id, Some(issued.id_hash))
+        .await?;
+    admin
+        .audit(
+            me.audit(now, "account.totp_disable")
+                .with(json!({ "other_sessions_ended": ended })),
+        )
+        .await;
     Ok(issued.reply(StatusCode::OK, json!({})))
 }
 

@@ -267,7 +267,7 @@ async fn deleting_needs_sudo_and_the_permission_and_a_stopped_server() {
             "/admin/api/servers",
             Some(&server_admin),
             Some(
-                json!({ "slug": "delta", "name": "Delta", "port": free_port(), "base": "Vanilla" }),
+                json!({ "slug": "delta", "name": "Delta", "port": free_port_from(39101), "base": "Vanilla" }),
             ),
         )
         .await;

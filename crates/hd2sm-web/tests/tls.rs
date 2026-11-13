@@ -44,6 +44,7 @@ async fn serve(config: AdminConfig) -> Served {
         listener,
         rig.router.clone(),
         transport,
+        Vec::new(),
         async move {
             let _ = stopped.await;
         },

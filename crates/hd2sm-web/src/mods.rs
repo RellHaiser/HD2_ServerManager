@@ -97,6 +97,9 @@ pub const UPLOAD_KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct Library {
     root: PathBuf,
     limits: PackageLimits,
+    /// One version added at a time: two adds of the same version must not both pass the check and then
+    /// replace each other's folder (security review C1).
+    adding: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Library {
@@ -104,6 +107,7 @@ impl Library {
         Self {
             root,
             limits: PackageLimits::default(),
+            adding: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -164,7 +168,11 @@ impl Library {
                     continue;
                 }
                 let path = entry.path();
-                let done = if path.is_dir() {
+                // A link is removed as a link, never followed (security review C5).
+                let is_dir = std::fs::symlink_metadata(&path)
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false);
+                let done = if is_dir {
                     remove_tree(&path)
                 } else {
                     std::fs::remove_file(&path)
@@ -182,6 +190,7 @@ impl Library {
         request: AddVersion,
         now: Timestamp,
     ) -> Result<(ModRecord, ModVersionRecord), LibraryError> {
+        let _adding = self.adding.lock().await;
         check_mod_slug(&request.slug).map_err(LibraryError::Invalid)?;
         check_mod_version(&request.version).map_err(LibraryError::Invalid)?;
         let info = request

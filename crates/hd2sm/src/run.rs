@@ -376,6 +376,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         admin_listener,
         admin::router(admin),
         transport,
+        settings.admin.trusted_proxies.clone(),
         until_stopped(stopped.clone()),
     ));
     if let (Some(listener), Some(public)) = (public_listener, settings.public.clone()) {
@@ -385,6 +386,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             "http"
         };
         tracing::info!("public site on {scheme}://{}/", public.bind);
+        let public_proxies = public.trusted_proxies.clone();
         let site = hd2sm_web::site::Public::new(
             daemon.clone(),
             hd2sm_web::site::PublicConfig {
@@ -403,6 +405,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
                 listener,
                 hd2sm_web::site::router(site),
                 public_transport,
+                public_proxies,
                 stop,
             )
             .await

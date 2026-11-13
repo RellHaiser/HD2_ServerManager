@@ -280,6 +280,18 @@ mod tests {
         std::fs::write(&base, b"base").unwrap();
         std::fs::hard_link(&base, root.join("instances/game/base.pak")).unwrap();
         let base_before = host.security(&base).unwrap().dacl;
+        // A junction inside, to a folder outside: never followed.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"not hd2sm's").unwrap();
+        let outside_before = host.security(&outside.join("keep.txt")).unwrap().dacl;
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(root.join("instances").join("elsewhere"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
 
         let wanted = Wanted {
             exes: Vec::new(),
@@ -299,7 +311,7 @@ mod tests {
         assert_eq!(
             report,
             "set on the folder, 2 folders and 2 files inside; 1 hard-linked files keep the \
-             permissions of their base install or mod"
+             permissions of their base install or mod; 1 links or junctions not followed"
         );
         let found = host.security(&root).unwrap();
         let expected = host.canonical_dacl(&folder_dacl(&account.sid)).unwrap();
@@ -325,6 +337,15 @@ mod tests {
             "{secret}"
         );
         assert_eq!(host.security(&base).unwrap().dacl, base_before);
+        assert_eq!(
+            host.security(&outside.join("keep.txt")).unwrap().dacl,
+            outside_before
+        );
+        // Deleting never goes through a junction at the top either.
+        let error =
+            crate::instances::remove_tree(&root.join("instances").join("elsewhere")).unwrap_err();
+        assert!(error.to_string().contains("junction"), "{error}");
+        assert!(outside.join("keep.txt").exists());
         // A new file inside gets the folder's entries.
         std::fs::write(root.join("instances/game/log.txt"), b"log").unwrap();
         let fresh = host

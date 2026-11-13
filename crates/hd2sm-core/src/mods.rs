@@ -74,7 +74,8 @@ pub fn check_mod_slug(slug: &str) -> Result<(), String> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         && !slug.starts_with('-')
-        && !slug.ends_with('-');
+        && !slug.ends_with('-')
+        && !is_device_name(slug);
     if ok {
         Ok(())
     } else {
@@ -91,7 +92,10 @@ pub fn check_mod_version(version: &str) -> Result<(), String> {
         && version
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
-        && !version.starts_with('.');
+        && !version.starts_with('.')
+        // Windows drops a trailing dot: `1.0.` would be the folder of `1.0` (security review C1).
+        && !version.ends_with('.')
+        && !is_device_name(version);
     if ok {
         Ok(())
     } else {
@@ -259,19 +263,22 @@ impl fmt::Display for PathProblem {
 
 const DEVICE_NAMES: &[&str] = &["con", "prn", "aux", "nul", "conin$", "conout$", "clock$"];
 
-fn is_device_name(part: &str) -> bool {
+/// Whether Windows may take a file or folder name as a device (`con`, `nul.txt`, `COM1`, `lpt¹`, also
+/// `COM0` / `LPT0`): the part before the first dot, trailing spaces ignored, any case.
+pub fn is_device_name(part: &str) -> bool {
     let stem = part
         .split('.')
         .next()
         .unwrap_or(part)
         .trim_end()
-        .to_ascii_lowercase();
+        .to_lowercase();
+    let mut chars = stem.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    let rest: Vec<char> = chars.collect();
     DEVICE_NAMES.contains(&stem.as_str())
-        || ((stem.starts_with("com") || stem.starts_with("lpt"))
-            && stem.len() == 4
-            && stem[3..]
-                .chars()
-                .all(|c| matches!(c, '1'..='9' | '¹' | '²' | '³')))
+        || ((prefix == "com" || prefix == "lpt")
+            && rest.len() == 1
+            && matches!(rest[0], '0'..='9' | '¹' | '²' | '³'))
 }
 
 /// Checks one path from a package and returns it with `/` separators. A trailing `/` (a folder entry)
@@ -532,5 +539,30 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json, r#"{"kind":"url","url":"https://example.org/x.zip"}"#);
+    }
+
+    #[test]
+    fn device_names_and_versions_from_the_review() {
+        for name in [
+            "con",
+            "NUL.txt",
+            "com1",
+            "COM\u{b9}",
+            "lpt\u{b3}.dat",
+            "com0",
+            "LPT0",
+            "aux ",
+        ] {
+            assert!(is_device_name(name), "{name}");
+        }
+        for name in ["com", "com10", "comx", "console", "lpt", "data"] {
+            assert!(!is_device_name(name), "{name}");
+        }
+        assert!(check_mod_version("1.0.").is_err(), "the folder of 1.0");
+        assert!(check_mod_version("con").is_err());
+        assert!(check_mod_version("1.0").is_ok());
+        assert!(check_mod_slug("nul").is_err());
+        assert!(check_mod_slug("com1").is_err());
+        assert!(check_mod_slug("cmp").is_ok());
     }
 }
