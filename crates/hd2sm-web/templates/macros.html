@@ -6,26 +6,31 @@
   <button class="primary" hx-post="/admin/api/servers/{{ c.slug }}/start" hx-swap="none" data-done="Starting {{ c.name }}.">Start</button>
   {% endif %}
   <button hx-post="/admin/api/servers/{{ c.slug }}/restart" hx-swap="none" hx-confirm="Restart {{ c.name }}? Everyone playing is disconnected." data-done="Restarting {{ c.name }}.">Restart</button>
-  {% if c.running_game %}
-  <form class="inline" hx-post="/admin/api/servers/{{ c.slug }}/restart-when-empty" hx-swap="none" data-done="{{ c.name }} restarts once nobody is playing.">
-    <label>once nobody plays, waiting up to <input name="max_wait_minutes" type="number" min="1" max="240" value="30" class="narrow"> min</label>
-    <button>Restart when empty</button>
-  </form>
-  {% endif %}
-  {% if let Some(label) = c.cancel %}<button hx-post="/admin/api/servers/{{ c.slug }}/cancel-restart" hx-swap="none" data-done="Called off.">{{ label }}</button>{% endif %}
-  {% if c.in_maintenance %}
-  <button hx-delete="/admin/api/servers/{{ c.slug }}/maintenance" hx-swap="none" data-done="Maintenance set by hand ended (weekly windows still apply).">End maintenance</button>
-  {% else %}
-  <form class="inline" hx-post="/admin/api/servers/{{ c.slug }}/maintenance" hx-swap="none" data-done="{{ c.name }} is under maintenance.">
-    <label>for <input name="minutes" type="number" min="1" max="1440" value="60" class="narrow"> min</label>
-    <button>Start maintenance</button>
-  </form>
-  {% endif %}
   {% if c.up %}
   <button hx-post="/admin/api/servers/{{ c.slug }}/next-map" hx-swap="none" data-done="Next map on {{ c.name }}.">Next map</button>
   <button hx-post="/admin/api/servers/{{ c.slug }}/restart-round" hx-swap="none" hx-confirm="Restart the round on {{ c.name }}?" data-done="Round restarted on {{ c.name }}.">Restart round</button>
   {% endif %}
+  {% if let Some(label) = c.cancel %}<button hx-post="/admin/api/servers/{{ c.slug }}/cancel-restart" hx-swap="none" data-done="Called off.">{{ label }}</button>{% endif %}
+  {% if c.in_maintenance %}
+  <button hx-delete="/admin/api/servers/{{ c.slug }}/maintenance" hx-swap="none" data-done="Maintenance set by hand ended (weekly windows still apply).">End maintenance</button>
+  {% endif %}
 </div>
+{% if c.running_game || !c.in_maintenance %}
+<div class="control-groups" data-then="refresh:#servers refresh:#live">
+  {% if c.running_game %}
+  <form class="control-group" hx-post="/admin/api/servers/{{ c.slug }}/restart-when-empty" hx-swap="none" data-done="{{ c.name }} restarts once nobody is playing.">
+    <button>Restart when empty</button>
+    <label>waiting up to <input name="max_wait_minutes" type="number" min="1" max="240" value="30" class="narrow" aria-label="Longest wait in minutes"> min</label>
+  </form>
+  {% endif %}
+  {% if !c.in_maintenance %}
+  <form class="control-group" hx-post="/admin/api/servers/{{ c.slug }}/maintenance" hx-swap="none" data-done="{{ c.name }} is under maintenance.">
+    <button>Start maintenance</button>
+    <label>for <input name="minutes" type="number" min="1" max="1440" value="60" class="narrow" aria-label="Maintenance length in minutes"> min</label>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
 {% endmacro %}
 
 {% macro events_table(events, with_server) %}

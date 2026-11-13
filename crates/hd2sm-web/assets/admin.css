@@ -141,6 +141,14 @@ button.danger { color: var(--bad); }
 button.small, .button.small { padding: 0.15rem 0.5rem; font-size: 0.85rem; }
 button.htmx-request { opacity: 0.6; cursor: progress; }
 .actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+/* A button with the setting it uses, boxed together so the setting reads as the button's own. */
+.control-groups { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.control-group {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+  border: 1px solid var(--line); border-radius: 8px; padding: 0.4rem 0.6rem; margin: 0;
+}
+.control-group label { flex-direction: row; align-items: center; gap: 0.35rem; font-weight: 400; color: var(--muted); white-space: nowrap; }
+.control-group input.narrow { width: 4.5rem; padding: 0.25rem 0.4rem; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; }
 .row-form { display: inline-flex; gap: 0.3rem; align-items: center; margin: 0; }
 .row-form select { padding: 0.15rem 0.3rem; font-size: 0.85rem; }
@@ -153,6 +161,7 @@ button.htmx-request { opacity: 0.6; cursor: progress; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; word-break: break-word; }
 .card .actions { margin-top: auto; }
+.card .control-groups { margin-top: 0; }
 
 .state {
   display: inline-block;
