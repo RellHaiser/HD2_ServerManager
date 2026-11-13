@@ -16,6 +16,7 @@
 //! | `GET /api/events?server=&before=&limit=` | event log, newest first |
 //! | `GET /api/bans?status=&search=&server=` · `POST /api/bans` · `POST /api/bans/{id}/revoke` | |
 //! | `POST /api/shutdown` | stops `hd2sm run` as Ctrl+C does (`hd2sm stop`); the game servers keep running |
+//! | `GET /metrics` | Prometheus text format (`hd2sm_web::prometheus` lists the metrics); no names or addresses |
 
 use std::sync::Arc;
 
@@ -31,6 +32,7 @@ use hd2sm_store::{BanQuery, EventQuery};
 use hd2sm_supervisor::{Command, ServerSnapshot};
 use hd2sm_web::ban_request::BanRequest;
 use hd2sm_web::control::{self, BanView, EventView};
+use hd2sm_web::prometheus::Exporter;
 use hd2sm_web::{ApiError, ApiResult, Backend};
 use serde::Deserialize;
 
@@ -38,10 +40,18 @@ pub const REQUEST_HEADER: &str = "x-hd2sm-request";
 
 type Shared = State<Arc<dyn Backend>>;
 
-pub fn router(backend: Arc<dyn Backend>, port: u16, shutdown: Arc<tokio::sync::Notify>) -> Router {
+pub fn router(
+    backend: Arc<dyn Backend>,
+    port: u16,
+    shutdown: Arc<tokio::sync::Notify>,
+    exporter: Arc<Exporter>,
+) -> Router {
     let shutdown = Router::new()
         .route("/api/shutdown", post(shut_down))
         .with_state(shutdown);
+    let metrics = Router::new()
+        .route("/metrics", get(metrics))
+        .with_state(exporter);
     Router::new()
         .route("/api/servers", get(servers))
         .route("/api/servers/{slug}", get(server))
@@ -64,7 +74,22 @@ pub fn router(backend: Arc<dyn Backend>, port: u16, shutdown: Arc<tokio::sync::N
         .route("/api/bans/{id}/revoke", post(revoke_ban))
         .with_state(backend)
         .merge(shutdown)
+        .merge(metrics)
         .layer(middleware::from_fn_with_state(port, guard))
+}
+
+async fn metrics(State(exporter): State<Arc<Exporter>>) -> Response {
+    match exporter.text().await {
+        Ok(text) => (
+            [(header::CONTENT_TYPE, hd2sm_web::prometheus::CONTENT_TYPE)],
+            text,
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!("the metrics endpoint failed: {error}");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
 }
 
 async fn shut_down(State(shutdown): State<Arc<tokio::sync::Notify>>) -> StatusCode {

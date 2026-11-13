@@ -77,7 +77,7 @@ impl Admin {
             .collect()
     }
 
-    /// Sets a scheduled "restart all" going once its time is within [`LEAD`] (`hd2sm run` calls this every
+    /// Sets a scheduled "restart all" going once its time is within `LEAD` (five minutes; `hd2sm run` calls this every
     /// few seconds); the servers asked, when one was.
     pub async fn restart_all_tick(
         &self,

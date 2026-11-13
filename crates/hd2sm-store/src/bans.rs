@@ -88,6 +88,25 @@ fn like_pattern(text: &str) -> String {
 }
 
 impl Store {
+    /// Bans in force at `now`, and the kicks all stored bans have caused.
+    pub async fn ban_totals(&self, now: Timestamp) -> Result<(u64, u64), StoreError> {
+        self.run(move |c, _| {
+            let (active, hits): (i64, i64) = c.query_row(
+                "SELECT
+                     COUNT(*) FILTER (WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)),
+                     IFNULL(SUM(hits), 0)
+                 FROM bans",
+                [millis(now)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            Ok((
+                u64::try_from(active).unwrap_or(0),
+                u64::try_from(hits).unwrap_or(0),
+            ))
+        })
+        .await
+    }
+
     /// Validates the draft and stores it as a new ban.
     pub async fn create_ban(
         &self,

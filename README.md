@@ -94,7 +94,11 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   addresses (optionally removed sooner than the rest), the event log, public actions, the audit log and
   metrics; `hd2sm run` deletes what is older every hour. "Forget a player" deletes a name's or an
   address's visits and events on every server.
-- **Next:** 6g, a Prometheus endpoint.
+- **Step 6g, Prometheus:** `GET /metrics` on the control API (`http://127.0.0.1:8730/metrics` by
+  default) gives each server's state, players, query time, CPU, memory, restarts and crashes, public
+  actions, bans and the host's figures in Prometheus' text format, for a Prometheus on the same computer.
+  No player names or addresses.
+- **Next:** 6h, host setup (it changes system settings: run only with your go-ahead).
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

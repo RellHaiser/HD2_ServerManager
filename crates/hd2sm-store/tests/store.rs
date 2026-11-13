@@ -1628,6 +1628,20 @@ async fn public_actions_feed_cooldowns_and_limits() {
     let review = store.public_actions(alpha.id, 10).await.unwrap();
     assert_eq!(review.len(), 3);
     assert_eq!(review[1].outcome, "refused:players");
+    let counts = store.public_action_counts(t(15)).await.unwrap();
+    assert_eq!(
+        counts,
+        [
+            (alpha.id, "next_map".to_owned(), "done".to_owned(), 1),
+            (
+                alpha.id,
+                "next_map".to_owned(),
+                "refused:players".to_owned(),
+                1
+            ),
+            (bravo.id, "restart".to_owned(), "done".to_owned(), 1),
+        ]
+    );
     // Old rows go with the hourly purge.
     assert_eq!(store.purge_public_actions_before(t(25)).await.unwrap(), 2);
     assert_eq!(store.public_actions(alpha.id, 10).await.unwrap().len(), 1);

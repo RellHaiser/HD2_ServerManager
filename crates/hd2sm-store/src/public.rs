@@ -37,6 +37,29 @@ pub struct PublicActionRecord {
 }
 
 impl Store {
+    /// Public actions since `since`, counted by server, action and outcome (`done`, `refused:<code>`).
+    pub async fn public_action_counts(
+        &self,
+        since: Timestamp,
+    ) -> Result<Vec<(ServerId, String, String, u64)>, StoreError> {
+        self.run(move |c, _| {
+            let mut statement = c.prepare(
+                "SELECT server_id, action, outcome, COUNT(*) FROM public_actions WHERE at >= ?1
+                 GROUP BY server_id, action, outcome ORDER BY server_id, action, outcome",
+            )?;
+            let rows = statement.query_map([millis(since)], |row| {
+                Ok((
+                    ServerId(row.get(0)?),
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    u64::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                ))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+    }
+
     /// The server's public settings (the defaults if never set).
     pub async fn public_settings(&self, server: ServerId) -> Result<PublicSettings, StoreError> {
         self.run(move |c, _| {

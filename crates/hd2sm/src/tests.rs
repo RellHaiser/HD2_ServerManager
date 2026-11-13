@@ -534,8 +534,44 @@ async fn the_api_controls_servers_and_bans() {
     let rig = Rig::new().await;
     let daemon = rig.daemon().await;
     let shutdown = Arc::new(tokio::sync::Notify::new());
-    let router = api::router(daemon.clone(), 8730, shutdown.clone());
+    let exporter = hd2sm_web::prometheus::Exporter::new(
+        daemon.clone(),
+        None,
+        Arc::new(hd2sm_web::prometheus::Counters::default()),
+    );
+    let router = api::router(daemon.clone(), 8730, shutdown.clone(), exporter);
     wait(1).await;
+
+    // The Prometheus text: loopback Host only, like the rest.
+    let metrics = |host: &'static str| {
+        let router = router.clone();
+        async move {
+            let response = router
+                .oneshot(
+                    Request::builder()
+                        .uri("/metrics")
+                        .header(header::HOST, host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status();
+            let kind = response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .map(|v| v.to_str().unwrap().to_owned());
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, kind, String::from_utf8_lossy(&body).into_owned())
+        }
+    };
+    let (status, kind, text) = metrics(HOST).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(kind.as_deref(), Some(hd2sm_web::prometheus::CONTENT_TYPE));
+    assert!(text.contains("# TYPE hd2sm_server_state gauge"), "{text}");
+    assert_eq!(metrics("evil.example:8730").await.0, StatusCode::FORBIDDEN);
 
     // Stopping hd2sm: a marked POST only.
     let (status, _) = call(&router, "POST", "/api/shutdown", None, false, HOST).await;

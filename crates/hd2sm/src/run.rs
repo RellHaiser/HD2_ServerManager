@@ -307,13 +307,18 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             }
         }
     }));
-    // Server events to the admin site's live stream.
+    // Server events to the admin site's live stream, and to the Prometheus counters.
+    let counters = Arc::new(hd2sm_web::prometheus::Counters::default());
     if let Some(mut events) = daemon.events().await {
         let live = admin.live().clone();
+        let counters = counters.clone();
         background.push(tokio::spawn(async move {
             loop {
                 match events.recv().await {
-                    Ok(event) => live.event(&event),
+                    Ok(event) => {
+                        counters.observe(&event);
+                        live.event(&event);
+                    }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
@@ -407,7 +412,14 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         }));
     }
     let shutdown = Arc::new(tokio::sync::Notify::new());
-    let api_router = api::router(daemon.clone(), settings.api_bind.port(), shutdown.clone());
+    let exporter =
+        hd2sm_web::prometheus::Exporter::new(daemon.clone(), Some(live.clone()), counters.clone());
+    let api_router = api::router(
+        daemon.clone(),
+        settings.api_bind.port(),
+        shutdown.clone(),
+        exporter,
+    );
     let mut api_server = tokio::spawn(
         axum::serve(
             api_listener,
