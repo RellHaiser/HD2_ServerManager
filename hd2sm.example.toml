@@ -1,0 +1,72 @@
+# hd2sm.toml: hd2sm's bootstrap settings. Copy this file to hd2sm.toml next to hd2sm.exe and change what
+# you need; everything else (servers, profiles, users, bans, schedules) lives in the database and is
+# edited on the admin site or with the hd2sm commands. A missing file means all defaults.
+# Lines starting with # are comments; uncomment a line to use it.
+
+[paths]
+# The data folder: database, logs, backups, certificates. Relative paths are relative to this file.
+data = "data"
+# Servers' own game folders (default "instances" in the data folder). Keep it on the same NTFS volume as
+# the base installs: instances are then hard links instead of full copies.
+# instances = "D:\\hd2sm\\instances"
+# The mod library (default "mods" in the data folder); the same volume as the instances too.
+# mods = "D:\\hd2sm\\mods"
+# Extra server builds hd2sm should recognise (relative to the data folder).
+# exe_profiles = "exe_profiles.toml"
+
+[api]
+# The control API for scripts on this computer (and `hd2sm stop`, Prometheus): loopback only.
+bind = "127.0.0.1:8730"
+
+[admin]
+# The admin site. "0.0.0.0:8443" reaches it from other computers: then open the port in the firewall
+# (hd2sm setup does) and read the operator guide's section on exposing it first.
+bind = "127.0.0.1:8443"
+# "self-signed" (made on first run), "files" (cert + key below), or "off" (only on a loopback address,
+# behind a reverse proxy that does HTTPS; list that proxy in trusted_proxies).
+tls = "self-signed"
+# Extra names for the self-signed certificate (localhost, the loopback addresses and the computer name
+# are always in).
+# hostnames = ["hd2.example.org"]
+# With tls = "files": PEM chain and key, relative to the data folder; re-read when they change.
+# cert = "tls/admin.crt"
+# key = "tls/admin.key"
+# hsts = true                      # default: on unless tls = "off"
+# If set, only these addresses or ranges may use the admin site.
+# allow_ips = ["192.0.2.0/24"]
+# Reverse proxies whose X-Forwarded-For is believed.
+# trusted_proxies = ["127.0.0.1"]
+require_totp_for_admins = true      # installation admins must set up two-step sign-in
+# extra_origins = ["https://admin.example.org"]   # behind a proxy that changes the Host header
+
+# The public site (servers, players, rotation, self-service restart and next map). Off without `bind`.
+# [public]
+# bind = "0.0.0.0:8080"
+# address = "hd2.example.org"      # the host players connect to, shown with each server's port
+# title = "Our HD2 servers"
+# tls = "off"                      # "off" (plain HTTP, or HTTPS from a reverse proxy) or "files"
+# cert = "tls/public.crt"          # with tls = "files", relative to the data folder
+# key = "tls/public.key"
+# trusted_proxies = []
+# requests_per_minute = 120        # per visitor address (an IPv6 address counts by its /64)
+# downloads_per_hour = 30          # mod downloads per visitor address
+
+[mods]
+max_upload_mb = 1024                # the largest mod upload on the admin site (1–16384); larger mods
+                                    # can be added at the host with `hd2sm mod add`
+
+[backup]
+daily_at = "04:30"                  # `hd2sm run` backs up every day at this local time; "off" for none
+keep = 14                           # daily backups kept (1–365); others are never deleted by hd2sm
+
+[setup]
+# What `hd2sm setup --apply` sets up on this computer.
+# The community master server's IPv4 address, for the GameSpy names in the hosts file. Without it the
+# hosts file is left alone: hd2sm never guesses it.
+# gamespy_host = "198.51.100.7"
+# The Windows account hd2sm runs as, given access to its folders (default: the account running setup).
+# account = "hd2sm"
+firewall = true                     # false: hd2sm makes no firewall rules
+
+[log]
+level = "info"                      # overridden by RUST_LOG

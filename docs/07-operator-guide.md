@@ -1,0 +1,439 @@
+# hd2sm operator guide
+
+hd2sm runs and watches Hidden & Dangerous 2 dedicated servers on a Windows computer. Each server gets its
+own game folder built from a clean copy of the game, its own settings and its own mods. You manage
+everything from an admin website or with `hd2sm` commands at the host, and players can get an optional
+public page.
+
+This guide takes you from the release zip to running servers. Commands are typed in a Command Prompt or
+PowerShell window in hd2sm's folder.
+
+- [1. What you need](#1-what-you-need)
+- [2. Install](#2-install)
+- [3. Prepare Windows: `hd2sm setup`](#3-prepare-windows-hd2sm-setup)
+- [4. First start and the first admin](#4-first-start-and-the-first-admin)
+- [5. The admin site: certificates, reverse proxies, access from elsewhere](#5-the-admin-site-certificates-reverse-proxies-access-from-elsewhere)
+- [6. Game files: base installs, servers, instances and mods](#6-game-files-base-installs-servers-instances-and-mods)
+- [7. The public site](#7-the-public-site)
+- [8. Start with Windows: autostart and auto-logon](#8-start-with-windows-autostart-and-auto-logon)
+- [9. Backups and restore](#9-backups-and-restore)
+- [10. Upgrades](#10-upgrades)
+- [11. Privacy and retention](#11-privacy-and-retention)
+- [12. Monitoring with Prometheus](#12-monitoring-with-prometheus)
+- [13. Moving from ServerManager or spectre](#13-moving-from-servermanager-or-spectre)
+- [14. Troubleshooting](#14-troubleshooting)
+- [15. Security notes](#15-security-notes)
+- [16. What has been tried on a real server](#16-what-has-been-tried-on-a-real-server)
+
+---
+
+## 1. What you need
+
+- **Windows 10 (1809 or later) or Windows Server 2019 or later, 64-bit.**
+- **The game's dedicated server**, `HD2DS_SabreSquadron.exe`, the Sabre Squadron build. hd2sm recognises
+  the 2004 build; others run, but without reading players' addresses. Install the game the usual way:
+  the server reads the CD key from the registry at start.
+- **DirectPlay**, a Windows feature under Legacy Components. `hd2sm setup` turns it on.
+- **A Windows account that stays signed in.** The game servers crash in session 0, where Windows services
+  run. hd2sm and its servers therefore run in a desktop session: an account that signs in by itself when
+  the computer starts, with the screen locked (section 8). A dedicated account that is not an
+  administrator is best.
+- **One NTFS drive for the game files, hd2sm's instances and its mods.** Each server's folder is then
+  made of hard links to the game files and costs almost no space. Across drives every file is copied.
+- **Ports.** Each server uses four UDP ports from its game port (11001–11004 for game port 11001). The
+  admin site uses TCP 8443 (loopback only by default), the optional public site the TCP port you choose.
+  The control API uses 127.0.0.1:8730, on this computer only.
+
+## 2. Install
+
+1. Download `hd2sm-<version>-windows-x64.zip` from the release page. Check its SHA-256 against the
+   release notes or the `.sha256` file:
+
+   ```bash
+   certutil -hashfile hd2sm-0.1.0-windows-x64.zip SHA256
+   ```
+
+2. Unpack it into a folder of its own, for example `C:\hd2sm`. The zip holds:
+
+   | File | What it is |
+   |---|---|
+   | `hd2sm.exe` | the program |
+   | `hd2smw.exe` | starts `hd2sm.exe` without a console window, for the task at logon |
+   | `hd2sm.example.toml` | the settings file, with every option explained |
+   | `OPERATOR-GUIDE.md` | this guide |
+   | `README.md`, `LICENSE-*`, `THIRD-PARTY-NOTICES.txt` | about hd2sm and its licences |
+   | `SHA256SUMS` | the SHA-256 of each file in the zip |
+
+3. Copy `hd2sm.example.toml` to `hd2sm.toml` in the same folder and read it through. The defaults are
+   safe: the admin site answers only on this computer. Set `[setup] gamespy_host` if your servers are to
+   be listed on the community master server (section 3).
+
+4. The programs are not code-signed, so Windows SmartScreen may warn on first start ("Windows protected
+   your PC"). After checking the SHA-256, choose More info, then Run anyway.
+
+hd2sm finds its settings as `hd2sm.toml` in the current folder or, failing that, next to `hd2sm.exe`. Run
+commands from hd2sm's folder, or give `--config C:\hd2sm\hd2sm.toml`. Its data (database, logs, backups,
+certificate) goes to the `data` folder next to `hd2sm.toml` unless `[paths] data` says otherwise.
+
+## 3. Prepare Windows: `hd2sm setup`
+
+`hd2sm setup` lists what Windows still needs for the servers and changes nothing:
+
+```bash
+hd2sm setup
+```
+
+| Step | What `--apply` does |
+|---|---|
+| DirectPlay | turns on the DirectPlay feature (may ask for a restart of Windows) |
+| DirectPlay IPv4 setting | sets the registry value DirectPlay needs for the server exe |
+| GameSpy names in the hosts file | maps the master server names to `[setup] gamespy_host`. It keeps a copy of the old file in `data\setup`, and does nothing without that setting. |
+| Firewall rules | one inbound rule per server (its four UDP ports, for its exe), plus one for the admin and public sites when they listen beyond this computer. Rules are in the group `hd2sm`; old ones are removed. |
+| Folder permissions | lets only SYSTEM, Administrators and hd2sm's account into the data, instances and mods folders. The servers write their join password into their folders. |
+
+Then make the changes from an elevated prompt (right-click, Run as administrator):
+
+```bash
+hd2sm setup --apply
+```
+
+Each change is checked again afterwards and the result printed. Notes:
+
+- **Which account gets folder access.** It is the account running setup. If hd2sm runs as another
+  account (recommended), set `[setup] account = "hd2sm"` (its name) first. Setup refuses to lock hd2sm's
+  own account out of a database it owns.
+- **Run it again** after adding servers, changing ports or opening a site to other computers: rules
+  follow the servers.
+- **Your own firewall:** set `[setup] firewall = false` if you manage it yourself, and allow each
+  server's UDP block and the sites' TCP ports.
+
+Then check everything:
+
+```bash
+hd2sm doctor
+```
+
+`doctor` reads only and prints a fix for anything wrong. The admin site has the same checks on its
+Doctor page.
+
+## 4. First start and the first admin
+
+Start hd2sm in a terminal, signed in as the account it will run as:
+
+```bash
+hd2sm run
+```
+
+On the very first start there are no accounts. hd2sm prints a one-time setup token, valid for an hour,
+and the address to open, such as `https://localhost:8443/admin/setup?token=…`. The token is also in
+`data\setup-token.txt`, never in the log. Open the address on this computer and create the first
+installation admin. hd2sm then asks you to set up two-step sign-in (an authenticator app): installation
+admins must use it.
+
+The browser warns about the certificate the first time: it is hd2sm's own, made on first start. The log
+prints its SHA-256 fingerprint (`admin certificate SHA-256 …`); compare it with what the browser shows,
+then accept it. To stop the warning, import `data\tls\admin.crt` as a trusted certificate.
+
+Instead of the token, an admin account can also be made at the host, which prints a one-time link to set
+its password:
+
+```bash
+hd2sm user create alice --admin
+```
+
+`hd2sm run` keeps running in that terminal; Ctrl+C or `hd2sm stop` (from another terminal) stops it. The
+game servers keep running when hd2sm stops, and the next start takes them over. Section 8 makes hd2sm
+start with Windows instead.
+
+**Roles.** Installation admins can do everything. Server roles (server admin, server operator,
+moderator, viewer) apply to all servers or one. Add people on the admin site's Users page, or with
+`hd2sm user create <name> --role server_operator@alpha`. Each gets a one-time link to set a password.
+
+**Lost two-step device.** Another installation admin can reset it on the Users page. If you are the only
+one, make a second admin at the host (`hd2sm user create`), sign in with it and reset the first.
+
+## 5. The admin site: certificates, reverse proxies, access from elsewhere
+
+By default the admin site answers on `https://localhost:8443` only.
+
+**From other computers.** Prefer a VPN or a remote desktop session to the host. If the site must be
+reachable directly:
+
+1. Set `[admin] bind = "0.0.0.0:8443"`.
+2. Restrict who may connect: `[admin] allow_ips = ["192.0.2.0/24"]`.
+3. Run `hd2sm setup --apply` again for the firewall rule.
+
+Do not put the admin site on the open internet before an outside security review: see section 15.
+
+**Certificate.**
+- The self-signed one covers localhost, the loopback addresses, the computer name and
+  `[admin] hostnames`. It is renewed 30 days before it expires.
+- To use your own certificate (for example from win-acme), set `tls = "files"` with `cert` and `key` (PEM,
+  relative to the data folder). hd2sm reloads them when they change.
+
+**Behind a reverse proxy** (nginx, Caddy, IIS) that does HTTPS:
+- Set `[admin] tls = "off"` with a loopback `bind`.
+- List the proxy in `[admin] trusted_proxies` (for example `["127.0.0.1"]`). Without it, every visitor
+  counts as the proxy: one person's wrong passwords lock everyone out, and `allow_ips` and the audit log
+  only see the proxy.
+- If the proxy changes the host name, add the public address to `[admin] extra_origins`.
+- Configure the proxy not to log query strings: one-time setup links carry their token there.
+
+Use a different host name for the admin site than for the public site.
+
+## 6. Game files: base installs, servers, instances and mods
+
+**Base install.** A clean game folder that servers are built from. Registering it lists and hashes every
+file and makes them read-only, so a server can never change them:
+
+```bash
+hd2sm base add Vanilla "D:\Games\HD2 Server"
+```
+
+Keep the base, `[paths] instances` and `[paths] mods` on one NTFS drive. `hd2sm base verify Vanilla`
+checks the folder against what was registered.
+
+**Servers.** Add one on the admin site's dashboard (Add a server) or at the host:
+
+```bash
+hd2sm server add alpha --name "Alpha" --port 11001 --base Vanilla
+```
+
+- **Instance:** the server gets its own folder, `instances\alpha\game`, made of links to the base files,
+  and a first profile (its game settings) to edit on the admin site.
+- **Ports:** game ports must be at least four apart, since each server uses four.
+- **Starting:** start the server on the admin site or with `hd2sm server start alpha`. The running hd2sm
+  starts it within seconds and restarts it if it crashes or hangs, within the watchdog's limits.
+
+**Profiles** hold the game settings: name, passwords, rotation, rules. Edit them on the server's
+Profiles tab, or as TOML files (`hd2sm profile template`, then `hd2sm profile set alpha file.toml
+--activate`). A profile with no admin password gets a random one each time the server starts.
+
+**Mods.**
+- **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`
+  and similar) is refused from the web; add such mods at the host, where the files are listed:
+
+  ```bash
+  hd2sm mod add cmp 2.4.8 D:\mods\cmp-server.zip --name "CMP" --client server
+  ```
+
+- **Using:** choose a server's mods, in order, on its Instance tab (or `hd2sm instance mods alpha
+  cmp@2.4.8`), then rebuild the instance. Rebuilding stops the server if it runs and starts it again
+  after.
+- **What players need:** `--client` says what to download: nothing, the same files, a zip of their own,
+  or a link. The public site offers it.
+
+## 7. The public site
+
+The public site shows your servers, their players and map rotation, mod downloads, and two buttons
+visitors may use when they are switched on:
+- restart a server that hangs or has crashed;
+- load the next map on an empty server.
+
+It never shows addresses or bans. To turn it on:
+
+```toml
+[public]
+bind = "0.0.0.0:8080"
+address = "hd2.example.org"   # the host players connect to
+title = "Our HD2 servers"
+```
+
+Then run `hd2sm setup --apply` again for the firewall rule. Each server's Public tab decides whether it
+is listed and which buttons it offers, with their conditions and cooldowns. Visitors are limited per
+address (`requests_per_minute`, `downloads_per_hour`; an IPv6 address counts by its /64).
+
+The public site is plain HTTP by default. For HTTPS, put a reverse proxy in front (and list it in
+`[public] trusted_proxies`), or use `tls = "files"`.
+
+## 8. Start with Windows: autostart and auto-logon
+
+The servers need a desktop session, so hd2sm starts when its account signs in, not as a service.
+
+**1. The task.** Signed in as hd2sm's account, in hd2sm's folder:
+
+```bash
+hd2sm autostart install
+```
+
+This makes a Scheduled Task named `hd2sm`. When the account signs in, it runs `hd2smw.exe --config
+"…\hd2sm.toml" run`:
+- no console window;
+- normal priority;
+- no time limit;
+- started again after an error: 10 s, doubling to 5 min.
+
+No password is stored. Other commands:
+- `hd2sm autostart status`: the task, its last result, and whether hd2sm answers;
+- `hd2sm autostart start`: starts it now;
+- `hd2sm autostart remove`: removes it;
+- `hd2sm stop`: stops hd2sm; the task ends until the next sign-in or `autostart start`.
+
+`hd2sm autostart install --dry-run` shows the task and has Windows check it without making it.
+
+**2. Sign in by itself.** Let the account sign in when the computer starts. Sysinternals Autologon (from
+Microsoft) keeps the password encrypted; the registry way (`AutoAdminLogon` under `Winlogon`) keeps it in
+plain text and is not recommended. hd2sm never stores this password.
+
+**3. Lock the screen** after signing in (Win+L), or let the screen lock by itself: the session, hd2sm and
+the servers keep running. Do not sign out: that ends them. If you use Remote Desktop into that account,
+disconnect instead of signing out.
+
+## 9. Backups and restore
+
+`hd2sm run` backs up every day at `[backup] daily_at` (04:30) and keeps the newest `keep` (14). It also
+makes a backup before a database update (a new version) and before a restore. Backups are zips in
+`data\backups`. They hold:
+- the database: servers, profiles, users, bans, history;
+- `hd2sm.toml`;
+- the exe profiles file.
+
+They do not hold game folders or mod files: back up the mod library yourself if you cannot download the
+mods again.
+
+```bash
+hd2sm backup
+hd2sm backup list
+```
+
+To restore, stop hd2sm first (`hd2sm stop`), then:
+
+```bash
+hd2sm restore data\backups\daily-20261112-043000.zip
+```
+
+`--with-config` also puts back `hd2sm.toml` and the exe profiles.
+
+**Restoring on another computer.** Stored secrets (game passwords, two-step keys, the certificate's key)
+are sealed with Windows DPAPI for this computer. They cannot be opened elsewhere. On a new computer, set
+the game passwords again, and users set up two-step sign-in again.
+
+**Keep backups private:** they hold the password hashes and sealed secrets. Only restore backups you made
+yourself.
+
+## 10. Upgrades
+
+1. Read the release notes.
+2. `hd2sm stop`. The game servers keep running.
+3. Replace `hd2sm.exe` and `hd2smw.exe` with the new ones (keep `hd2sm.toml` and `data`).
+4. Start hd2sm again: `hd2sm autostart start`, or `hd2sm run` in a terminal.
+
+At start the database is updated if needed (backed up first), and the running servers are taken over
+without restarting them. Run `hd2sm doctor` afterwards.
+
+## 11. Privacy and retention
+
+**What hd2sm keeps about players:**
+- each visit: name, address, slot, times;
+- the event log: joins, kicks, chat sent by admins;
+- bans.
+
+Only users with the "view players' addresses" permission see addresses. The public site shows no
+addresses and no bans. Visitors' self-service actions are stored with a hash of their address whose key
+changes every day and is never written to disk.
+
+**How long:** the installation's Settings page sets it per kind. The defaults:
+
+| Kind | Kept |
+|---|---|
+| Visits | 90 days |
+| Addresses in visits and events | as long as those |
+| Events | 180 days |
+| Public actions | 30 days |
+| Audit log | 365 days |
+| Metrics | 7 days per minute, 90 days per quarter-hour |
+
+`hd2sm run` deletes what is older every hour.
+
+**Forget a player** (Settings page) deletes everything recorded under a name or an address on every
+server, for example on a deletion request. Bans are separate: revoke them on the Bans page.
+
+## 12. Monitoring with Prometheus
+
+The control API serves `http://127.0.0.1:8730/metrics` in Prometheus' text format. It covers each
+server's state, players, query time, CPU, memory, restarts and crashes, public actions, bans, and the
+host. There are no player names or addresses. It answers on this computer only, so run Prometheus (or an
+agent that forwards to it) here:
+
+```yaml
+scrape_configs:
+  - job_name: hd2sm
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["127.0.0.1:8730"]   # [api] bind in hd2sm.toml
+```
+
+The list of metrics is at the top of `crates/hd2sm-web/src/prometheus.rs` in the source.
+
+## 13. Moving from ServerManager or spectre
+
+hd2sm can read the old tools' settings: servers, game settings, announcements, bans, whitelists and
+users. Users are created without passwords, and each gets a one-time link. Look first, then import:
+
+```bash
+hd2sm import servermanager "C:\ServerManager\config.txt" --dry-run
+hd2sm import servermanager "C:\ServerManager\config.txt"
+```
+
+(`hd2sm import spectre hd2_server_config.json` for spectre.) Imported servers run from the old game
+folder until you build them an instance: register that folder as a base install, then on the server's
+Instance tab choose the base and build.
+
+## 14. Troubleshooting
+
+Start with `hd2sm doctor`: it checks everything hd2sm needs and says what to do.
+
+- **Logs** are in `data\logs` (one file a day, 30 kept).
+- **Events:** each server's Events tab, or `hd2sm events alpha`.
+
+| Problem | What to do |
+|---|---|
+| A server stops within seconds | `doctor`: DirectPlay, the CD key, and the Windows session. Session 0 means hd2sm was started as a service or by a task with no one signed in. |
+| Players cannot join | The firewall rules (`hd2sm setup`), the router's port forwarding for the server's four UDP ports, and that nothing else uses them (`doctor`, Ports). |
+| Not listed on the master server | `[setup] gamespy_host`, then `hd2sm setup --apply`. The profile's domain must be internet. |
+| "Too many failed attempts" on sign-in | Wait for the time shown (up to an hour after many failures). Behind a proxy, check `trusted_proxies`. |
+| A command uses another data folder | It found another `hd2sm.toml`: run it from hd2sm's folder or give `--config`. |
+| The task runs but the site does not answer | `hd2sm autostart status`, then the log. Run `hd2sm run` in a terminal to see errors at start. |
+| Certificate warning in the browser | Expected with the self-signed certificate; compare the fingerprint (section 4). |
+
+## 15. Security notes
+
+The full review, with what was fixed and what stays open, is `docs/08-security-review.md` in the source.
+In short:
+
+- **Run hd2sm under its own account that is not an administrator**, and use `hd2sm setup` for its
+  folders. The game servers run as that same account. The 2004 server program faces the internet and
+  cannot be fixed. If someone took it over, they would have hd2sm's rights: its database, its secrets and
+  its folders.
+- **Use the computer for the game servers only.** Every account signed in on it can use hd2sm's control
+  API on 127.0.0.1, which has no accounts of its own.
+- **Keep the admin site private.** Use loopback, a VPN, or `allow_ips`. An outside security review is
+  planned before it is put on the open internet.
+- **Unknown server builds still run.** Add their exe profile (`[paths] exe_profiles`) so hd2sm can read
+  players' addresses for bans.
+
+## 16. What has been tried on a real server
+
+**Tried** on the development computer, with the 2004 Sabre Squadron server and a real game client:
+- running, watching and restarting servers: crashes, hangs, the crash-loop limit;
+- start scripts and passwords, the console, chat and announcements, kicks and bans by address;
+- instances from a base install, with and without mods, two servers side by side;
+- the public site's restart and next-map buttons.
+
+**Tried only with a stand-in server** (a test program that behaves like the server's console):
+- restart when empty;
+- restart all;
+- maintenance windows;
+- welcome messages;
+- servers added and deleted on the admin site;
+- backups on schedule, restore and takeover after a stop;
+- the Prometheus endpoint;
+- the launcher's restarts.
+
+**Not tried yet** (before the first release, step 6l):
+- `hd2sm setup --apply`, which changes Windows' firewall, registry, hosts file and folder permissions;
+- the autostart task at a real sign-in, and an auto-logon session that stays locked;
+- a release built by the release workflow;
+- a real Prometheus;
+- the security review's fixes against the real server;
+- the public or admin site reached from the internet.

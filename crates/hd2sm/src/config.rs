@@ -796,6 +796,19 @@ mod tests {
     }
 
     #[test]
+    fn the_example_file_is_valid_and_matches_the_defaults() {
+        let text = include_str!("../../../hd2sm.example.toml");
+        let example = parse(text).expect("hd2sm.example.toml must load");
+        let defaults = parse("").unwrap();
+        assert_eq!(example.data_dir, defaults.data_dir);
+        assert_eq!(example.api_bind, defaults.api_bind);
+        assert_eq!(example.admin.bind, defaults.admin.bind);
+        assert_eq!(example.backup, defaults.backup);
+        assert_eq!(example.setup, defaults.setup);
+        assert!(example.public.is_none());
+    }
+
+    #[test]
     fn missing_file_means_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings::load(&dir.path().join("hd2sm.toml")).unwrap();

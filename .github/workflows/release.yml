@@ -1,0 +1,36 @@
+name: Release
+
+# On a version tag (`v0.1.0`, matching `[workspace.package] version`): test, build, package the zip with
+# tools/release/package.py and attach it to a GitHub release (docs/02-plan.md, step 6k).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p hd2sm
+      - name: Package
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: python tools/release/package.py --target-dir target/release --out dist --tag "$TAG"
+      - name: Publish
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: >-
+          gh release create "$TAG"
+          dist/*.zip dist/*.zip.sha256
+          --title "hd2sm $TAG"
+          --notes-file dist/RELEASE-NOTES.md
+          --verify-tag

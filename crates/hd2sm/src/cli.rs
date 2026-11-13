@@ -1,7 +1,6 @@
-//! Command line definition. Commands not implemented yet report which roadmap phase brings them
-//! (`docs/02-plan.md` §17).
+//! Command line definition.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -12,12 +11,36 @@ use clap::{Parser, Subcommand, ValueEnum};
     about = "Hidden & Dangerous 2 dedicated server manager"
 )]
 pub struct Cli {
-    /// Bootstrap config file (data folder, API listener, log level).
-    #[arg(long, global = true, default_value = "hd2sm.toml")]
-    pub config: PathBuf,
+    /// Bootstrap config file (data folder, listeners, log level) [default: hd2sm.toml in the current
+    /// folder if there is one, else next to hd2sm.exe].
+    #[arg(long, global = true)]
+    pub config: Option<PathBuf>,
 
     #[command(subcommand)]
     pub command: Command,
+}
+
+impl Cli {
+    /// The config file: `--config`, else `hd2sm.toml` in the current folder if there is one, else next
+    /// to `hd2sm.exe` (so commands run from anywhere use the installation's own data folder).
+    pub fn config_file(&self) -> PathBuf {
+        match &self.config {
+            Some(file) => file.clone(),
+            None => default_config(
+                Path::new(CONFIG_FILE).is_file(),
+                std::env::current_exe().ok().as_deref(),
+            ),
+        }
+    }
+}
+
+const CONFIG_FILE: &str = "hd2sm.toml";
+
+fn default_config(in_current_folder: bool, exe: Option<&Path>) -> PathBuf {
+    match exe.and_then(Path::parent) {
+        Some(dir) if !in_current_folder => dir.join(CONFIG_FILE),
+        _ => PathBuf::from(CONFIG_FILE),
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -430,7 +453,7 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(cli.config, PathBuf::from("hd2sm.toml"));
+        assert_eq!(cli.config, None);
         let built = Cli::try_parse_from([
             "hd2sm", "server", "add", "coop", "--name", "Coop", "--port", "11001", "--base",
             "Vanilla",
@@ -530,5 +553,18 @@ mod tests {
             );
         }
         assert!(Cli::try_parse_from(["hd2sm", "service", "install"]).is_err());
+    }
+
+    #[test]
+    fn the_config_file_by_default() {
+        let exe = Path::new(r"C:\hd2sm\hd2sm.exe");
+        assert_eq!(default_config(true, Some(exe)), PathBuf::from("hd2sm.toml"));
+        assert_eq!(
+            default_config(false, Some(exe)),
+            PathBuf::from(r"C:\hd2sm\hd2sm.toml")
+        );
+        assert_eq!(default_config(false, None), PathBuf::from("hd2sm.toml"));
+        let given = Cli::try_parse_from(["hd2sm", "--config", "x.toml", "doctor"]).unwrap();
+        assert_eq!(given.config_file(), PathBuf::from("x.toml"));
     }
 }
