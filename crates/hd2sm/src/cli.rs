@@ -70,9 +70,9 @@ pub enum Command {
         #[arg(long)]
         apply: bool,
     },
-    /// Install, remove, start or stop the Windows service.
+    /// Start hd2sm when Windows starts: a Scheduled Task that runs `hd2sm run` when an account logs on.
     #[command(subcommand)]
-    Service(ServiceCommand),
+    Autostart(AutostartCommand),
     /// Manage user accounts from the host.
     #[command(subcommand)]
     User(UserCommand),
@@ -321,11 +321,24 @@ pub enum BackupCommand {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum ServiceCommand {
-    Install,
-    Uninstall,
+pub enum AutostartCommand {
+    /// The task, and whether hd2sm answers.
+    Status,
+    /// Make (or replace) the task: `hd2sm run` with this config file, without a console window, when
+    /// the account logs on, started again after an error.
+    Install {
+        /// The Windows account (default: the one running this). The task runs in its desktop session;
+        /// no password is stored. Another account than your own needs an elevated prompt.
+        #[arg(long)]
+        user: Option<String>,
+        /// Only show the task definition and whether Task Scheduler accepts it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove the task (a running hd2sm keeps running: `hd2sm stop` stops it).
+    Remove,
+    /// Run the task now, without waiting for a logon.
     Start,
-    Stop,
 }
 
 #[derive(Debug, Subcommand)]
@@ -382,17 +395,6 @@ pub enum ImportCommand {
         #[arg(long)]
         dry_run: bool,
     },
-}
-
-/// The error for commands that come in a later phase.
-pub fn planned(command: &Command) -> Option<anyhow::Error> {
-    let (name, phase) = match command {
-        Command::Service(_) => ("service", "Phase 6"),
-        _ => return None,
-    };
-    Some(anyhow::anyhow!(
-        "`hd2sm {name}` is not implemented yet (planned for {phase}, see docs/02-plan.md §17)"
-    ))
 }
 
 #[cfg(test)]
@@ -507,15 +509,26 @@ mod tests {
     }
 
     #[test]
-    fn later_phases_say_so() {
-        let cli = Cli::try_parse_from(["hd2sm", "service", "install"]).expect("valid command line");
-        let error = planned(&cli.command).expect("not implemented yet");
-        let setup = Cli::try_parse_from(["hd2sm", "setup", "--apply"]).unwrap();
-        assert!(planned(&setup.command).is_none());
-        assert!(error.to_string().contains("Phase 6"));
-        let doctor = Cli::try_parse_from(["hd2sm", "doctor"]).unwrap();
-        assert!(planned(&doctor.command).is_none());
-        let run = Cli::try_parse_from(["hd2sm", "run"]).unwrap();
-        assert!(planned(&run.command).is_none());
+    fn autostart_commands() {
+        let cli = Cli::try_parse_from([
+            "hd2sm",
+            "autostart",
+            "install",
+            "--user",
+            "hd2sm",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Autostart(AutostartCommand::Install { user: Some(ref u), dry_run: true }) if u == "hd2sm"
+        ));
+        for sub in ["status", "remove", "start"] {
+            assert!(
+                Cli::try_parse_from(["hd2sm", "autostart", sub]).is_ok(),
+                "{sub}"
+            );
+        }
+        assert!(Cli::try_parse_from(["hd2sm", "service", "install"]).is_err());
     }
 }

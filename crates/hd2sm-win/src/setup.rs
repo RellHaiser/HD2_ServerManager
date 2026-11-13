@@ -13,11 +13,12 @@
 //!
 //! Off Windows every look answers "unknown" and every change fails.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use hd2sm_core::setup::{Account, FirewallRule, Security, SetupHost, StoredRule};
 
 use crate::probes;
+use crate::shell::{powershell, system32, tail};
 
 #[cfg(not(windows))]
 const NOT_WINDOWS: &str = "only on Windows";
@@ -35,55 +36,6 @@ pub fn is_elevated() -> Option<bool> {
     #[cfg(not(windows))]
     {
         None
-    }
-}
-
-fn system32() -> Result<PathBuf, String> {
-    probes::windows_dir()
-        .map(|dir| dir.join("System32"))
-        .ok_or_else(|| "no Windows folder".to_owned())
-}
-
-/// The last few lines of a program's output, for an error message.
-fn tail(output: &[u8]) -> String {
-    let text = String::from_utf8_lossy(output);
-    let lines: Vec<&str> = text
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
-    lines[lines.len().saturating_sub(3)..].join(" ")
-}
-
-/// Runs a fixed Windows PowerShell script with values in environment variables. The script prints its
-/// error message and exits 1 on failure.
-fn powershell(script: &str, values: &[(&str, &str)]) -> Result<(), String> {
-    let exe = system32()?.join(r"WindowsPowerShell\v1.0\powershell.exe");
-    let wrapped = format!(
-        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
-         try {{ {script}; exit 0 }} catch {{ [Console]::Out.WriteLine($_.Exception.Message); exit 1 }}"
-    );
-    let output = std::process::Command::new(&exe)
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &wrapped,
-        ])
-        .envs(values.iter().copied())
-        .output()
-        .map_err(|e| format!("{}: {e}", exe.display()))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        let message = tail(&output.stdout);
-        let message = if message.is_empty() {
-            tail(&output.stderr)
-        } else {
-            message
-        };
-        Err(format!("PowerShell: {message}"))
     }
 }
 
@@ -241,10 +193,11 @@ impl SetupHost for WinSetupHost {
                 ("HD2SM_RULE_PROGRAM", &program),
             ],
         )
+        .map(drop)
     }
 
     fn remove_firewall_rule(&self, name: &str) -> Result<(), String> {
-        powershell(REMOVE_RULE, &[("HD2SM_RULE_NAME", name)])
+        powershell(REMOVE_RULE, &[("HD2SM_RULE_NAME", name)]).map(drop)
     }
 
     fn restrict_folder(&self, path: &Path, account_sid: &str) -> Result<String, String> {

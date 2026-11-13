@@ -72,7 +72,6 @@ ipnet = "2.12"
 
 # Windows host layer: raw Win32 bindings (light to compile, plain C signatures)
 windows-sys = "0.61"
-windows-service = "0.8"
 sysinfo = "0.40"
 
 # tests

@@ -19,10 +19,13 @@
 //!   deleting links without unprotecting the base (Windows part in `win::links`).
 //! - [`packages`] — mod packages: unpacking a zip or copying a folder with every entry checked, writing a
 //!   zip for players (portable).
+//! - [`autostart`] — the Scheduled Task that starts `hd2sm run` at logon through `hd2smw.exe`: its XML
+//!   (portable) and registering, removing, starting and reading it (§14).
 //! - [`setup`] — `WinSetupHost`, what [`hd2sm_core::setup`] reads and changes on the host: DirectPlay
 //!   (DISM), the registry, the `hosts` file, firewall rules (read from the registry, made with the
 //!   NetSecurity cmdlets), accounts and folder permissions (§14).
 
+pub mod autostart;
 pub mod exe_profile;
 pub mod files;
 pub mod host_metrics;
@@ -31,6 +34,7 @@ pub mod mock;
 pub mod packages;
 pub mod probes;
 pub mod setup;
+mod shell;
 #[cfg(windows)]
 mod win;
 

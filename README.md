@@ -105,7 +105,13 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   folders (the servers write their join password there). `hd2sm setup --apply`, from an elevated prompt,
   makes the changes and checks each one; `doctor` shows the same checks. Not yet run with `--apply` on a
   real host.
-- **Next:** 6i, start at logon.
+- **Step 6i, start at logon:** `hd2sm autostart install` makes a Scheduled Task that starts
+  `hd2sm run` with this config when the account logs on, in its desktop session (the game servers need
+  one), without a console window and started again after an error (through `hd2smw.exe`, which comes
+  with `hd2sm.exe`). `autostart status` shows it, `remove` and `start` do what they say, `hd2sm stop`
+  stops hd2sm, and `install --dry-run` shows the task and has Task Scheduler check it. The real task has
+  not been created on this PC yet.
+- **Next:** 6j, the security review.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

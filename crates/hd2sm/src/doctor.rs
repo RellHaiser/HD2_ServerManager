@@ -118,6 +118,7 @@ impl HostDoctor {
         checks.extend(self.instance_volume_checks().await);
         checks.extend(self.admin_checks());
         checks.extend(self.setup_checks(&servers).await);
+        checks.push(crate::autostart::check(&self.settings).await);
         for server in &servers {
             checks.extend(self.server_checks(server).await);
         }

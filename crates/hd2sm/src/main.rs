@@ -4,6 +4,7 @@
 
 mod api;
 mod app;
+mod autostart;
 mod backups;
 mod base_commands;
 mod cli;
@@ -25,9 +26,6 @@ use clap::Parser;
 
 fn main() -> anyhow::Result<()> {
     let cli = cli::Cli::parse();
-    if let Some(error) = cli::planned(&cli.command) {
-        return Err(error);
-    }
     let settings = config::Settings::load(&cli.config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

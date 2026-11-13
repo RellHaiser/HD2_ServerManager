@@ -42,6 +42,7 @@ pub async fn dispatch(settings: Settings, command: Command) -> anyhow::Result<()
         Command::Stop => crate::stop::stop(&settings).await,
         Command::Doctor => crate::doctor::print(settings).await,
         Command::Setup { apply } => crate::setup::run(settings, apply).await,
+        Command::Autostart(command) => crate::autostart::run(&settings, command).await,
         Command::User(command) => {
             crate::user_commands::run(&app::open_store(&settings).await?, command).await
         }
@@ -60,7 +61,6 @@ pub async fn dispatch(settings: Settings, command: Command) -> anyhow::Result<()
             let store = app::open_store(&settings).await?;
             crate::mod_commands::run(&settings, &store, command).await
         }
-        other => Err(crate::cli::planned(&other).unwrap_or_else(|| anyhow!("unknown command"))),
     }
 }
 

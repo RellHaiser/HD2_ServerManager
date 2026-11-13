@@ -11,6 +11,11 @@ publish.workspace = true
 name = "hd2sm"
 path = "src/main.rs"
 
+# Runs hd2sm.exe without a console window for the task at logon (`hd2sm autostart`).
+[[bin]]
+name = "hd2smw"
+path = "src/bin/hd2smw.rs"
+
 [dependencies]
 hd2sm-core.workspace = true
 hd2sm-query.workspace = true
