@@ -86,7 +86,11 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   `{next_map}`, `{players}` and `{max_players}`, filled in when they are sent; a welcome message
   (Settings tab) greets each player by `{name}` once they are in the game, once a visit. A mistyped
   placeholder is refused when saved.
-- **Next:** 6e, servers on the admin site.
+- **Step 6e, servers on the admin site:** "Add a server" on the dashboard creates a stopped server
+  built from a base install, with a first profile (and `hd2sm server add … --base <name>` does the same
+  at the host). A stopped server's port changes on its Settings tab, where it can also be deleted
+  (password again, its name typed again), with its instance folder.
+- **Next:** 6f, retention settings.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

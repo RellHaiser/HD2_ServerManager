@@ -432,6 +432,11 @@ struct SettingsPage {
     whitelist: Vec<WhitelistRow>,
     /// The server's weekly maintenance windows.
     maintenance: Vec<ScheduleRow>,
+    port: u16,
+    /// May delete it (`servers.delete`).
+    can_delete: bool,
+    sudo_active: bool,
+    sudo_needs_code: bool,
 }
 
 pub(crate) struct WhitelistRow {
@@ -528,6 +533,16 @@ pub(crate) async fn settings(
     let policy = &s.policy;
     render(&SettingsPage {
         maintenance,
+        port: s.port.get(),
+        can_delete: me.can(
+            hd2sm_core::rbac::Permission::ServersDelete,
+            hd2sm_core::rbac::On::Installation,
+        ),
+        sudo_active: me
+            .session
+            .sudo_until
+            .is_some_and(|until| until > admin.now()),
+        sudo_needs_code: me.user.totp_enabled,
         page: PageMeta::signed_in(&me, &s.name, "/admin/"),
         slug: s.slug.clone(),
         tabs: super::Tabs::of(&me, server.id),

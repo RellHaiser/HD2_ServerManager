@@ -198,7 +198,8 @@ pub enum ExeArg {
 
 #[derive(Debug, Subcommand)]
 pub enum ServerCommand {
-    /// Register a server (stopped; give it a profile, then start it).
+    /// Register a server, stopped: built from a base install (`--base`: its own instance and a first
+    /// profile, as on the admin site), or run from a game folder (`--game-dir`: give it a profile).
     Add {
         /// URL name: lower-case letters, digits and dashes.
         slug: String,
@@ -207,9 +208,16 @@ pub enum ServerCommand {
         /// Game port; the server also uses port + 3 for status queries.
         #[arg(long)]
         port: u16,
+        /// The base install to build its instance from.
+        #[arg(
+            long,
+            conflicts_with = "game_dir",
+            required_unless_present = "game_dir"
+        )]
+        base: Option<String>,
         /// The game folder holding the server exe.
         #[arg(long)]
-        game_dir: PathBuf,
+        game_dir: Option<PathBuf>,
         #[arg(long, value_enum, default_value = "sabre")]
         exe: ExeArg,
     },
@@ -222,7 +230,7 @@ pub enum ServerCommand {
     Stop {
         slug: String,
     },
-    /// Delete a stopped server with its profiles, events and server bans.
+    /// Delete a stopped server with its profiles, events, server bans and instance folder.
     Remove {
         slug: String,
     },
@@ -422,6 +430,26 @@ mod tests {
             })
         ));
         assert_eq!(cli.config, PathBuf::from("hd2sm.toml"));
+        let built = Cli::try_parse_from([
+            "hd2sm", "server", "add", "coop", "--name", "Coop", "--port", "11001", "--base",
+            "Vanilla",
+        ])
+        .expect("from a base install");
+        assert!(matches!(
+            built.command,
+            Command::Server(ServerCommand::Add {
+                base: Some(_),
+                game_dir: None,
+                ..
+            })
+        ));
+        for args in [vec!["--base", "Vanilla", "--game-dir", "D:/x"], vec![]] {
+            let mut line = vec![
+                "hd2sm", "server", "add", "coop", "--name", "Coop", "--port", "11001",
+            ];
+            line.extend(args.iter());
+            assert!(Cli::try_parse_from(line).is_err(), "{args:?}");
+        }
     }
 
     #[test]

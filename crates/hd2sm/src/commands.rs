@@ -21,7 +21,9 @@ use crate::config::Settings;
 pub async fn dispatch(settings: Settings, command: Command) -> anyhow::Result<()> {
     match command {
         Command::Run => crate::run::run(settings).await,
-        Command::Server(command) => server(&app::open_store(&settings).await?, command).await,
+        Command::Server(command) => {
+            server(&settings, &app::open_store(&settings).await?, command).await
+        }
         Command::Profile(ProfileCommand::Template) => {
             print!("{}", profile_template()?);
             Ok(())
@@ -68,16 +70,56 @@ fn desired_text(desired: DesiredState) -> &'static str {
     }
 }
 
-async fn server(store: &Store, command: ServerCommand) -> anyhow::Result<()> {
+async fn server(settings: &Settings, store: &Store, command: ServerCommand) -> anyhow::Result<()> {
     match command {
+        ServerCommand::Add {
+            slug,
+            name,
+            port,
+            base: Some(base),
+            ..
+        } => {
+            let builder = hd2sm_web::instances::Builder::new(
+                settings.instances_dir.clone(),
+                settings.mods_dir.clone(),
+            );
+            let request = hd2sm_web::lifecycle::ServerRequest {
+                slug: slug.clone(),
+                name,
+                port,
+                base,
+            };
+            let (record, notes) =
+                hd2sm_web::lifecycle::create_server(store, &builder, request, Timestamp::now())
+                    .await?;
+            for note in notes {
+                println!("note: {note}");
+            }
+            println!(
+                "added {slug} (id {}), stopped; building its instance…",
+                record.id.0
+            );
+            let report = builder
+                .build(store, &record, false, |_, _| {})
+                .await
+                .map_err(|e| {
+                    anyhow!("{e} (the server is added: build it with hd2sm instance build {slug})")
+                })?;
+            println!(
+                "built {} files in {:.0} s. Next: hd2sm server start {slug}",
+                report.record.files, report.seconds
+            );
+        }
         ServerCommand::Add {
             slug,
             name,
             port,
             game_dir,
             exe,
+            ..
         } => {
             let port = GamePort::new(port).map_err(|e| anyhow!("{e}"))?;
+            let game_dir = game_dir.ok_or_else(|| anyhow!("give --base or --game-dir"))?;
             let mut new = NewServer::new(&slug, &name, port, game_dir);
             new.exe = match exe {
                 ExeArg::Sabre => ExeKind::SabreSquadron,
@@ -126,8 +168,16 @@ async fn server(store: &Store, command: ServerCommand) -> anyhow::Result<()> {
             if record.settings.desired != DesiredState::Stopped {
                 bail!("stop it first: hd2sm server stop {slug}");
             }
-            store.delete_server(record.id).await?;
+            let builder = hd2sm_web::instances::Builder::new(
+                settings.instances_dir.clone(),
+                settings.mods_dir.clone(),
+            );
+            let folder =
+                hd2sm_web::lifecycle::delete_server(store, Some(&builder), &record).await?;
             println!("removed {slug} with its profiles, events and server bans");
+            if let Some(folder) = folder {
+                println!("deleted its instance folder {}", folder.display());
+            }
         }
     }
     Ok(())

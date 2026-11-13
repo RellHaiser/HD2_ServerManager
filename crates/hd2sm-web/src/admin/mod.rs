@@ -16,6 +16,7 @@
 //! | `GET /admin/api/me/totp/new` · `POST /admin/api/me/totp` `{secret, code, password}` · `POST …/me/totp/disable` `{password}` | signed in |
 //! | `POST /admin/api/sudo` `{password, code}` | signed in; unlocks user management for 10 minutes |
 //! | `GET /admin/api/servers` · `GET /admin/api/servers/{slug}` · `…/players` | `server.view` (IPs: `players.view_ip`) |
+//! | `POST /admin/api/servers` `{slug, name, port, base}` · `DELETE /admin/api/servers/{slug}?confirm=<slug>` (see `lifecycle`) | `servers.create` · `servers.delete` + sudo |
 //! | `POST /admin/api/servers/{slug}/start` · `stop` · `restart` · `next-map` · `restart-round` | `server.control` |
 //! | `POST …/restart-when-empty` `{max_wait_minutes}` · `POST …/cancel-restart` (the pending one, or skip the next scheduled one) | `server.control` |
 //! | `POST /admin/api/restart-all` `{when_empty_minutes?}` (every server running a game, 30 s apart) | `server.control` on every server |
@@ -49,6 +50,7 @@ pub(crate) mod bans;
 mod base;
 pub(crate) mod config;
 pub(crate) mod instance;
+pub(crate) mod lifecycle;
 pub(crate) mod maintenance;
 pub(crate) mod mods;
 mod monitor;
@@ -313,10 +315,15 @@ pub fn router(admin: Arc<Admin>) -> Router {
             post(account::sign_out_others),
         )
         .route("/admin/api/sudo", post(account::sudo))
-        .route("/admin/api/servers", get(servers::list))
+        .route(
+            "/admin/api/servers",
+            get(servers::list).post(lifecycle::create),
+        )
         .route(
             "/admin/api/servers/{slug}",
-            get(servers::show).patch(config::update_server),
+            get(servers::show)
+                .patch(config::update_server)
+                .delete(lifecycle::delete),
         )
         .route(
             "/admin/api/servers/{slug}/profiles",

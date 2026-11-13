@@ -203,6 +203,8 @@ struct Dashboard {
     all_schedules: Option<Vec<super::config::ScheduleRow>>,
     /// Maintenance for every server, for those who may change it.
     every_maintenance: Option<EveryMaintenance>,
+    /// The form to add a server, for those who may (and when instances can be built).
+    add_server: Option<AddServer>,
     days: Vec<super::config::DayChoice>,
     /// The host's tiles, for users with `server.metrics` on every server.
     host: Option<HostTiles>,
@@ -235,6 +237,13 @@ impl HostTiles {
             },
         }
     }
+}
+
+pub(crate) struct AddServer {
+    /// Base installs to build from.
+    bases: Vec<String>,
+    /// A free port to suggest: ten above the highest in use.
+    port: u16,
 }
 
 pub(crate) struct EveryMaintenance {
@@ -284,9 +293,31 @@ pub(crate) async fn dashboard(State(admin): State<Arc<Admin>>, me: Viewer) -> Re
     } else {
         None
     };
+    let add_server =
+        if me.can(Permission::ServersCreate, On::Installation) && admin.builder().is_some() {
+            let bases = match admin.store().base_installs().await {
+                Ok(bases) => bases.into_iter().map(|b| b.name).collect(),
+                Err(error) => return error_page(Some(&me), error.into()),
+            };
+            let highest = admin
+                .store()
+                .servers()
+                .await
+                .unwrap_or_default()
+                .iter()
+                .map(|s| s.settings.port.get())
+                .max();
+            Some(AddServer {
+                bases,
+                port: highest.map_or(11001, |p| p.saturating_add(10).min(65532)),
+            })
+        } else {
+            None
+        };
     match cards(&admin, &me).await {
         Ok(cards) => render(&Dashboard {
             page: PageMeta::signed_in(&me, "Servers", "/admin/"),
+            add_server,
             cards,
             restart_all: me.can(Permission::ServerControl, On::EveryServer),
             all_schedules,

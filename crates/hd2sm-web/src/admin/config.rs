@@ -537,6 +537,8 @@ async fn changed(admin: &Admin) -> ApiResult<()> {
 #[derive(Deserialize)]
 pub struct ServerPatch {
     name: Option<String>,
+    /// Only while the server is stopped.
+    port: Option<u16>,
     /// Shown after the ban reason in game; empty removes it.
     appeal_hint: Option<String>,
 }
@@ -551,6 +553,24 @@ pub async fn update_server(
     if let Some(name) = patch.name {
         server.settings.name = name.trim().to_owned();
     }
+    if let Some(port) = patch.port {
+        let port = hd2sm_core::model::GamePort::new(port)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        if port != server.settings.port {
+            let running = admin
+                .backend()
+                .snapshot(server.id)
+                .await
+                .is_some_and(|s| s.pid.is_some());
+            if running || server.settings.desired == hd2sm_core::model::DesiredState::Running {
+                return Err(ApiError::conflict(
+                    "the port changes only while the server is stopped: stop it first",
+                ));
+            }
+            crate::lifecycle::check_host_ports(port).map_err(super::lifecycle::api_error)?;
+            server.settings.port = port;
+        }
+    }
     if let Some(hint) = patch.appeal_hint {
         let hint = hint.trim();
         if hint.chars().count() > 43 {
@@ -560,8 +580,11 @@ pub async fn update_server(
         }
         server.settings.appeal_hint = (!hint.is_empty()).then(|| hint.to_owned());
     }
-    let detail =
-        json!({ "name": server.settings.name, "appeal_hint": server.settings.appeal_hint });
+    let detail = json!({
+        "name": server.settings.name,
+        "port": server.settings.port.get(),
+        "appeal_hint": server.settings.appeal_hint,
+    });
     save(&admin, &me, server, "server.update", detail).await
 }
 

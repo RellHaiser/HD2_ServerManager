@@ -397,6 +397,13 @@ fn cases(w: &World) -> Vec<Case> {
             None,
             Perm(P::InstallSettings, Installation),
         ),
+        // Deleting a server is checked in tests/lifecycle.rs (it has to be stopped).
+        case(
+            "POST",
+            "/admin/api/servers",
+            Some(json!({ "slug": "charlie", "name": "Charlie", "port": 29011, "base": "Vanilla" })),
+            Perm(P::ServersCreate, Installation),
+        ),
         case(
             "POST",
             "/admin/api/maintenance",

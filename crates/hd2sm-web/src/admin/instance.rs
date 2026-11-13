@@ -337,6 +337,18 @@ pub async fn rebuild(
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
+/// Starts the job that builds a new server's instance (it is stopped: nothing to stop or start).
+pub(crate) fn start_build(admin: &Arc<Admin>, server: ServerRecord, by: String) -> ApiResult<Job> {
+    let builder = builder(admin)?;
+    let job = Job::new(JobKind::Rebuild, JobState::Building, by, admin.now());
+    admin
+        .jobs()
+        .begin(server.id, job.clone())
+        .map_err(|j| busy(&j))?;
+    tokio::spawn(run_rebuild(admin.clone(), builder, server, None));
+    Ok(job)
+}
+
 fn waiting_message(now: Timestamp, wait: Duration) -> String {
     let deadline = jiff::SignedDuration::try_from(wait)
         .ok()

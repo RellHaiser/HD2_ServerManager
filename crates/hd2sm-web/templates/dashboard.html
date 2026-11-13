@@ -17,6 +17,27 @@
 <div id="servers" hx-get="/admin/f/servers" hx-trigger="every 30s, refresh" hx-swap="innerHTML">
 {% include "f_cards.html" %}
 </div>
+{% if let Some(add) = add_server %}
+<section class="panel" id="add-server">
+  <h2>Add a server</h2>
+  {% if add.bases.is_empty() %}
+  <p class="hint">A new server is built from a base install: register one on the host first (<code>hd2sm base add &lt;name&gt; &lt;folder&gt;</code>).</p>
+  {% else %}
+  <p class="hint">It gets its own game folder built from the base install, and a first profile (Profiles tab) to change before starting it.</p>
+  <form class="stack" hx-post="/admin/api/servers" hx-swap="none" data-then="reload" data-done="Added; its game folder is being built (Instance tab).">
+    <div class="fields">
+      <label>URL name <input name="slug" pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" maxlength="40" required autocomplete="off">
+        <span class="hint">lower-case letters, digits and dashes</span></label>
+      <label>Name <input name="name" maxlength="64" required autocomplete="off"></label>
+      <label>Game port <input name="port" type="number" min="1024" max="65532" value="{{ add.port }}" required>
+        <span class="hint">and the next three</span></label>
+      <label>Base install <select name="base">{% for b in add.bases %}<option>{{ b }}</option>{% endfor %}</select></label>
+    </div>
+    <div><button class="primary">Add the server</button></div>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 {% if restart_all || all_schedules.is_some() %}
 <section class="panel">
   <h2>Restart every server</h2>

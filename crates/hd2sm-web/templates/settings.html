@@ -8,11 +8,13 @@
     <h2>Name and ban appeals</h2>
     <form class="stack" hx-patch="/admin/api/servers/{{ slug }}" hx-swap="none" data-done="Saved." data-then="reload">
       <label>Name in hd2sm <input name="name" value="{{ name }}" maxlength="64" required autocomplete="off"></label>
+      <label>Game port <input name="port" type="number" min="1024" max="65532" value="{{ port }}" required>
+        <span class="hint">It also uses the next three ports. Changes only while the server is stopped.</span></label>
       <label>Appeal hint <input name="appeal_hint" value="{{ appeal_hint }}" maxlength="43" placeholder="Appeal: discord.gg/…" data-send-empty autocomplete="off">
         <span class="hint">Shown to banned players after the reason; empty for none.</span></label>
       <div><button class="primary">Save</button></div>
     </form>
-    <p class="hint">The port, exe and game folder are changed with <code>hd2sm server</code> on the host.</p>
+    <p class="hint">The exe and game folder are changed with <code>hd2sm server</code> on the host; the game folder of a server built from a base install is its instance (Instance tab).</p>
   </section>
 
   <section class="panel">
@@ -116,4 +118,23 @@
     <div><button class="primary">Save</button></div>
   </form>
 </section>
+{% if can_delete %}
+<section class="panel" id="delete">
+  <h2>Delete this server</h2>
+  <p class="hint">Deletes its profiles, events, server bans, public page and maintenance settings, and its instance folder. It must be stopped. A backup brings the records back, not the folder.</p>
+  {% if !sudo_active %}
+  <p>Deleting a server needs your password{% if sudo_needs_code %} and a code{% endif %} again; it then works for 10 minutes.</p>
+  <form class="inline" hx-post="/admin/api/sudo" hx-swap="none" data-then="reload">
+    <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+    {% if sudo_needs_code %}<label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>{% endif %}
+    <button>Confirm</button>
+  </form>
+  {% else %}
+  <form class="inline" hx-delete="/admin/api/servers/{{ slug }}" hx-swap="none" data-then="go:/admin/" data-done="{{ slug }} was deleted.">
+    <label>Type <code>{{ slug }}</code> to confirm <input name="confirm" required autocomplete="off"></label>
+    <button class="danger">Delete {{ slug }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
 {% endblock %}

@@ -28,6 +28,7 @@ pub mod control;
 pub mod error;
 pub mod instances;
 pub mod jobs;
+pub mod lifecycle;
 pub mod listener;
 pub mod live;
 pub mod mods;
