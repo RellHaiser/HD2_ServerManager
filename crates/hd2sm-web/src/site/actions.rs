@@ -109,6 +109,14 @@ fn seconds_between(from: Timestamp, to: Timestamp) -> u64 {
     u64::try_from(to.duration_since(from).as_secs()).unwrap_or(0)
 }
 
+/// Seconds of maintenance left, as the snapshot says (`None`: not under maintenance).
+fn maintenance_left(snapshot: Option<&ServerSnapshot>, now: Timestamp) -> Option<u64> {
+    snapshot
+        .and_then(|s| s.maintenance_until)
+        .filter(|until| *until > now)
+        .map(|until| seconds_between(now, until).max(1))
+}
+
 pub(super) fn condition(state: ServerState) -> Condition {
     match state {
         ServerState::Running => Condition::Running,
@@ -130,6 +138,7 @@ pub(super) fn restart_facts(
     now: Timestamp,
 ) -> RestartFacts {
     RestartFacts {
+        maintenance: maintenance_left(snapshot, now),
         desired_running: server.settings.desired == DesiredState::Running
             && snapshot.is_some_and(|s| s.desired == DesiredState::Running),
         condition: snapshot.map_or(Condition::Stopped, |s| condition(s.state)),
@@ -148,6 +157,7 @@ pub(super) fn next_map_facts(
     now: Timestamp,
 ) -> NextMapFacts {
     NextMapFacts {
+        maintenance: maintenance_left(snapshot, now),
         condition: snapshot.map_or(Condition::Stopped, |s| condition(s.state)),
         players_now,
         players_in_table: snapshot

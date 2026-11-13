@@ -530,6 +530,8 @@ impl Store {
             })?;
             let profile = load_profile(c, sealer, profile_id)?.profile;
             let whitelist = crate::whitelist::load_whitelist(c, id)?;
+            let maintenance = crate::maintenance::load_maintenance(c, id)?
+                .with(&crate::maintenance::load_global_maintenance(c)?);
             let s = server.settings;
             Ok(ServerSpec {
                 id,
@@ -544,6 +546,7 @@ impl Store {
                 schedules: s.schedules,
                 appeal_hint: s.appeal_hint,
                 whitelist,
+                maintenance,
             })
         })
         .await

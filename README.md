@@ -78,7 +78,11 @@ guide). Phase 2 built the admin site in steps 2a–2f:
   on, and can be called off; a scheduled restart can be skipped. A rebuild can wait the same way. The
   dashboard restarts every running server one after another, 30 seconds apart, now or each once it is
   empty, and installation admins can schedule that.
-- **Next:** 6c, maintenance windows.
+- **Step 6c, maintenance windows:** put a server under maintenance for a while from its page, or every
+  week at set times (its Settings tab); the dashboard does the same for every server. Meanwhile the
+  watchdog only watches (a crashed server is started again when the maintenance ends), scheduled
+  restarts wait, and the public site says it is under maintenance and turns its buttons off.
+- **Next:** 6d, announcement placeholders and a welcome message.
 
 **Phase 5, the public site, is done** (steps in `docs/02-plan.md`, Phase 5):
 

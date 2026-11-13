@@ -198,6 +198,8 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         tracker: PlayerTracker::default(),
         scheduled: None,
         pending: None,
+        maintenance_until: None,
+        start_after_maintenance: false,
         implausible_reported: false,
         foreign_reply_reported: false,
     };
@@ -265,6 +267,10 @@ struct Actor<H: DsHost, Q> {
     /// The next scheduled restart and the schedule it comes from.
     scheduled: Option<(Timestamp, usize)>,
     pending: Option<Pending>,
+    /// Under maintenance until then.
+    maintenance_until: Option<Timestamp>,
+    /// It stopped during maintenance while meant to run: start it when the maintenance ends.
+    start_after_maintenance: bool,
     implausible_reported: bool,
     /// A reply from another server's query port was reported (once per process).
     foreign_reply_reported: bool,
@@ -597,6 +603,15 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 )
                 .await;
             }
+            _ if self.maintenance_until.is_some() => {
+                self.set_state(ServerState::Crashed);
+                if self.spec.desired == DesiredState::Running {
+                    self.start_after_maintenance = true;
+                    self.warn(
+                        "the server stopped during maintenance: it is started again when the maintenance ends",
+                    );
+                }
+            }
             _ => {
                 let reason = killed.unwrap_or(RestartReason::Crashed);
                 if self.crash_loop.record(now) {
@@ -619,7 +634,34 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         }
     }
 
+    /// Starts or ends maintenance as the windows and the end set by hand say.
+    fn check_maintenance(&mut self, now: Timestamp) {
+        let until = self.spec.maintenance.open_until(now, &self.env.time_zone);
+        match (self.maintenance_until, until) {
+            (None, Some(until)) => self.emit(EventKind::MaintenanceStarted { until }),
+            (Some(_), None) => {
+                self.emit(EventKind::MaintenanceEnded);
+                if std::mem::take(&mut self.start_after_maintenance)
+                    && self.spec.desired == DesiredState::Running
+                    && self.process.is_none()
+                    && self.next_start.is_none()
+                {
+                    self.emit(EventKind::Restarting {
+                        reason: RestartReason::Crashed,
+                        delay: Duration::ZERO,
+                    });
+                    self.next_start = Some((now, 1));
+                }
+            }
+            _ => {}
+        }
+        self.maintenance_until = until;
+        self.view.maintenance_until = until;
+    }
+
     async fn tick(&mut self) {
+        let now = self.now();
+        self.check_maintenance(now);
         if self.process.is_some()
             && let Some(Some(exit)) = self.call(|p| p.poll_exit()).await
         {
@@ -730,6 +772,8 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
 
     async fn tick_up(&mut self, now: Timestamp) {
         let policy = self.spec.policy.clone();
+        // During maintenance the watchdog only watches.
+        let watching = policy.watchdog && self.maintenance_until.is_none();
 
         if now >= self.next_query {
             self.next_query = after(now, policy.query_every);
@@ -752,7 +796,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                             silent.as_secs()
                         ));
                     }
-                    if policy.watchdog
+                    if watching
                         && policy
                             .hang_restart_after
                             .is_some_and(|limit| silent >= limit)
@@ -774,7 +818,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 let (percent, runaway) = self.cpu.observe(now, sample.cpu_time);
                 self.view.cpu_percent = percent;
                 self.view.process = Some(sample);
-                if runaway && policy.watchdog {
+                if runaway && watching {
                     return self.kill_for(RestartReason::CpuRunaway).await;
                 }
             }
@@ -785,7 +829,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             match self.call(|p| p.window_responding()).await {
                 Some(Some(false)) => {
                     let hung_since = *self.window_hung_since.get_or_insert(now);
-                    if policy.watchdog
+                    if watching
                         && policy
                             .window_hang_after
                             .is_some_and(|limit| since(now, hung_since) >= limit)
@@ -975,6 +1019,15 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
     }
 
     async fn tick_schedule(&mut self, now: Timestamp, players: u32) {
+        // Scheduled restarts wait for the end of maintenance; one an admin asked for does not.
+        if self.maintenance_until.is_some()
+            && self
+                .pending
+                .as_ref()
+                .is_none_or(|p| p.reason == RestartReason::Scheduled)
+        {
+            return;
+        }
         let first_warning = Duration::from_secs(COUNTDOWN[0].0.unsigned_abs());
         if self.pending.is_none()
             && let Some((at, index)) = self.scheduled
@@ -1194,6 +1247,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             self.spec.whitelist = spec.whitelist;
             self.tracker.set_access(self.spec.access());
         }
+        self.spec.maintenance = spec.maintenance;
         self.spec.name = spec.name.clone();
         self.view.name = spec.name;
         if spec.desired != self.spec.desired {

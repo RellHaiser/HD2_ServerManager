@@ -230,7 +230,33 @@ async fn world() -> World {
         let at = rig.now() + jiff::SignedDuration::from_hours(3);
         rig.fake
             .with_snapshot(server, |s| s.next_restart = Some(at));
+        rig.store()
+            .set_server_maintenance(
+                server,
+                hd2sm_core::schedule::Maintenance {
+                    windows: vec![hd2sm_core::schedule::MaintenanceWindow {
+                        days: hd2sm_core::schedule::Weekdays::EVERY_DAY,
+                        start: jiff::civil::time(3, 0, 0, 0),
+                        minutes: 60,
+                    }],
+                    until: None,
+                },
+                rig.now(),
+            )
+            .await
+            .unwrap();
     }
+    rig.store()
+        .set_global_maintenance(hd2sm_core::schedule::Maintenance {
+            windows: vec![hd2sm_core::schedule::MaintenanceWindow {
+                days: hd2sm_core::schedule::Weekdays::EVERY_DAY,
+                start: jiff::civil::time(3, 0, 0, 0),
+                minutes: 60,
+            }],
+            until: None,
+        })
+        .await
+        .unwrap();
     rig.store()
         .set_setting(
             "restart_all",
@@ -364,6 +390,36 @@ fn cases(w: &World) -> Vec<Case> {
             "/admin/api/restart-all",
             Some(json!({})),
             Perm(P::ServerControl, EveryServer),
+        ),
+        case(
+            "GET",
+            "/admin/api/maintenance",
+            None,
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "POST",
+            "/admin/api/maintenance",
+            Some(json!({ "minutes": 30 })),
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "DELETE",
+            "/admin/api/maintenance",
+            None,
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "POST",
+            "/admin/api/maintenance/windows",
+            Some(json!({ "days": ["sunday"], "start": "02:00", "minutes": 90 })),
+            Perm(P::InstallSettings, Installation),
+        ),
+        case(
+            "DELETE",
+            "/admin/api/maintenance/windows/0",
+            None,
+            Perm(P::InstallSettings, Installation),
         ),
         case(
             "GET",
@@ -629,6 +685,38 @@ fn cases(w: &World) -> Vec<Case> {
             Some(json!({ "max_wait_minutes": 30 })),
             Perm(P::ServerControl, target),
         ));
+        cases.extend([
+            case(
+                "GET",
+                format!("{server}/maintenance"),
+                None,
+                Perm(P::ServerConfig, target),
+            ),
+            case(
+                "POST",
+                format!("{server}/maintenance"),
+                Some(json!({ "minutes": 30 })),
+                Perm(P::ServerControl, target),
+            ),
+            case(
+                "DELETE",
+                format!("{server}/maintenance"),
+                None,
+                Perm(P::ServerControl, target),
+            ),
+            case(
+                "POST",
+                format!("{server}/maintenance/windows"),
+                Some(json!({ "days": ["sunday"], "start": "02:00", "minutes": 90 })),
+                Perm(P::ServerConfig, target),
+            ),
+            case(
+                "DELETE",
+                format!("{server}/maintenance/windows/0"),
+                None,
+                Perm(P::ServerConfig, target),
+            ),
+        ]);
     }
     cases
 }

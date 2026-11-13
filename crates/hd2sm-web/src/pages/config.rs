@@ -429,6 +429,8 @@ struct SettingsPage {
     days: Vec<DayChoice>,
     w: WatchdogForm,
     whitelist: Vec<WhitelistRow>,
+    /// The server's weekly maintenance windows.
+    maintenance: Vec<ScheduleRow>,
 }
 
 pub(crate) struct WhitelistRow {
@@ -507,11 +509,24 @@ pub(crate) async fn settings(
             .collect(),
         Err(error) => return error_page(Some(&me), error.into()),
     };
+    let maintenance = match admin.store().server_maintenance(server.id).await {
+        Ok(maintenance) => maintenance
+            .windows
+            .iter()
+            .enumerate()
+            .map(|(index, window)| ScheduleRow {
+                index,
+                text: crate::admin::maintenance::window_text(window),
+            })
+            .collect(),
+        Err(error) => return error_page(Some(&me), error.into()),
+    };
     let s = &server.settings;
     let optional =
         |d: Option<std::time::Duration>| d.map(|d| d.as_secs().to_string()).unwrap_or_default();
     let policy = &s.policy;
     render(&SettingsPage {
+        maintenance,
         page: PageMeta::signed_in(&me, &s.name, "/admin/"),
         slug: s.slug.clone(),
         tabs: super::Tabs::of(&me, server.id),

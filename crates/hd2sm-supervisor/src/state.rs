@@ -121,6 +121,8 @@ pub struct ServerSnapshot {
     pub next_restart: Option<Timestamp>,
     /// A restart waiting for its time or for the server to empty.
     pub pending_restart: Option<PendingRestartView>,
+    /// Under maintenance until then: the watchdog and scheduled restarts wait (`None`: not).
+    pub maintenance_until: Option<Timestamp>,
     pub next_start: Option<Timestamp>,
     pub crashes_recent: u32,
     pub last_error: Option<String>,
@@ -148,6 +150,7 @@ impl ServerSnapshot {
             settings_need_restart: false,
             next_restart: None,
             pending_restart: None,
+            maintenance_until: None,
             next_start: None,
             crashes_recent: 0,
             last_error: None,
@@ -261,6 +264,11 @@ pub enum EventKind {
         reason: RestartReason,
         at: Timestamp,
     },
+    /// Maintenance began: the watchdog and scheduled restarts wait until `until`.
+    MaintenanceStarted {
+        until: Timestamp,
+    },
+    MaintenanceEnded,
 }
 
 impl EventKind {
@@ -286,6 +294,8 @@ impl EventKind {
             Self::RestartPlanned { .. } => "restart_planned",
             Self::RestartWaiting { .. } => "restart_waiting",
             Self::RestartCancelled { .. } => "restart_cancelled",
+            Self::MaintenanceStarted { .. } => "maintenance_started",
+            Self::MaintenanceEnded => "maintenance_ended",
         }
     }
 }

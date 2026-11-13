@@ -543,3 +543,33 @@ async fn the_page_and_json_show_what_is_offered() {
     assert!(!page.body.contains("Not done"));
     assert!(!page.body.contains("<script>"));
 }
+
+#[tokio::test]
+async fn nothing_during_maintenance_and_the_page_says_so() {
+    let site = Site::new(both()).await;
+    let until = site.rig.now() + SignedDuration::from_mins(40);
+    site.rig
+        .fake
+        .with_snapshot(site.rig.alpha, |s| s.maintenance_until = Some(until));
+    let answer = site.post("alpha", "next-map", VISITOR).await;
+    assert_eq!(
+        answer.location,
+        "/s/alpha?result=maintenance&n=2400#actions"
+    );
+    let page = site.get("/s/alpha?result=maintenance&n=2400").await.body;
+    assert!(
+        page.contains("Not done. The server is under maintenance: try again in 40 minutes."),
+        "{page}"
+    );
+    assert!(page.contains(
+        "Under maintenance: the admins are working on this server, about 40 minutes left."
+    ));
+    let overview = site.get("/").await.body;
+    assert!(overview.contains("badge maintenance"));
+    let json = site.get("/api/public/servers/alpha").await.body;
+    assert!(
+        json.contains("\"maintenance_until\":\"2026-11-11T12:40:00Z\""),
+        "{json}"
+    );
+    assert!(site.sent().is_empty());
+}

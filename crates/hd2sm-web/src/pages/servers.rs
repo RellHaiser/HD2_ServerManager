@@ -42,6 +42,8 @@ pub(crate) struct Card {
     pub running_game: bool,
     /// The call-off button's label, when a restart is pending or scheduled.
     pub cancel: Option<&'static str>,
+    /// Under maintenance now.
+    pub in_maintenance: bool,
 }
 
 /// A pending restart in words.
@@ -114,6 +116,7 @@ fn card(me: &SignedIn, server: &ServerView, now: Timestamp) -> Card {
         can_control: me.can(Permission::ServerControl, On::Server(server.id)),
         running_game: false,
         cancel: None,
+        in_maintenance: false,
     };
     let Some(live) = &server.live else {
         card.can_control = false;
@@ -156,6 +159,14 @@ fn card(me: &SignedIn, server: &ServerView, now: Timestamp) -> Card {
     if let Some(error) = &live.last_error {
         card.notes.push(error.clone());
     }
+    if let Some(until) = live.maintenance_until.filter(|until| *until > now) {
+        card.in_maintenance = true;
+        card.notes.push(format!(
+            "Under maintenance until {}: the watchdog and scheduled restarts wait, and the public site's \
+             actions are off",
+            super::format::when(until)
+        ));
+    }
     match &live.pending_restart {
         Some(pending) => {
             card.notes.push(pending_text(pending, now));
@@ -190,6 +201,8 @@ struct Dashboard {
     restart_all: bool,
     /// The global restart schedules, for those who may change them.
     all_schedules: Option<Vec<super::config::ScheduleRow>>,
+    /// Maintenance for every server, for those who may change it.
+    every_maintenance: Option<EveryMaintenance>,
     days: Vec<super::config::DayChoice>,
     /// The host's tiles, for users with `server.metrics` on every server.
     host: Option<HostTiles>,
@@ -224,7 +237,35 @@ impl HostTiles {
     }
 }
 
+pub(crate) struct EveryMaintenance {
+    windows: Vec<super::config::ScheduleRow>,
+    /// The end set by hand, while ahead.
+    until: Option<String>,
+}
+
 pub(crate) async fn dashboard(State(admin): State<Arc<Admin>>, me: Viewer) -> Response {
+    let every_maintenance = if me.can(Permission::InstallSettings, On::Installation) {
+        match admin.store().global_maintenance().await {
+            Ok(every) => Some(EveryMaintenance {
+                windows: every
+                    .windows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, window)| super::config::ScheduleRow {
+                        index,
+                        text: crate::admin::maintenance::window_text(window),
+                    })
+                    .collect(),
+                until: every
+                    .until
+                    .filter(|until| *until > admin.now())
+                    .map(super::format::when),
+            }),
+            Err(error) => return error_page(Some(&me), error.into()),
+        }
+    } else {
+        None
+    };
     let all_schedules = if me.can(Permission::InstallSettings, On::Installation) {
         match crate::admin::restart_all::settings(admin.store()).await {
             Ok(settings) => Some(
@@ -249,6 +290,7 @@ pub(crate) async fn dashboard(State(admin): State<Arc<Admin>>, me: Viewer) -> Re
             cards,
             restart_all: me.can(Permission::ServerControl, On::EveryServer),
             all_schedules,
+            every_maintenance,
             days: super::config::day_choices(),
             host: me
                 .can(Permission::ServerMetrics, On::EveryServer)

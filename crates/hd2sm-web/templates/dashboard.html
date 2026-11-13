@@ -43,4 +43,23 @@
   {% endif %}
 </section>
 {% endif %}
+{% if let Some(every) = every_maintenance %}
+<section class="panel" id="maintenance">
+  <h2>Maintenance on every server</h2>
+  <p class="hint">Besides each server's own (its Settings tab). The watchdog only watches, scheduled restarts wait, and the public site's actions are off.</p>
+  <div class="actions" data-then="reload">
+    {% if let Some(until) = every.until %}
+    <span>Under maintenance until {{ until }}.</span>
+    <button hx-delete="/admin/api/maintenance" hx-swap="none" data-done="Ended (weekly windows still apply).">End maintenance</button>
+    {% else %}
+    <form class="inline" hx-post="/admin/api/maintenance" hx-swap="none" data-done="Every server is under maintenance.">
+      <label>for <input name="minutes" type="number" min="1" max="1440" value="60" class="narrow"> min</label>
+      <button>Start maintenance on every server</button>
+    </form>
+    {% endif %}
+  </div>
+  <h3>Every week</h3>
+  {% call m::window_list(every.windows, "/admin/api/maintenance/windows", days) %}{% endcall %}
+</section>
+{% endif %}
 {% endblock %}

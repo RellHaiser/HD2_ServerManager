@@ -255,6 +255,8 @@ pub enum Refusal {
     Limit { seconds_left: u64 },
     /// The server did not answer the check made for this request.
     NoAnswer,
+    /// Under maintenance: its admins are working on it.
+    Maintenance { seconds_left: u64 },
 }
 
 fn wait(seconds: u64) -> String {
@@ -295,6 +297,10 @@ impl Refusal {
                 wait(*seconds_left)
             ),
             Self::NoAnswer => "The server did not answer: try again in a moment.".into(),
+            Self::Maintenance { seconds_left } => format!(
+                "The server is under maintenance: try again in {}.",
+                wait(*seconds_left)
+            ),
         }
     }
 
@@ -304,7 +310,8 @@ impl Refusal {
             Self::NotLongEnough { seconds_left }
             | Self::Cooldown { seconds_left }
             | Self::MapJustStarted { seconds_left }
-            | Self::Limit { seconds_left } => Some(*seconds_left),
+            | Self::Limit { seconds_left }
+            | Self::Maintenance { seconds_left } => Some(*seconds_left),
             Self::Players { count } => Some(u64::from(*count)),
             _ => None,
         }
@@ -328,6 +335,7 @@ impl Refusal {
             "map_just_started" => Self::MapJustStarted { seconds_left },
             "limit" => Self::Limit { seconds_left },
             "no_answer" => Self::NoAnswer,
+            "maintenance" => Self::Maintenance { seconds_left },
             _ => return None,
         })
     }
@@ -346,6 +354,7 @@ impl Refusal {
             Self::MapJustStarted { .. } => "map_just_started",
             Self::Limit { .. } => "limit",
             Self::NoAnswer => "no_answer",
+            Self::Maintenance { .. } => "maintenance",
         }
     }
 }
@@ -353,6 +362,8 @@ impl Refusal {
 /// What the restart gate looks at.
 #[derive(Debug, Clone, Copy)]
 pub struct RestartFacts {
+    /// Seconds of maintenance left (`None`: not under maintenance).
+    pub maintenance: Option<u64>,
     pub desired_running: bool,
     pub condition: Condition,
     /// Seconds since the last status reply, when unresponsive.
@@ -365,6 +376,9 @@ pub struct RestartFacts {
 pub fn restart_gate(settings: &SelfService, facts: &RestartFacts) -> Result<(), Refusal> {
     if !settings.restart {
         return Err(Refusal::Off);
+    }
+    if let Some(seconds_left) = facts.maintenance {
+        return Err(Refusal::Maintenance { seconds_left });
     }
     if !facts.desired_running {
         return Err(Refusal::NotMeantToRun);
@@ -396,6 +410,8 @@ pub fn restart_gate(settings: &SelfService, facts: &RestartFacts) -> Result<(), 
 /// What the next-map gate looks at.
 #[derive(Debug, Clone, Copy)]
 pub struct NextMapFacts {
+    /// Seconds of maintenance left (`None`: not under maintenance).
+    pub maintenance: Option<u64>,
     pub condition: Condition,
     /// Players in a status query taken for this request (`None`: no answer).
     pub players_now: Option<u32>,
@@ -411,6 +427,9 @@ pub struct NextMapFacts {
 pub fn next_map_gate(settings: &SelfService, facts: &NextMapFacts) -> Result<(), Refusal> {
     if !settings.next_map {
         return Err(Refusal::Off);
+    }
+    if let Some(seconds_left) = facts.maintenance {
+        return Err(Refusal::Maintenance { seconds_left });
     }
     if facts.condition != Condition::Running {
         return Err(Refusal::NotRunning);
@@ -455,6 +474,7 @@ mod tests {
     #[test]
     fn restart_only_for_a_hung_or_crashed_server_meant_to_run() {
         let facts = |desired_running, condition, unresponsive_for, since_last| RestartFacts {
+            maintenance: None,
             desired_running,
             condition,
             unresponsive_for,
@@ -505,11 +525,23 @@ mod tests {
             restart_gate(&s, &facts(true, Condition::Crashed, 0, Some(900))),
             Ok(())
         );
+        assert_eq!(
+            restart_gate(
+                &s,
+                &RestartFacts {
+                    maintenance: Some(1200),
+                    ..facts(true, Condition::Crashed, 0, None)
+                }
+            ),
+            Err(Refusal::Maintenance { seconds_left: 1200 }),
+            "not during maintenance"
+        );
     }
 
     #[test]
     fn next_map_only_on_an_empty_running_server() {
         let facts = |condition, players_now, players_in_table, map_for, since_last| NextMapFacts {
+            maintenance: None,
             condition,
             players_now,
             players_in_table,
@@ -588,6 +620,7 @@ mod tests {
             Refusal::MapJustStarted { seconds_left: 30 },
             Refusal::Limit { seconds_left: 3599 },
             Refusal::NoAnswer,
+            Refusal::Maintenance { seconds_left: 1800 },
         ] {
             assert_eq!(
                 Refusal::from_code(refusal.code(), refusal.number()),

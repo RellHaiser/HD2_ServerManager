@@ -8,6 +8,7 @@
   {% if p.server.password %}<span class="badge">password</span>{% endif %}{% if p.server.modded %}<span class="badge">modded</span>{% endif %}
   {% if !uptime.is_empty() %}<span class="muted">· up {{ uptime }}</span>{% endif %}
 </p>
+{% if let Some(left) = maintenance %}<p class="notice warn">Under maintenance: the admins are working on this server, {{ left }} left.</p>{% endif %}
 {% if let Some(address) = p.server.address %}<p>Connect to <span class="mono address">{{ address }}</span></p>{% endif %}
 
 {% for para in p.description %}

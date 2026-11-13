@@ -74,6 +74,24 @@ pub struct PublicServer {
     pub address: Option<String>,
     /// Hosting since (online or not answering).
     pub up_since: Option<Timestamp>,
+    /// Under maintenance until then.
+    pub maintenance_until: Option<Timestamp>,
+}
+
+impl PublicServer {
+    /// "about 45 minutes" of maintenance left (visitors are anywhere: no clock times).
+    pub fn maintenance_left(&self, now: Timestamp) -> Option<String> {
+        let until = self.maintenance_until.filter(|until| *until > now)?;
+        let seconds = u64::try_from(until.duration_since(now).as_secs()).unwrap_or(0);
+        let minutes = seconds.max(60).div_ceil(60);
+        Some(if minutes >= 120 {
+            format!("about {} hours", minutes.div_ceil(60))
+        } else if minutes == 1 {
+            "about a minute".to_owned()
+        } else {
+            format!("about {minutes} minutes")
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -328,6 +346,7 @@ impl Context<'_> {
             up_since: snapshot
                 .filter(|_| state.is_up())
                 .and_then(|s| s.hosting_since),
+            maintenance_until: snapshot.and_then(|s| s.maintenance_until),
         })
     }
 

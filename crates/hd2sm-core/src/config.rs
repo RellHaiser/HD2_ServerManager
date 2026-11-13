@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{DesiredState, ExeKind, GamePort, Profile, ServerId};
-use crate::schedule::RestartSchedule;
+use crate::schedule::{Maintenance, RestartSchedule};
 
 /// One managed server, as the supervisor runs it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -29,6 +29,9 @@ pub struct ServerSpec {
     /// The server's whitelist entries (enforced when the profile has `whitelist_only`).
     #[serde(default)]
     pub whitelist: Vec<crate::access::WhitelistEntry>,
+    /// Its maintenance windows with the installation's: the watchdog and scheduled restarts wait.
+    #[serde(default)]
+    pub maintenance: Maintenance,
 }
 
 impl ServerSpec {

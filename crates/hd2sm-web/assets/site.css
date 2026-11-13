@@ -100,3 +100,4 @@ button:disabled { background: transparent; color: var(--muted); border-color: va
 .notice.ok { border-left-color: var(--ok); }
 .notice.warn { border-left-color: var(--warn); }
 .notice.bad { border-left-color: var(--bad); }
+.badge.maintenance { border-color: var(--warn); color: var(--warn); }

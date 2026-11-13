@@ -512,6 +512,8 @@ fn uptime(since: Option<Timestamp>, now: Timestamp) -> String {
 struct Card {
     s: PublicServer,
     uptime: String,
+    /// Maintenance left, in words.
+    maintenance: Option<String>,
 }
 
 #[derive(Template)]
@@ -566,6 +568,8 @@ struct ServerPage {
     title: String,
     p: Arc<PublicServerPage>,
     uptime: String,
+    /// Maintenance left, in words.
+    maintenance: Option<String>,
     chart: Option<Chart>,
     buttons: Vec<ActionButton>,
     note: Option<actions::ResultNote>,
@@ -605,6 +609,7 @@ async fn overview_page(State(public): State<Arc<Public>>) -> Response {
             .iter()
             .map(|s| Card {
                 uptime: uptime(s.up_since, now),
+                maintenance: s.maintenance_left(now),
                 s: s.clone(),
             })
             .collect(),
@@ -652,6 +657,7 @@ async fn server_page(
             let mut response = html(&ServerPage {
                 title: public.config.title.clone(),
                 uptime: uptime(page.server.up_since, now),
+                maintenance: page.server.maintenance_left(now),
                 chart: chart(&page, now),
                 p: page,
                 buttons,

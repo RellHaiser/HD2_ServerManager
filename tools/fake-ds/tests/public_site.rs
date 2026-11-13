@@ -247,6 +247,7 @@ async fn public_self_service_against_fake_ds() {
                 schedules: Vec::new(),
                 appeal_hint: None,
                 whitelist: Vec::new(),
+                maintenance: Default::default(),
             },
             UdpProbe::default(),
             None,

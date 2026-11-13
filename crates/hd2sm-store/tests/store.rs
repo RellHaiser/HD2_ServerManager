@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 12);
+        assert_eq!(store.schema_version().await.unwrap(), 13);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 12);
+    assert_eq!(store.schema_version().await.unwrap(), 13);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 12
+            known: 13
         })
     ));
 }
@@ -1681,4 +1681,70 @@ async fn old_databases_are_read_and_copied_without_migrating() {
     let text = dir.path().join("text.sqlite");
     std::fs::write(&text, "not a database").unwrap();
     assert!(hd2sm_store::schema_version_of(&text).await.is_err());
+}
+
+#[tokio::test]
+async fn maintenance_is_each_servers_with_the_installations() {
+    use hd2sm_core::schedule::{Maintenance, MaintenanceWindow, Weekdays};
+
+    let store = memory().await;
+    let alpha = store.create_server(server("alpha", 11001)).await.unwrap();
+    let bravo = store.create_server(server("bravo", 11011)).await.unwrap();
+    assert_eq!(
+        store.server_maintenance(alpha.id).await.unwrap(),
+        Maintenance::default()
+    );
+    let window = MaintenanceWindow {
+        days: Weekdays::EVERY_DAY,
+        start: jiff::civil::time(4, 0, 0, 0),
+        minutes: 60,
+    };
+    store
+        .set_server_maintenance(
+            alpha.id,
+            Maintenance {
+                windows: vec![window.clone()],
+                until: None,
+            },
+            t(1),
+        )
+        .await
+        .unwrap();
+    store
+        .set_global_maintenance(Maintenance {
+            windows: Vec::new(),
+            until: Some(t(5000)),
+        })
+        .await
+        .unwrap();
+    let bad = Maintenance {
+        windows: vec![MaintenanceWindow {
+            minutes: 0,
+            ..window.clone()
+        }],
+        until: None,
+    };
+    assert!(
+        store
+            .set_server_maintenance(alpha.id, bad, t(2))
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .set_server_maintenance(ServerId(99), Maintenance::default(), t(2))
+            .await
+            .is_err()
+    );
+    for (id, windows) in [(alpha.id, 1), (bravo.id, 0)] {
+        let profile = store.create_profile(id, profile("Main")).await.unwrap().id;
+        store.set_active_profile(id, profile).await.unwrap();
+        let spec = store.server_spec(id).await.unwrap();
+        assert_eq!(spec.maintenance.windows.len(), windows);
+        assert_eq!(
+            spec.maintenance.until,
+            Some(t(5000)),
+            "the installation's too"
+        );
+    }
 }

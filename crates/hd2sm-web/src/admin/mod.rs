@@ -20,6 +20,9 @@
 //! | `POST …/restart-when-empty` `{max_wait_minutes}` · `POST …/cancel-restart` (the pending one, or skip the next scheduled one) | `server.control` |
 //! | `POST /admin/api/restart-all` `{when_empty_minutes?}` (every server running a game, 30 s apart) | `server.control` on every server |
 //! | `GET/POST /admin/api/restart-all/schedules` · `DELETE …/schedules/{index}` (see `restart_all`) | `install.settings` |
+//! | `GET …/servers/{slug}/maintenance` · `POST/DELETE …/maintenance/windows` / `{index}` (see `maintenance`) | `server.config` |
+//! | `POST …/servers/{slug}/maintenance` `{minutes}` · `DELETE …/maintenance` | `server.control` |
+//! | `GET/POST/DELETE /admin/api/maintenance` · `POST /admin/api/maintenance/windows` · `DELETE …/{index}` (every server) | `install.settings` |
 //! | `POST …/chat` `{text}` · `POST …/console` `{line}` | `server.chat` · `server.console` |
 //! | `POST …/players/{slot}/kick` | `players.kick` |
 //! | `GET …/events` · `GET /admin/api/events` | `server.logs` (on every server for the latter) |
@@ -46,6 +49,7 @@ pub(crate) mod bans;
 mod base;
 pub(crate) mod config;
 pub(crate) mod instance;
+pub(crate) mod maintenance;
 pub(crate) mod mods;
 mod monitor;
 pub mod players;
@@ -391,6 +395,34 @@ pub fn router(admin: Arc<Admin>) -> Router {
             post(servers::cancel_restart),
         )
         .route("/admin/api/restart-all", post(restart_all::restart_all))
+        .route(
+            "/admin/api/servers/{slug}/maintenance",
+            get(maintenance::show)
+                .post(maintenance::start)
+                .delete(maintenance::end),
+        )
+        .route(
+            "/admin/api/servers/{slug}/maintenance/windows",
+            post(maintenance::add_window),
+        )
+        .route(
+            "/admin/api/servers/{slug}/maintenance/windows/{index}",
+            delete(maintenance::remove_window),
+        )
+        .route(
+            "/admin/api/maintenance",
+            get(maintenance::show_every)
+                .post(maintenance::start_every)
+                .delete(maintenance::end_every),
+        )
+        .route(
+            "/admin/api/maintenance/windows",
+            post(maintenance::add_window_every),
+        )
+        .route(
+            "/admin/api/maintenance/windows/{index}",
+            delete(maintenance::remove_window_every),
+        )
         .route(
             "/admin/api/restart-all/schedules",
             get(restart_all::schedules).post(restart_all::add_schedule),

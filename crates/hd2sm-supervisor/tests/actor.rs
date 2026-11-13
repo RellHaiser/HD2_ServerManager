@@ -142,6 +142,7 @@ impl Rig {
             schedules: Vec::new(),
             appeal_hint: None,
             whitelist: Vec::new(),
+            maintenance: Default::default(),
         }
     }
 
@@ -1046,4 +1047,107 @@ async fn a_restart_for_later_waits_for_its_time() {
             .iter()
             .any(|e| matches!(e, EventKind::Warning { .. }))
     );
+}
+
+fn maintenance_for(rig: &Rig, minutes: i64) -> hd2sm_core::schedule::Maintenance {
+    hd2sm_core::schedule::Maintenance {
+        windows: Vec::new(),
+        until: Some(rig.clock.now() + SignedDuration::from_mins(minutes)),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crash_during_maintenance_waits_for_its_end() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    let until = rig.clock.now() + SignedDuration::from_mins(10);
+    spec.maintenance = maintenance_for(&rig, 10);
+    rig.add(spec).await;
+    run_for(5).await;
+    assert_eq!(rig.handle().snapshot().maintenance_until, Some(until));
+    assert!(
+        rig.events()
+            .iter()
+            .any(|e| matches!(e, EventKind::MaintenanceStarted { until: u } if *u == until))
+    );
+    rig.crash(3);
+    run_for(120).await;
+    assert_eq!(
+        (rig.launches(), rig.state()),
+        (1, ServerState::Crashed),
+        "not restarted during maintenance"
+    );
+    run_for(8 * 60).await;
+    let events = rig.events();
+    assert!(events.contains(&EventKind::MaintenanceEnded), "{events:?}");
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+    assert_eq!(rig.handle().snapshot().maintenance_until, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_hung_server_is_left_alone_until_maintenance_ends() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.maintenance = maintenance_for(&rig, 10);
+    rig.add(spec).await;
+    rig.world.set(|w| w.silent = true);
+    run_for(300).await;
+    assert_eq!(
+        rig.state(),
+        ServerState::Unresponsive,
+        "seen, but not ended"
+    );
+    assert_eq!(rig.launches(), 1);
+    let first = rig.last_pid();
+    assert!(!rig.host.server(first).unwrap().terminated);
+    run_for(310).await;
+    assert!(
+        rig.host.server(first).unwrap().terminated,
+        "ended once the maintenance was over"
+    );
+    rig.world.set(|w| w.silent = false);
+    run_for(20).await;
+    assert_eq!((rig.launches(), rig.state()), (2, ServerState::Running));
+}
+
+#[tokio::test(start_paused = true)]
+async fn scheduled_restarts_wait_for_the_end_of_maintenance() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.schedules = vec![RestartSchedule {
+        rule: ScheduleRule::Daily {
+            at: jiff::civil::time(12, 30, 0, 0),
+            days: hd2sm_core::schedule::Weekdays::EVERY_DAY,
+        },
+        wait_for_empty_minutes: None,
+        announce: true,
+    }];
+    // A weekly window: Wednesdays 12:20–12:45 (the clock starts on Wednesday 11 November, 12:00 UTC).
+    spec.maintenance = hd2sm_core::schedule::Maintenance {
+        windows: vec![hd2sm_core::schedule::MaintenanceWindow {
+            days: hd2sm_core::schedule::Weekdays::of(&[jiff::civil::Weekday::Wednesday]),
+            start: jiff::civil::time(12, 20, 0, 0),
+            minutes: 25,
+        }],
+        until: None,
+    };
+    rig.add(spec).await;
+    run_for(35 * 60).await;
+    assert_eq!(rig.launches(), 1, "12:35: still waiting");
+    assert!(rig.handle().snapshot().maintenance_until.is_some());
+    run_for(12 * 60).await;
+    assert_eq!(
+        (rig.launches(), rig.state()),
+        (2, ServerState::Running),
+        "restarted after 12:45"
+    );
+
+    // One an admin asks for goes ahead, maintenance or not.
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.maintenance = maintenance_for(&rig, 30);
+    rig.add(spec).await;
+    rig.send(when_empty(&rig, 5));
+    run_for(10).await;
+    assert_eq!(rig.launches(), 2);
 }

@@ -18,7 +18,7 @@
   </div>
   <div class="row detail">
     <span>{% if let Some(address) = c.s.address %}<span class="mono">{{ address }}</span>{% endif %}</span>
-    <span>{% if c.s.password %}<span class="badge">password</span>{% endif %}{% if c.s.modded %}<span class="badge">modded</span>{% endif %}{% if !c.uptime.is_empty() %}<span class="muted">up {{ c.uptime }}</span>{% endif %}</span>
+    <span>{% if c.maintenance.is_some() %}<span class="badge maintenance">maintenance</span>{% endif %}{% if c.s.password %}<span class="badge">password</span>{% endif %}{% if c.s.modded %}<span class="badge">modded</span>{% endif %}{% if !c.uptime.is_empty() %}<span class="muted">up {{ c.uptime }}</span>{% endif %}</span>
   </div>
 </a>
 {% endfor %}

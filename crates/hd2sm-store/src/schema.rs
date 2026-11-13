@@ -291,6 +291,15 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     CREATE INDEX public_actions_by_server ON public_actions (server_id, action, at);
     CREATE INDEX public_actions_by_ip ON public_actions (ip_hash, at);
     "#,
+    // 13: each server's maintenance windows and end set by hand (Phase 6c); the installation's are a
+    // setting.
+    r#"
+    CREATE TABLE server_maintenance (
+        server_id  INTEGER PRIMARY KEY REFERENCES servers (id) ON DELETE CASCADE,
+        data       TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

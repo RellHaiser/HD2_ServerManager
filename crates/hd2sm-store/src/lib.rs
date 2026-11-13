@@ -26,6 +26,7 @@ pub mod bans;
 pub mod base;
 pub mod events;
 pub mod instances;
+pub mod maintenance;
 pub mod metrics;
 pub mod mods;
 pub mod players;

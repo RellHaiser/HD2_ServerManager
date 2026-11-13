@@ -82,6 +82,8 @@ pub enum ScheduleError {
     ZeroInterval,
     #[error("a maintenance window must last between 1 minute and 7 days")]
     BadWindowLength,
+    #[error("at most {0} maintenance windows")]
+    TooManyWindows(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,27 +308,83 @@ impl MaintenanceWindow {
     /// Whether `now` falls in a window that started on one of the chosen days (windows may run past
     /// midnight).
     pub fn contains(&self, now: Timestamp, tz: &TimeZone) -> bool {
+        self.open_until(now, tz).is_some()
+    }
+
+    /// The end of the window open at `now`, if one is (the latest, should two of its days overlap).
+    pub fn open_until(&self, now: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
         if self.validate().is_err() {
-            return false;
+            return None;
         }
         let length = SignedDuration::from_mins(i64::from(self.minutes));
         let mut date = now.to_zoned(tz.clone()).date();
+        let mut end = None;
         for _ in 0..=8 {
             if self.days.contains(date.weekday()) {
-                let Ok(start) = date.to_datetime(self.start).to_zoned(tz.clone()) else {
-                    return false;
-                };
+                let start = date.to_datetime(self.start).to_zoned(tz.clone()).ok()?;
                 let start = start.timestamp();
-                if start <= now && start.checked_add(length).is_ok_and(|end| now < end) {
-                    return true;
+                if let Ok(until) = start.checked_add(length)
+                    && start <= now
+                    && now < until
+                {
+                    end = end.max(Some(until));
                 }
             }
-            match date.yesterday() {
-                Ok(previous) => date = previous,
-                Err(_) => return false,
+            date = date.yesterday().ok()?;
+        }
+        end
+    }
+}
+
+/// When a server is under maintenance: weekly windows, and an end set by hand ("maintenance for an
+/// hour"). A server's own and the installation's are combined with [`Maintenance::with`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Maintenance {
+    pub windows: Vec<MaintenanceWindow>,
+    /// Under maintenance until then; `None` or past: not (by hand).
+    pub until: Option<Timestamp>,
+}
+
+impl Maintenance {
+    pub const MAX_WINDOWS: usize = 16;
+
+    pub fn validate(&self) -> Result<(), ScheduleError> {
+        if self.windows.len() > Self::MAX_WINDOWS {
+            return Err(ScheduleError::TooManyWindows(Self::MAX_WINDOWS));
+        }
+        self.windows
+            .iter()
+            .try_for_each(MaintenanceWindow::validate)
+    }
+
+    /// Both together: every window, and the later end set by hand.
+    pub fn with(&self, other: &Maintenance) -> Maintenance {
+        Maintenance {
+            windows: self.windows.iter().chain(&other.windows).cloned().collect(),
+            until: self.until.max(other.until),
+        }
+    }
+
+    /// Until when maintenance lasts at `now`, following windows (and the end set by hand) that run into
+    /// one another; `None` when it is not under maintenance.
+    pub fn open_until(&self, now: Timestamp, tz: &TimeZone) -> Option<Timestamp> {
+        let by_hand = self.until.filter(|until| *until > now);
+        let open_at = |at: Timestamp| {
+            self.windows
+                .iter()
+                .filter_map(|w| w.open_until(at, tz))
+                .chain(by_hand.filter(|until| *until > at))
+                .max()
+        };
+        let mut end = open_at(now)?;
+        for _ in 0..64 {
+            match open_at(end) {
+                Some(later) if later > end => end = later,
+                _ => break,
             }
         }
-        false
+        Some(end)
     }
 }
 
@@ -644,5 +702,79 @@ mod tests {
         };
         assert_eq!(bad.validate(), Err(ScheduleError::BadWindowLength));
         assert!(!bad.contains(ts("2026-11-15T23:00:00Z"), &utc));
+        assert_eq!(
+            sunday_night.open_until(ts("2026-11-16T00:30:00Z"), &utc),
+            Some(ts("2026-11-16T01:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn maintenance_follows_windows_that_run_into_one_another() {
+        let utc = TimeZone::UTC;
+        let window = |days: &[Weekday], h: i8, m: i8, minutes: u32| MaintenanceWindow {
+            days: Weekdays::of(days),
+            start: time(h, m, 0, 0),
+            minutes,
+        };
+        // Sunday 2026-11-15: 02:00–04:00 and 03:30–05:00 overlap, 05:00–05:30 follows at once.
+        let m = Maintenance {
+            windows: vec![
+                window(&[Weekday::Sunday], 2, 0, 120),
+                window(&[Weekday::Sunday], 3, 30, 90),
+                window(&[Weekday::Sunday], 5, 0, 30),
+                window(&[Weekday::Sunday], 7, 0, 30),
+            ],
+            until: None,
+        };
+        assert_eq!(m.open_until(ts("2026-11-15T01:59:00Z"), &utc), None);
+        assert_eq!(
+            m.open_until(ts("2026-11-15T02:30:00Z"), &utc),
+            Some(ts("2026-11-15T05:30:00Z")),
+            "through the overlap and the next window"
+        );
+        assert_eq!(m.open_until(ts("2026-11-15T06:00:00Z"), &utc), None);
+
+        // Set by hand: it counts while in the future, and windows chain from it.
+        let by_hand = Maintenance {
+            until: Some(ts("2026-11-15T07:10:00Z")),
+            ..m.clone()
+        };
+        assert_eq!(
+            by_hand.open_until(ts("2026-11-15T06:00:00Z"), &utc),
+            Some(ts("2026-11-15T07:30:00Z"))
+        );
+        assert_eq!(
+            by_hand.open_until(ts("2026-11-15T07:40:00Z"), &utc),
+            None,
+            "a past end set by hand is nothing"
+        );
+
+        // A window across midnight in a zone with daylight saving: the night summer time ends in
+        // Central Europe (25 October 2026, 03:00 CEST → 02:00 CET), 01:00–04:00 local lasts four hours.
+        let night = Maintenance {
+            windows: vec![window(&[Weekday::Sunday], 1, 0, 180)],
+            until: None,
+        };
+        let cet = cet();
+        assert_eq!(
+            night.open_until(ts("2026-10-25T00:30:00Z"), &cet),
+            Some(ts("2026-10-25T02:00:00Z")),
+            "three hours from 01:00 CEST (23:00 UTC) end at 03:00 CET"
+        );
+
+        // A server's and the installation's together.
+        let global = Maintenance {
+            windows: vec![window(&[Weekday::Monday], 4, 0, 60)],
+            until: Some(ts("2026-11-15T08:00:00Z")),
+        };
+        let both = m.with(&global);
+        assert_eq!(both.windows.len(), 5);
+        assert_eq!(both.until, Some(ts("2026-11-15T08:00:00Z")));
+        assert!(both.validate().is_ok());
+        let too_many = Maintenance {
+            windows: vec![window(&[Weekday::Monday], 4, 0, 60); 17],
+            until: None,
+        };
+        assert_eq!(too_many.validate(), Err(ScheduleError::TooManyWindows(16)));
     }
 }

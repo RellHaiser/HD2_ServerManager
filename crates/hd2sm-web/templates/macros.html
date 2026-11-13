@@ -13,6 +13,14 @@
   </form>
   {% endif %}
   {% if let Some(label) = c.cancel %}<button hx-post="/admin/api/servers/{{ c.slug }}/cancel-restart" hx-swap="none" data-done="Called off.">{{ label }}</button>{% endif %}
+  {% if c.in_maintenance %}
+  <button hx-delete="/admin/api/servers/{{ c.slug }}/maintenance" hx-swap="none" data-done="Maintenance set by hand ended (weekly windows still apply).">End maintenance</button>
+  {% else %}
+  <form class="inline" hx-post="/admin/api/servers/{{ c.slug }}/maintenance" hx-swap="none" data-done="{{ c.name }} is under maintenance.">
+    <label>for <input name="minutes" type="number" min="1" max="1440" value="60" class="narrow"> min</label>
+    <button>Start maintenance</button>
+  </form>
+  {% endif %}
   {% if c.up %}
   <button hx-post="/admin/api/servers/{{ c.slug }}/next-map" hx-swap="none" data-done="Next map on {{ c.name }}.">Next map</button>
   <button hx-post="/admin/api/servers/{{ c.slug }}/restart-round" hx-swap="none" hx-confirm="Restart the round on {{ c.name }}?" data-done="Round restarted on {{ c.name }}.">Restart round</button>
@@ -119,6 +127,28 @@
       {% for d in days %}<label class="check"><input type="checkbox" name="days" value="{{ d.value }}" data-array checked> {{ d.label }}</label>{% endfor %}
     </div>
     <label class="check"><input type="checkbox" name="announce" data-bool checked> Warn the players first (5 min, 1 min, 10 s)</label>
+    <div><button class="primary">Add</button></div>
+  </form>
+{% endmacro %}
+
+{% macro window_list(windows, action, days) %}
+  <ul>
+    {% for w in windows.iter() %}
+    <li>{{ w.text }} <button class="small danger" hx-delete="{{ action }}/{{ w.index }}" hx-swap="none" hx-confirm="Remove this window?" data-done="Removed." data-then="reload">Remove</button></li>
+    {% else %}
+    <li class="muted">None.</li>
+    {% endfor %}
+  </ul>
+  <form class="stack" hx-post="{{ action }}" hx-swap="none" data-done="Window added." data-then="reload">
+    <div class="fields">
+      <label>From <input name="start" type="time" value="03:00">
+        <span class="hint">the host's local time</span></label>
+      <label>For <input name="minutes" type="number" min="1" max="10080" value="60">
+        <span class="hint">minutes (it may run past midnight)</span></label>
+    </div>
+    <div class="checks">
+      {% for d in days %}<label class="check"><input type="checkbox" name="days" value="{{ d.value }}" data-array checked> {{ d.label }}</label>{% endfor %}
+    </div>
     <div><button class="primary">Add</button></div>
   </form>
 {% endmacro %}
