@@ -576,6 +576,7 @@ mod tests {
 
         instances::remove_tree(&settings.instances_dir).unwrap();
         let manifest = store.base_files(1).await.unwrap();
+        files::deny_changes(&base, false).unwrap();
         files::set_read_only(&base, &manifest, false).unwrap();
         let _ = instances::remove_tree(&settings.mods_dir);
     }

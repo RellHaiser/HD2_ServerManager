@@ -551,6 +551,18 @@ file, not the link, old instances are deleted with `FILE_DISPOSITION_FLAG_IGNORE
 (Windows 10 1809 / Server 2019 or later), never by clearing the attribute. `verify` re-hashes an instance
 against its manifest (drift detection). Vanilla servers get an instance with no mods.
 
+The read-only attribute alone does not make a base immutable: anyone may clear it (owner's finding,
+2026-11-13). A protected base's folder therefore also gets a permission entry, inherited by every file,
+that denies Everyone write data, append data, delete and delete child (`hd2sm_win::files::deny_changes`,
+`*S-1-1-0:(OI)(CI)(WD,AD,DE,DC)`). Permissions belong to the file, so the instances' links carry it too.
+Tried on NTFS:
+- refused: writing or appending through a link, writing, adding, deleting or renaming in the base;
+- still working: reading, hashing, making links, and deleting an instance's links (its own folder
+  grants deleting children).
+
+`base add` and `base rescan` add it, and `base remove --unprotect` takes it off. `doctor` flags a
+protected base without it.
+
 **DirectPlay's helper** (run 6): a hosting server starts `dpnsvr.exe` when none runs, and the helper inherits
 the server's working directory, its game folder. The helper is shared by all DirectPlay programs and stays
 until about 20 s after the last one leaves, so that server's instance could not be renamed or rebuilt while

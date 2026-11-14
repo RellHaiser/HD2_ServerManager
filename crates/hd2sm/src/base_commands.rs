@@ -1,11 +1,14 @@
 //! `hd2sm base …`: base installs from the host's command line (`docs/02-plan.md` §8, Phase 4a).
 //!
 //! - `add <name> <folder>` scans the folder (every file's size and SHA-256), finds the dedicated server
-//!   exes and the builds they are, and registers it. Its files are set read-only (`--no-protect` leaves
-//!   them as they are), because instances will share them through hard links (Phase 4b).
+//!   exes and the builds they are, and registers it. It is protected (`--no-protect` leaves it as it is),
+//!   because instances will share its files through hard links (Phase 4b): the files are set read-only,
+//!   and the folder gets a permission entry denying Everyone changes, inherited by every file
+//!   (`hd2sm_win::files::deny_changes`). The attribute alone could be cleared by anyone.
 //! - `list`, `verify <name>` (compares the folder with its manifest; changes nothing),
-//!   `rescan <name>` (records the folder as it is now), `remove <name>` (forgets it; `--unprotect`
-//!   clears the read-only attribute hd2sm set).
+//!   `rescan <name>` (records the folder as it is now, and protects a protected base again, adding the
+//!   entry to bases registered before it existed), `remove <name>` (forgets it; `--unprotect` takes
+//!   the protection off).
 //!
 //! Every change is written to the audit log as done at the host.
 
@@ -55,7 +58,9 @@ pub async fn run(settings: &Settings, store: &Store, command: BaseCommand) -> an
             print!("{}", describe(&base));
             if protected {
                 println!(
-                    "Its files are now read-only; `hd2sm base remove {} --unprotect` clears that.",
+                    "Its files are now read-only, and its folder denies everyone changes (a permission \
+                     entry, inherited by every file and by the instances' links to them); `hd2sm base \
+                     remove {} --unprotect` takes both off.",
                     base.name
                 );
             }
@@ -153,7 +158,7 @@ pub async fn run(settings: &Settings, store: &Store, command: BaseCommand) -> an
             if unprotect {
                 let manifest = store.base_files(base.id).await?;
                 let cleared = protect(&base.path, &manifest, false).await?;
-                println!("{cleared} files are writable again.");
+                println!("The deny entry is off and {cleared} files are writable again.");
             }
             store.delete_base_install(base.id).await?;
             audit(store, now, "base.remove", &base).await?;
@@ -175,7 +180,7 @@ pub fn describe(base: &BaseInstall) -> String {
         base.path.display(),
         base.files,
         base.bytes as f64 / 1024.0 / 1024.0,
-        if base.protected { ", read-only" } else { "" },
+        if base.protected { ", protected" } else { "" },
         crate::commands::local(base.scanned_at)
     );
     for exe in &base.exes {
@@ -247,13 +252,38 @@ pub(crate) async fn scan(folder: &Path) -> anyhow::Result<files::Scan> {
     Ok(scan)
 }
 
-async fn protect(folder: &Path, list: &[FileEntry], read_only: bool) -> anyhow::Result<usize> {
+/// Protects (or unprotects) a base install: the read-only attribute on its files, and the entry denying
+/// Everyone changes on its folder (`files::deny_changes`), which is what actually stops a server writing
+/// through an instance's links. Returns how many files' attribute changed.
+async fn protect(folder: &Path, list: &[FileEntry], protect: bool) -> anyhow::Result<usize> {
     let root = folder.to_path_buf();
     let list = list.to_vec();
-    tokio::task::spawn_blocking(move || files::set_read_only(&root, &list, read_only))
-        .await
-        .context("stopped")?
-        .with_context(|| format!("cannot change the attributes in {}", folder.display()))
+    tokio::task::spawn_blocking(move || -> anyhow::Result<usize> {
+        if protect {
+            let changed = files::set_read_only(&root, &list, true)
+                .with_context(|| format!("cannot set {} read-only", root.display()))?;
+            if files::changes_denied(&root) != Some(true) {
+                files::deny_changes(&root, true).with_context(|| {
+                    format!(
+                        "cannot deny changes to {} (its permissions)",
+                        root.display()
+                    )
+                })?;
+            }
+            Ok(changed)
+        } else {
+            files::deny_changes(&root, false).with_context(|| {
+                format!(
+                    "cannot take the deny entry off {} (its permissions)",
+                    root.display()
+                )
+            })?;
+            files::set_read_only(&root, &list, false)
+                .with_context(|| format!("cannot clear read-only in {}", root.display()))
+        }
+    })
+    .await
+    .context("stopped")?
 }
 
 /// The dedicated server exes at the top of the folder and the builds they are.

@@ -382,6 +382,7 @@ mod tests {
         fs::write(dir.join("XDServer_11001.txt"), b"password").unwrap();
         let files = scan(dir, |_| {}).unwrap().files;
         set_read_only(dir, &files, true).unwrap();
+        crate::files::deny_changes(dir, true).unwrap();
         files
     }
 
@@ -458,6 +459,7 @@ mod tests {
             "deleting links leaves the base protected"
         );
         assert_eq!(fs::read(&exe).unwrap(), b"MZ fake");
+        crate::files::deny_changes(&base_root, false).unwrap();
         set_read_only(&base_root, &files, false).unwrap();
     }
 
@@ -484,6 +486,7 @@ mod tests {
         finish(&instance).unwrap();
 
         // The base changes behind hd2sm's back: the build stops and leaves the instance as it was.
+        crate::files::deny_changes(&base_root, false).unwrap();
         set_read_only(&base_root, &files, false).unwrap();
         fs::write(base_root.join("maps").join("Alps3.dta"), b"abd").unwrap();
         fs::remove_file(base_root.join("HD2DS_SabreSquadron.exe")).unwrap();
@@ -583,6 +586,7 @@ mod tests {
         assert!(log.exists(), "the old folder is still in place");
         drop(held);
         remove_tree(&instance).unwrap();
+        crate::files::deny_changes(&base_root, false).unwrap();
         set_read_only(&base_root, &files, false).unwrap();
     }
 

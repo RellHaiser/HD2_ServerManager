@@ -278,10 +278,19 @@ pub struct ExeProfiles {
     pub profiles: Vec<ExeProfile>,
 }
 
+/// A built-in build: name, exe, SHA-256, co-op patch, CD-key patch.
+type Builtin = (
+    &'static str,
+    ExeKind,
+    &'static str,
+    &'static [CodePatch],
+    &'static [CodePatch],
+);
+
 /// The builds examined in spike S4: the dedicated servers dated 2004-10-18 (PE timestamps), the same in the
 /// GOG release and every mod install checked, plus a copy of the Sabre Squadron server with only the
 /// large-address-aware flag set (one header byte differs, so the code and addresses are the same).
-const BUILTIN: [(&str, ExeKind, &str, &[CodePatch], &[CodePatch]); 3] = [
+const BUILTIN: [Builtin; 3] = [
     (
         "HD2DS_SabreSquadron.exe (2004-10-18)",
         ExeKind::SabreSquadron,
@@ -633,8 +642,9 @@ mod tests {
             // The `original` bytes of each patch really sit at its address in the shipped exe.
             let bytes = std::fs::read(&path).unwrap();
             for patch in profile.coop_patch.iter().chain(&profile.cdkey_patch) {
-                let offset = va_to_file_offset(&bytes, patch.address)
-                    .unwrap_or_else(|| panic!("{file}: address {:#x} not in any section", patch.address));
+                let offset = va_to_file_offset(&bytes, patch.address).unwrap_or_else(|| {
+                    panic!("{file}: address {:#x} not in any section", patch.address)
+                });
                 assert_eq!(
                     &bytes[offset..offset + patch.original.len()],
                     patch.original,
