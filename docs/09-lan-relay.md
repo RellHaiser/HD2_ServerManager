@@ -1,10 +1,10 @@
 # LAN relay — an internet server in the LAN browser
 
-Status: **built and tested offline; not yet live-tested as a whole.** The connect-gate launch patch and the
-relay process are both implemented and driven by the per-server `lan_relay` setting: when a server with it on
-starts hosting, hd2sm opens the connect gate at launch and runs the forwarder. The prototype was proven live
-(`docs/04-live-check.md` run 14); the full chain through the built-in relay has not yet had its own live run
-(planned as run 15). See `crates/hd2sm-supervisor/src/relay.rs`.
+Status: **built and verified live (2026-11-13, `docs/04-live-check.md` run 15).** The connect-gate launch
+patch and the relay process are both implemented and driven by the per-server `lan_relay` setting: when a
+server with it on starts hosting, hd2sm opens the connect gate at launch and runs the forwarder. In run 15
+hd2sm's own relay listed an internet server in the game's LAN browser and a client on another machine joined
+through it. See `crates/hd2sm-supervisor/src/relay.rs`.
 
 ## What it is for
 
@@ -114,10 +114,11 @@ to `127.0.0.1:11101`; a client on `.32` in the LAN browser.
 2. ~~The relay as a managed hd2sm component (Rust): the UDP forwarder, lifecycle alongside the server, and
    `doctor`/firewall notes.~~ **Done 2026-11-13** (`relay.rs`, the actor wiring, a `doctor` row, and a
    `setup` firewall rule).
-3. A live re-test (planned as run 15): a `lan_relay` internet server on the hd2sm host, relay up and gate
-   patched → the LAN client on another machine actually joins and plays. Offline tests pass; the full chain
-   through the built-in relay has not yet run live. Multi-adapter LAN-IP selection and an off-host standalone
-   relay are still out of scope.
+3. ~~A live re-test: a `lan_relay` internet server on the hd2sm host, relay up and gate patched → the LAN
+   client on another machine joins and plays.~~ **Done 2026-11-13** (`docs/04-live-check.md` run 15: the
+   server appeared in the `.32` LAN browser through hd2sm's relay and the client joined). Not covered yet:
+   more than one player through the relay at once. Multi-adapter LAN-IP selection and an off-host standalone
+   relay remain out of scope.
 
 ## Limits (whichever way)
 

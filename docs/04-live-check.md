@@ -8,7 +8,27 @@ and found DirectPlay's helper holding a game folder open. **Run 7** (no client) 
 instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
 **Run 9** is the Phase 5 acceptance (5e): the public site's self-service on the real server with a player;
 passed. **Run 10** is the Phase 6 acceptance (6l), from the release zip in a fresh folder: passed after three
-fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm. **Run 13** patched out the server's CD-key check so two players on the shared GOG/Steam key could both join. **Run 14** proved the LAN-relay prototype: an internet server shown in the LAN browser, with the join refused at the connect gate (the remaining patch).
+fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm. **Run 13** patched out the server's CD-key check so two players on the shared GOG/Steam key could both join. **Run 14** proved the LAN-relay prototype: an internet server shown in the LAN browser, with the join refused at the connect gate (the remaining patch). **Run 15** verified the finished LAN relay: hd2sm's own relay listed the server in the LAN browser and a client joined through it.
+
+## Run 15 (2026-11-13): the finished LAN relay ([09](09-lan-relay.md))
+
+Setup: as run 14, but with the relay built into hd2sm (commit `0154ea1`) instead of the Python prototype. The
+`live` profile had both `skip_cdkey_check` and `lan_relay` on; the release `hd2sm.exe` ran the server and the
+relay on the host (`192.168.1.29`), listed publicly with your consent while it ran (~20:34–20:37 local). A
+client on `.32` in the game's LAN browser.
+
+| Check | What happened | Result |
+|---|---|---|
+| doctor | A **LAN relay** row: "UDP 31567–31568 free for the relay", alongside the recognised build and free game ports. | Pass |
+| Launch | The server started with `cdkey_check_skipped`, `connect_gate_opened` and **`relay_started {game_port:31567, link_port:31568}`** all logged; the hd2sm process bound `0.0.0.0:31567` and `0.0.0.0:31568` (the in-process relay). | Pass |
+| In the LAN browser | The internet server **appeared in the `.32` client's LAN list** through hd2sm's own relay (no prototype script). | Pass |
+| Join | The client **joined** (password `live`): slot 0, `in_game`, a `player_joined` event at 20:35:48. The same join was refused in run 14; the connect-gate patch makes it succeed. | Pass |
+| Relay address | The player's address read **`192.168.1.29`** (the relay's), not the client's `.32`: relayed players share the relay's IP, so an IP ban would hit them all (name bans still work) — the documented limit. | As expected |
+| Stop | Stopped through the API: `quit`, exit 1, stopped at 20:37:15; hd2sm then stopped; the relay ports were released and no server, manager or relay process was left (your game client aside). | Pass |
+
+So the whole LAN relay works live: hd2sm lists an internet server in the LAN browser and a LAN-browser client
+joins it with no CD key. Not covered: more than one player through the relay at once, and a relay for a server
+not on the hd2sm host (an off-host standalone relay, still out of scope).
 
 ## Run 14 (2026-11-13): LAN-relay prototype ([09](09-lan-relay.md))
 
