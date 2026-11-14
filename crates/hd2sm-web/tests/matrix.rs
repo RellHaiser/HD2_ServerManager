@@ -70,7 +70,7 @@ fn assign(role: Role, scope: Scope) -> Assignment {
 struct World {
     rig: Rig,
     /// Holds the instances folder the rebuild and check jobs use (they fail: nothing is on disk).
-    _dir: tempfile::TempDir,
+    _dir: hd2sm_win::testing::Scratch,
     personas: Vec<(&'static str, Vec<Assignment>, Session)>,
     victim: UserId,
     global_ban: i64,
@@ -88,7 +88,7 @@ struct World {
 /// The same installation every time (so ids match): servers alpha and bravo, one user per role, a victim
 /// for user management (viewer on bravo), and a global, an alpha and a bravo ban.
 async fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let rig = Rig::new(hd2sm_web::admin::AdminConfig {
         require_totp_for_admins: false,
         // Never created: removing a version whose folder is missing only forgets it.

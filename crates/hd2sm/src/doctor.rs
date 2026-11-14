@@ -266,6 +266,50 @@ impl HostDoctor {
                 Err(error) => Check::new("hd2sm", &name, Status::Unknown, error.to_string()),
             });
         }
+        let mut versions = Vec::new();
+        for record in self.store.mods().await.unwrap_or_default() {
+            for version in self.store.mod_versions(record.id).await.unwrap_or_default() {
+                versions.push(
+                    self.settings
+                        .mods_dir
+                        .join(&record.slug)
+                        .join(&version.version),
+                );
+            }
+        }
+        if !versions.is_empty() {
+            let total = versions.len();
+            let open = tokio::task::spawn_blocking(move || {
+                versions
+                    .iter()
+                    .filter(|dir| {
+                        dir.is_dir() && hd2sm_win::files::changes_denied(dir) == Some(false)
+                    })
+                    .count()
+            })
+            .await
+            .unwrap_or(0);
+            let name = "Mod library protected";
+            checks.push(if open == 0 {
+                Check::new(
+                    "hd2sm",
+                    name,
+                    Status::Ok,
+                    format!("{total} versions: read-only, and their folders deny everyone changes"),
+                )
+            } else {
+                Check::new(
+                    "hd2sm",
+                    name,
+                    Status::Warning,
+                    format!(
+                        "{open} of {total} versions are only read-only, which anyone may clear: a \
+                         server could change them through its links"
+                    ),
+                )
+                .fix("restart hd2sm run: it adds the entry denying changes at start")
+            });
+        }
         if !self.store.mods().await.unwrap_or_default().is_empty() {
             let (mods, to) = (
                 self.settings.mods_dir.clone(),
