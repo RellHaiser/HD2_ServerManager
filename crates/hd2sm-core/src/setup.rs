@@ -6,7 +6,7 @@
 //!
 //! | Step | Already done when | The change |
 //! |---|---|---|
-//! | DirectPlay | `SysWOW64\dpnet.dll` exists | the DirectPlay Windows feature (DISM) |
+//! | DirectPlay | Windows reports the feature on (`Win32_OptionalFeature`) | the DirectPlay Windows feature (DISM) |
 //! | DirectPlay IPv4 setting, per server exe | `HKLM\`[`DIRECTPLAY_KEY`]`\<exe name>` is the DWORD 2 | that value |
 //! | GameSpy names | the `hosts` file gives each of [`GAMESPY_NAMES`] `[setup] gamespy_host` first | a marked block of entries at the end; other entries for those names are taken out (commented out, or the name removed from a shared line); a copy of the old file is kept. Without `gamespy_host` nothing is done: the address is never guessed. |
 //! | Firewall rule per server, and per listener open to other machines | an enabled inbound allow rule with that id, for exactly that program, protocol and ports, every network profile and address | the rule made (or remade) in group [`FIREWALL_GROUP`]; rules of that group nothing needs are removed |

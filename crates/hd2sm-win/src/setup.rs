@@ -1,7 +1,7 @@
 //! The Windows side of `hd2sm setup` ([`hd2sm_core::setup`], `docs/02-plan.md` §14): [`WinSetupHost`]
 //! reads and changes what the game servers need.
 //!
-//! - DirectPlay: `SysWOW64\dpnet.dll`; turned on with `Dism.exe /Online /Enable-Feature
+//! - DirectPlay: the feature's state from `Win32_OptionalFeature`; turned on with `Dism.exe /Online /Enable-Feature
 //!   /FeatureName:DirectPlay /All`.
 //! - The DirectPlay IPv4 values: `RegGetValueW` / `RegCreateKeyExW` + `RegSetValueExW`.
 //! - Firewall rules: read from the registry key Windows keeps them in (no elevation needed, so `doctor`
