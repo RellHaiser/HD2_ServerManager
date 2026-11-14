@@ -379,7 +379,7 @@ mod tests {
 
     #[tokio::test]
     async fn build_with_mods_verify_rebuild_and_refusals() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hd2sm_win::testing::scratch();
         let base = dir.path().join("base");
         fs::create_dir_all(base.join("maps")).unwrap();
         fs::write(base.join("HD2DS_SabreSquadron.exe"), b"MZ fake").unwrap();

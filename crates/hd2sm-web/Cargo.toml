@@ -36,6 +36,7 @@ totp-rs = { workspace = true, features = ["otpauth"] }
 tracing.workspace = true
 
 [dev-dependencies]
+hd2sm-win = { workspace = true, features = ["testing"] }
 hd2sm-query.workspace = true
 tempfile.workspace = true
 zip.workspace = true

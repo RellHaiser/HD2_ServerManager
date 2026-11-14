@@ -45,7 +45,7 @@ fn read_only(path: &std::path::Path) -> bool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn uploads_become_versions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let library = dir.path().join("mods");
     let rig = rig(&library, 1024 * 1024).await;
     let admin = rig
@@ -97,6 +97,32 @@ async fn uploads_become_versions() {
     let file = folder.join("files").join("maps").join("a.dta");
     assert_eq!(std::fs::read(&file).unwrap(), b"abc");
     assert!(read_only(&file), "instances will link to it");
+    if cfg!(windows) {
+        // The folder denies everyone changes; the attribute alone could be cleared.
+        assert_eq!(hd2sm_win::files::changes_denied(&folder), Some(true));
+        let mut writable = std::fs::metadata(&file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        writable.set_readonly(false);
+        std::fs::set_permissions(&file, writable).unwrap();
+        assert!(std::fs::write(&file, b"changed").is_err(), "still refused");
+        assert!(std::fs::remove_file(folder.join("server.zip")).is_err());
+        // A version stored before the entry existed gets it when `hd2sm run` starts.
+        hd2sm_win::files::deny_changes(&folder, false).unwrap();
+        assert_eq!(
+            hd2sm_web::mods::protect(&library, rig.store())
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(hd2sm_win::files::changes_denied(&folder), Some(true));
+        assert_eq!(
+            hd2sm_web::mods::protect(&library, rig.store())
+                .await
+                .unwrap(),
+            0,
+            "once"
+        );
+    }
     assert_eq!(std::fs::read(folder.join("server.zip")).unwrap(), package);
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(folder.join("mod.json")).unwrap()).unwrap();
@@ -206,7 +232,7 @@ async fn uploads_become_versions() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_packages_and_bad_uploads_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let library = dir.path().join("mods");
     let rig = rig(&library, 64 * 1024).await;
     let admin = rig
@@ -271,7 +297,7 @@ async fn bad_packages_and_bad_uploads_are_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_mod_managers_upload_and_a_library_is_needed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let rig = rig(&dir.path().join("mods"), 1024 * 1024).await;
     let server_admin = rig
         .user(
@@ -311,7 +337,7 @@ async fn only_mod_managers_upload_and_a_library_is_needed() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_mods_page_shows_versions_and_the_upload_form() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let rig = rig(&dir.path().join("mods"), 1024 * 1024).await;
     let admin = rig
         .user("admin", vec![Assignment::installation_admin()])

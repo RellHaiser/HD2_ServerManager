@@ -39,6 +39,7 @@ tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
 zip.workspace = true
 
 [dev-dependencies]
+hd2sm-win = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net", "test-util"] }
 tower = { workspace = true, features = ["util"] }

@@ -153,7 +153,7 @@ async fn setup(dir: &Path) -> (Rig, Router, Vec<u8>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn server_pages_say_what_players_need() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let (_rig, router, _) = setup(dir.path()).await;
     let (status, _, page) = get(&router, "/s/alpha", [203, 0, 113, 1], &[]).await;
     assert_eq!(status, 200);
@@ -185,7 +185,7 @@ async fn server_pages_say_what_players_need() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn downloads_stream_resume_and_stay_limited() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let (_rig, router, zip) = setup(dir.path()).await;
     let from = [203, 0, 113, 5];
 

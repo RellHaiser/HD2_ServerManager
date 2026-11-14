@@ -563,6 +563,15 @@ Tried on NTFS:
 `base add` and `base rescan` add it, and `base remove --unprotect` takes it off. `doctor` flags a
 protected base without it.
 
+Mod versions carry the same entry on their folder (`hd2sm_web::mods`):
+- it goes on once a version is in place;
+- it is lifted just before a version or a mod is deleted (no server uses it by then);
+- `hd2sm run` adds it at start to versions added before it existed;
+- `doctor` counts versions without it.
+
+Tests use `hd2sm_win::testing::Scratch` (feature `testing`), a temporary folder that lifts these entries
+before it deletes itself.
+
 **DirectPlay's helper** (run 6): a hosting server starts `dpnsvr.exe` when none runs, and the helper inherits
 the server's working directory, its game folder. The helper is shared by all DirectPlay programs and stays
 until about 20 s after the last one leaves, so that server's instance could not be renamed or rebuilt while

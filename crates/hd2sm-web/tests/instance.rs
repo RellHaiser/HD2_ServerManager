@@ -111,7 +111,7 @@ async fn until_done(rig: &Rig, session: &Session) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rebuild_jobs_stop_build_and_start_again() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let (rig, admin) = setup(dir.path()).await;
     let before = rig
         .call(
@@ -283,7 +283,7 @@ async fn rebuild_jobs_stop_build_and_start_again() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn only_instance_managers_see_and_change_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let (rig, _) = setup(dir.path()).await;
     let operator = rig
         .user(
@@ -347,7 +347,7 @@ fn chats(rig: &Rig) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rebuild_can_wait_for_the_server_to_empty() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let (rig, admin) = setup(dir.path()).await;
     let reply = rig
         .call(

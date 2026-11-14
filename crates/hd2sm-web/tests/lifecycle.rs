@@ -93,7 +93,7 @@ async fn until_built(rig: &Rig, session: &Session, slug: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_server_is_built_from_a_base_install() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let (rig, admin) = setup(dir.path()).await;
     let port = free_port();
     let create = |body: Value| {
@@ -228,7 +228,7 @@ async fn a_new_server_is_built_from_a_base_install() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn deleting_needs_sudo_and_the_permission_and_a_stopped_server() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = hd2sm_win::testing::scratch();
     let (rig, admin) = setup(dir.path()).await;
     // A server whose process runs (stored as stopped, say while it stops).
     let bravo = "/admin/api/servers/bravo?confirm=bravo";

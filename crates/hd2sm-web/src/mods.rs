@@ -24,7 +24,7 @@ use hd2sm_core::mods::{
     ModManifest, PackageLimits, SERVER_ZIP, check_https_url, check_mod_slug, check_mod_version,
 };
 use hd2sm_store::{ModRecord, ModVersionRecord, NewModVersion, Store, StoreError};
-use hd2sm_win::files::set_read_only;
+use hd2sm_win::files::{changes_denied, deny_changes, set_read_only};
 use hd2sm_win::instances::remove_tree;
 use hd2sm_win::packages::{self, PackageError, Unpacked};
 use jiff::Timestamp;
@@ -247,15 +247,18 @@ impl Library {
         let placed = (|| {
             if target.exists() {
                 // Left by an earlier attempt that never got recorded (the store has no such version).
-                remove_tree(&target).map_err(at(&target))?;
+                remove_version_dir(&target)?;
             }
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(at(parent))?;
             }
-            std::fs::rename(&staging, &target).map_err(at(&target))
+            std::fs::rename(&staging, &target).map_err(at(&target))?;
+            // Instances link these files: nothing may change them through a link (see `protect`).
+            deny_changes(&target, true).map_err(at(&target))
         })();
         if let Err(error) = placed {
             let _ = remove_tree(&staging);
+            let _ = remove_version_dir(&target);
             return Err(error);
         }
         let recorded = store
@@ -283,7 +286,7 @@ impl Library {
                 Ok(done)
             }
             Err(error) => {
-                let _ = remove_tree(&target);
+                let _ = remove_version_dir(&target);
                 Err(error.into())
             }
         }
@@ -301,7 +304,7 @@ impl Library {
         in_use(store, &[found.id]).await?;
         let dir = self.version_dir(&record.slug, &found.version);
         if dir.exists() {
-            remove_tree(&dir).map_err(at(&dir))?;
+            remove_version_dir(&dir)?;
         }
         store.delete_mod_version(found.id).await?;
         Ok(found)
@@ -319,11 +322,49 @@ impl Library {
         in_use(store, &versions).await?;
         let dir = self.root.join(&record.slug);
         if dir.exists() {
+            for entry in std::fs::read_dir(&dir).map_err(at(&dir))?.flatten() {
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    remove_version_dir(&entry.path())?;
+                }
+            }
             remove_tree(&dir).map_err(at(&dir))?;
         }
         store.delete_mod(record.id).await?;
         Ok(record)
     }
+}
+
+/// Deletes a version's folder: first the entry denying changes (`protect`), which would refuse it.
+fn remove_version_dir(dir: &Path) -> Result<(), LibraryError> {
+    if changes_denied(dir) == Some(true) {
+        deny_changes(dir, false).map_err(at(dir))?;
+    }
+    remove_tree(dir).map_err(at(dir))
+}
+
+/// Gives every recorded version's folder the entry denying Everyone changes, as a base install has
+/// (`hd2sm_win::files::deny_changes`): instances link their files, and the read-only attribute alone
+/// can be cleared by anyone. Versions added before the entry existed get it here (`hd2sm run` calls
+/// this at start). Returns how many folders got it.
+pub async fn protect(root: &Path, store: &Store) -> Result<usize, LibraryError> {
+    let mut dirs = Vec::new();
+    for record in store.mods().await? {
+        for version in store.mod_versions(record.id).await? {
+            dirs.push(root.join(&record.slug).join(&version.version));
+        }
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut done = 0;
+        for dir in dirs {
+            if dir.is_dir() && changes_denied(&dir) == Some(false) {
+                deny_changes(&dir, true).map_err(at(&dir))?;
+                done += 1;
+            }
+        }
+        Ok(done)
+    })
+    .await
+    .map_err(|e| LibraryError::Invalid(format!("stopped: {e}")))?
 }
 
 /// Refuses while servers use any of these versions (checked before files are deleted).

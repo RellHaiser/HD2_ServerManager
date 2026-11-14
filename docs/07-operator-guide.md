@@ -206,6 +206,11 @@ To change a base yourself, take the protection off first (`hd2sm base remove <na
 add it again). Bases registered before this version have only the read-only part: `hd2sm base rescan
 <name>` adds the entry, and `doctor` points it out.
 
+Mod versions in the library are protected the same way, since instances link their files too:
+- each version's folder gets the entry when the version is added;
+- hd2sm takes it off again just before it deletes a version or a mod;
+- versions added before this version get it the next time `hd2sm run` starts.
+
 **Servers.** Add one on the admin site's dashboard (Add a server) or at the host:
 
 ```bash

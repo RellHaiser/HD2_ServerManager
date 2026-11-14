@@ -246,7 +246,7 @@ mod tests {
 
     #[tokio::test]
     async fn add_show_and_remove_at_the_host() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = hd2sm_win::testing::scratch();
         let settings = Settings::load(&dir.path().join("hd2sm.toml")).unwrap();
         let store = crate::app::open_store(&settings).await.unwrap();
         let src = dir.path().join("cmp");

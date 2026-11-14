@@ -127,6 +127,13 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
     let _lock = app::RunLock::acquire(&settings)?;
     let sealer = app::sealer()?;
     let store = app::open_store(&settings).await?;
+    match hd2sm_web::mods::protect(&settings.mods_dir, &store).await {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(
+            "{count} mod version folders now deny everyone changes (their files are linked into instances)"
+        ),
+        Err(error) => tracing::warn!("protecting the mod library failed: {error}"),
+    }
     // Listeners and the certificate first, so a taken port or a bad certificate fails at once.
     let api_listener = tokio::net::TcpListener::bind(settings.api_bind)
         .await

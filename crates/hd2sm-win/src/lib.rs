@@ -37,6 +37,8 @@ pub mod packages;
 pub mod probes;
 pub mod setup;
 mod shell;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win;
