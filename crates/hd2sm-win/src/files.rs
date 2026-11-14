@@ -1,6 +1,12 @@
 //! Game folders on disk (`docs/02-plan.md` §8, portable): listing every file with its size and SHA-256,
-//! and setting or clearing the read-only attribute that protects a base install's files once instances
-//! share them through hard links.
+//! and protecting a base install's files once instances share them through hard links.
+//!
+//! Protection is two things. The read-only attribute marks the files (instances link only read-only
+//! files), but anyone may clear it. What stops changes is a permission entry on the base folder,
+//! inherited by everything in it ([`deny_changes`]): Everyone is denied writing, appending and deleting
+//! files, and deleting what is inside a folder. A file's permissions are shared by all its hard links,
+//! so an instance's links are covered too; reading, hashing and making new links still work, and an
+//! instance's own folder still lets its links be deleted.
 //!
 //! Symbolic links and other reparse points are not followed (a base install is plain files); they are
 //! reported so the caller can refuse the folder.
@@ -89,6 +95,64 @@ pub fn set_read_only(root: &Path, files: &[FileEntry], read_only: bool) -> io::R
     Ok(changed)
 }
 
+/// The permission entry that keeps a base install unchanged, in `icacls` form: Everyone (`S-1-1-0`) denied
+/// write data, append data, delete and delete child, inherited by folders and files.
+pub const DENY_CHANGES: &str = "*S-1-1-0:(OI)(CI)(WD,AD,DE,DC)";
+
+/// Adds (or removes) [`DENY_CHANGES`] on `root`; Windows carries it to everything inside. Removing takes
+/// away every deny entry for Everyone on the folder. A no-op off Windows.
+pub fn deny_changes(root: &Path, deny: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        let icacls = crate::shell::system32()
+            .map_err(io::Error::other)?
+            .join("icacls.exe");
+        let mut command = std::process::Command::new(&icacls);
+        command.arg(root);
+        if deny {
+            command.args(["/deny", DENY_CHANGES]);
+        } else {
+            command.args(["/remove:d", "*S-1-1-0"]);
+        }
+        let output = command.arg("/Q").output()?;
+        if !output.status.success() {
+            let mut said = crate::shell::tail(&output.stdout);
+            if said.is_empty() {
+                said = crate::shell::tail(&output.stderr);
+            }
+            return Err(io::Error::other(format!("icacls: {said}")));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, deny);
+        Ok(())
+    }
+}
+
+/// Whether `root` carries an inherited deny entry for Everyone (its DACL read as SDDL); `None` when the
+/// permissions cannot be read (or off Windows).
+pub fn changes_denied(root: &Path) -> Option<bool> {
+    use hd2sm_core::setup::SetupHost;
+    let security = crate::setup::WinSetupHost.security(root).ok()?;
+    Some(has_everyone_deny(&security.dacl))
+}
+
+/// A `D` (deny) entry for `WD` (Everyone) inherited by folders and files (`OI`, `CI`), not itself
+/// inherited from above.
+fn has_everyone_deny(sddl: &str) -> bool {
+    sddl.split('(').skip(1).any(|ace| {
+        let parts: Vec<&str> = ace.trim_end_matches(')').split(';').collect();
+        parts.len() >= 6
+            && parts[0] == "D"
+            && parts[1].contains("OI")
+            && parts[1].contains("CI")
+            && !parts[1].contains("ID")
+            && parts[5] == "WD"
+    })
+}
+
 /// Whether every listed file is read-only (missing files count as not).
 pub fn all_read_only(root: &Path, files: &[FileEntry]) -> bool {
     files.iter().all(|file| {
@@ -145,5 +209,58 @@ mod tests {
         );
         assert_eq!(set_read_only(&dir, &found.files, false).unwrap(), 3);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_deny_entry_reads_from_sddl() {
+        assert!(has_everyone_deny(
+            "D:AI(D;OICI;CCDCLCSD;;;WD)(A;OICIID;FA;;;SY)"
+        ));
+        assert!(
+            !has_everyone_deny("D:AI(D;OICIID;CCDCLCSD;;;WD)(A;OICIID;FA;;;SY)"),
+            "inherited"
+        );
+        assert!(!has_everyone_deny("D:AI(D;CI;CCDC;;;WD)"), "folders only");
+        assert!(!has_everyone_deny("D:AI(A;OICI;FA;;;WD)"), "an allow");
+        assert!(
+            !has_everyone_deny("D:AI(D;OICI;CCDC;;;BU)"),
+            "another group"
+        );
+    }
+
+    /// The entry on a scratch folder: an instance's link cannot be written, the base cannot be changed,
+    /// the link can still be made and deleted, and removing the entry gives everything back.
+    #[cfg(windows)]
+    #[test]
+    fn the_deny_entry_protects_base_and_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("base");
+        let inst = dir.path().join("instance");
+        fs::create_dir_all(base.join("maps")).unwrap();
+        fs::create_dir_all(&inst).unwrap();
+        fs::write(base.join("maps").join("Alps3.dta"), b"abc").unwrap();
+        assert_eq!(changes_denied(&base), Some(false));
+
+        deny_changes(&base, true).unwrap();
+        assert_eq!(changes_denied(&base), Some(true));
+        let file = base.join("maps").join("Alps3.dta");
+        let link = inst.join("Alps3.dta");
+        fs::hard_link(&file, &link).expect("links can still be made");
+        assert_eq!(fs::read(&link).unwrap(), b"abc");
+        assert!(fs::write(&link, b"changed").is_err(), "not through a link");
+        assert!(
+            fs::OpenOptions::new().append(true).open(&link).is_err(),
+            "nor appended"
+        );
+        assert!(fs::write(&file, b"changed").is_err());
+        assert!(fs::write(base.join("maps").join("new.dta"), b"x").is_err());
+        assert!(fs::remove_file(&file).is_err());
+        assert!(fs::rename(&file, base.join("maps").join("moved.dta")).is_err());
+        crate::instances::remove_file(&link).expect("an instance's link can be deleted");
+        assert_eq!(fs::read(&file).unwrap(), b"abc", "the base is unchanged");
+
+        deny_changes(&base, false).unwrap();
+        assert_eq!(changes_denied(&base), Some(false));
+        fs::write(&file, b"writable again").unwrap();
     }
 }

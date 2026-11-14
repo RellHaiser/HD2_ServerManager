@@ -195,6 +195,40 @@ impl HostDoctor {
                 Ok::<_, std::io::Error>((instances::volume(&from)?, instances::volume(&to)?))
             })
             .await;
+            if base.protected {
+                let folder = base.path.clone();
+                let denied =
+                    tokio::task::spawn_blocking(move || hd2sm_win::files::changes_denied(&folder))
+                        .await
+                        .ok()
+                        .flatten();
+                let title = format!("{} protected", base.name);
+                checks.push(match denied {
+                    Some(true) => Check::new(
+                        "hd2sm",
+                        &title,
+                        Status::Ok,
+                        "read-only, and its folder denies everyone changes",
+                    ),
+                    Some(false) => Check::new(
+                        "hd2sm",
+                        &title,
+                        Status::Warning,
+                        "only read-only, which anyone may clear: a server could change it, and every \
+                         instance, through its links",
+                    )
+                    .fix(format!(
+                        "hd2sm base rescan {} (adds the entry denying changes)",
+                        base.name
+                    )),
+                    None => Check::new(
+                        "hd2sm",
+                        &title,
+                        Status::Unknown,
+                        "its folder's permissions could not be read",
+                    ),
+                });
+            }
             let root = self.settings.instances_dir.display();
             checks.push(match volumes {
                 Ok(Ok((from, to))) if from.id != to.id => Check::new(

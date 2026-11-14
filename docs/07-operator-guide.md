@@ -184,7 +184,7 @@ Use a different host name for the admin site than for the public site.
 ## 6. Game files: base installs, servers, instances and mods
 
 **Base install.** A clean game folder that servers are built from. Registering it lists and hashes every
-file and makes them read-only, so a server can never change them:
+file and protects it, so a server can never change it:
 
 ```bash
 hd2sm base add Vanilla "D:\Games\HD2 Server"
@@ -192,6 +192,19 @@ hd2sm base add Vanilla "D:\Games\HD2 Server"
 
 Keep the base, `[paths] instances` and `[paths] mods` on one NTFS drive. `hd2sm base verify Vanilla`
 checks the folder against what was registered.
+
+The protection has two parts:
+- the files are made read-only;
+- the folder gets a permission entry, inherited by everything in it, that denies Everyone writing,
+  appending and deleting.
+
+The read-only attribute alone can be cleared by anyone; the entry cannot be got round by a program
+running as hd2sm's account. It also covers the servers' instances, which share the base's files through
+hard links. In Explorer it shows as a "Deny" entry for Everyone on the folder's Security tab.
+
+To change a base yourself, take the protection off first (`hd2sm base remove <name> --unprotect`, then
+add it again). Bases registered before this version have only the read-only part: `hd2sm base rescan
+<name>` adds the entry, and `doctor` points it out.
 
 **Servers.** Add one on the admin site's dashboard (Add a server) or at the host:
 
