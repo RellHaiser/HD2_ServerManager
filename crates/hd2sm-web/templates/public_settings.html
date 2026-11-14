@@ -3,7 +3,7 @@
 {% block content %}
 <h1>{{ name }} <span class="muted">· {{ slug }}</span></h1>
 {% call m::server_tabs(slug, "public", tabs) %}{% endcall %}
-<form class="stack" hx-put="/admin/api/servers/{{ slug }}/public" hx-swap="none" data-done="Saved." data-then="reload">
+<form class="stack" data-upload="/admin/api/branding/images" hx-put="/admin/api/servers/{{ slug }}/public" hx-trigger="uploaded" hx-swap="none" data-done="Saved." data-then="reload">
   <div class="grid2">
     <section class="panel">
       <h2>The public site</h2>
@@ -34,6 +34,22 @@
       <p class="hint">A visitor can never start a server an admin stopped. Every public action is logged.</p>
     </section>
   </div>
+  <section class="panel">
+    <h2>Its page's look</h2>
+    <p class="hint">On top of the site's look (Settings page). PNG, JPEG or WebP, at most 512 KB; a wide image suits a banner best.</p>
+    <div class="grid2">
+      <div class="stack">
+        <label>Banner <input type="file" accept="image/png,image/jpeg,image/webp" data-upload-field="banner">
+          <span class="hint">Shown at the top of its page. Choose a file to replace the current one.</span></label>
+        <input type="hidden" name="banner">
+        {% if let Some(banner) = settings.branding.banner %}<p><img class="brand-preview wide" src="/admin/branding/{{ banner }}" alt="The current banner"></p>
+        <label class="check"><input type="checkbox" name="remove_banner" data-bool> Remove the banner</label>{% endif %}
+      </div>
+      <label>Accent colour <input name="accent" class="mono" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="the site's" value="{{ accent }}" autocomplete="off" data-send-empty>
+        <span class="hint">#rrggbb for links and highlights on its page, or empty for the site's.</span></label>
+    </div>
+  </section>
+  <progress hidden></progress>
   <div><button class="primary">Save</button></div>
 </form>
 {% endblock %}

@@ -540,7 +540,7 @@ pub(super) async fn act(
     Form(form): Form<ActionForm>,
 ) -> Response {
     let Some(action) = PublicAction::from_keyword(&action) else {
-        return missing_page(&public);
+        return missing_page(&public).await;
     };
     if !same_site(&headers) {
         return (
@@ -574,7 +574,7 @@ pub(super) async fn act(
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             response
         }
-        Ok(None) => missing_page(&public),
+        Ok(None) => missing_page(&public).await,
         Err(error) => {
             tracing::error!("public {} on {slug}: {error}", action.keyword());
             unavailable()

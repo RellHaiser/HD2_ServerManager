@@ -5,7 +5,7 @@
 //! | Method & path | |
 //! |---|---|
 //! | `GET /admin/api/servers/{slug}/public` | the settings (the defaults if never set: hidden, self-service off) |
-//! | `PUT /admin/api/servers/{slug}/public` `{listing?, description?, restart?, next_map?, unresponsive_seconds?, restart_cooldown_minutes?, next_map_cooldown_minutes?, min_map_seconds?, per_ip_per_hour?}` | fields left out keep their value |
+//! | `PUT /admin/api/servers/{slug}/public` `{listing?, description?, restart?, next_map?, unresponsive_seconds?, restart_cooldown_minutes?, next_map_cooldown_minutes?, min_map_seconds?, per_ip_per_hour?, banner?, remove_banner?, accent?}` | fields left out keep their value; `banner` is an uploaded image's name (`""` keeps it), `accent` a colour (`""` for the site's) |
 
 use std::sync::Arc;
 
@@ -42,6 +42,9 @@ pub struct PublicRequest {
     pub next_map_cooldown_minutes: Option<u32>,
     pub min_map_seconds: Option<u32>,
     pub per_ip_per_hour: Option<u32>,
+    pub banner: Option<String>,
+    pub remove_banner: Option<bool>,
+    pub accent: Option<String>,
 }
 
 impl PublicRequest {
@@ -89,10 +92,30 @@ pub async fn update(
 ) -> ApiResult<Json<PublicSettings>> {
     let server = server_for(&admin, &me, &slug, Permission::ServerPublic).await?;
     let current = admin.store().public_settings(server.id).await?;
+    let mut look = current.branding.clone();
+    if request.remove_banner == Some(true) {
+        look.banner = None;
+    } else if let Some(banner) = request.banner.as_deref().map(str::trim)
+        && !banner.is_empty()
+    {
+        look.banner = Some(super::branding::uploaded(&admin, banner)?);
+    }
+    if let Some(accent) = &request.accent {
+        look.accent = super::branding::color("accent", accent)?;
+    }
+    let site = crate::branding::site(admin.store()).await?;
+    let look = look
+        .checked(&site.theme)
+        .map_err(crate::error::ApiError::bad_request)?;
+    let mut settings = request.apply(current);
+    settings.branding = look;
     let saved = admin
         .store()
-        .set_public_settings(server.id, request.apply(current), admin.now())
+        .set_public_settings(server.id, settings, admin.now())
         .await?;
+    if let Some(dir) = &admin.config().branding_dir {
+        let _ = crate::branding::sweep(admin.store(), dir).await;
+    }
     admin
         .audit(
             me.audit(admin.now(), "server.public")

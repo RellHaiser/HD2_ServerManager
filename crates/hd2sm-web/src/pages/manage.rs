@@ -514,6 +514,12 @@ struct InstallationSettingsPage {
     ips: String,
     /// May forget a player (`players.view_ip` everywhere too).
     can_forget: bool,
+    /// The public site's look.
+    look: hd2sm_core::branding::SiteBranding,
+    /// The four footer link slots (label, address), empty when unused.
+    links: Vec<(String, String)>,
+    /// The colour fields: (form name, label, value, hd2sm's light-mode value).
+    colors: Vec<(&'static str, &'static str, String, &'static str)>,
 }
 
 pub(crate) async fn installation_settings(State(admin): State<Arc<Admin>>, me: Viewer) -> Response {
@@ -524,10 +530,54 @@ pub(crate) async fn installation_settings(State(admin): State<Arc<Admin>>, me: V
         Ok(r) => r,
         Err(error) => return error_page(Some(&me), error.into()),
     };
+    let look = match crate::branding::site(admin.store()).await {
+        Ok(look) => look,
+        Err(error) => return error_page(Some(&me), error.into()),
+    };
+    let mut links: Vec<(String, String)> = look
+        .links
+        .iter()
+        .map(|l| (l.label.clone(), l.url.clone()))
+        .collect();
+    links.resize(
+        hd2sm_core::branding::LINKS_MAX,
+        (String::new(), String::new()),
+    );
+    let value = |c: &Option<hd2sm_core::branding::Color>| {
+        c.as_ref()
+            .map(|c| c.as_str().to_owned())
+            .unwrap_or_default()
+    };
+    let t = &look.theme;
+    let colors = vec![
+        (
+            "accent",
+            "Accent (links, highlights)",
+            value(&t.accent),
+            "#2f5d8a",
+        ),
+        (
+            "background",
+            "Page background",
+            value(&t.background),
+            "#f6f5f1",
+        ),
+        (
+            "panel",
+            "Header, cards and tables",
+            value(&t.panel),
+            "#ffffff",
+        ),
+        ("text", "Text", value(&t.text), "#1d1f21"),
+        ("muted", "Secondary text", value(&t.muted), "#6a6f75"),
+    ];
     render(&InstallationSettingsPage {
         page: PageMeta::signed_in(&me, "Settings", "/admin/settings"),
         ips: r.ips_days.map(|d| d.to_string()).unwrap_or_default(),
         r,
         can_forget: me.can(Permission::PlayersViewIp, On::EveryServer),
+        look,
+        links,
+        colors,
     })
 }

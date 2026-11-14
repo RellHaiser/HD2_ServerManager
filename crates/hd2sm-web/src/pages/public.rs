@@ -22,6 +22,8 @@ struct PublicPage {
     tabs: Tabs,
     settings: PublicSettings,
     listings: Vec<(&'static str, &'static str, bool)>,
+    /// The accent colour field's value.
+    accent: String,
 }
 
 pub(crate) async fn public_page(
@@ -50,6 +52,12 @@ pub(crate) async fn public_page(
         slug: server.settings.slug.clone(),
         name: server.settings.name.clone(),
         tabs: Tabs::of(&me, server.id),
+        accent: settings
+            .branding
+            .accent
+            .as_ref()
+            .map(|c| c.as_str().to_owned())
+            .unwrap_or_default(),
         settings,
         listings,
     })
