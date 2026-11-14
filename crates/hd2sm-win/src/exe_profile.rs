@@ -218,6 +218,11 @@ pub struct ExeProfile {
     /// this build). Built-in only, for the same reason as `coop_patch`.
     #[serde(skip)]
     pub cdkey_patch: Vec<CodePatch>,
+    /// The code changes that make the server accept a connection with no CD-key check at all, so LAN-mode
+    /// clients coming through a LAN relay are let in (empty: not known for this build). Built-in only, for
+    /// the same reason as `coop_patch`.
+    #[serde(skip)]
+    pub relay_patch: Vec<CodePatch>,
 }
 
 /// Bytes changed in a server's code before it runs: at `address` (the build has a fixed load address),
@@ -272,17 +277,40 @@ const CDKEY_SABRE: [CodePatch; 1] = cdkey_patch(0x0078_BB06);
 /// `HD2DS.exe` (2004-10-18): the `jz` in `OnKeyChecked`.
 const CDKEY_HD2: [CodePatch; 1] = cdkey_patch(0x0078_B6D6);
 
+/// Accepting a connection with no CD-key check (the same code in both 2004 builds, at different addresses).
+/// In the server's connect handler (`HandleServerMessage`'s INDICATE_CONNECT case) a LAN-domain server
+/// accepts a join with no key (`settings.unknown174 != 1` → set `keyQuery = -1`, reply the slot), while an
+/// internet-domain server runs the key-query loop and refuses a keyless join with "CD key not valid!". A
+/// LAN-relay client always joins as a LAN game and so never runs a key exchange, so an internet server
+/// behind a relay refuses it. The gate is `cmp [settings+0x174], 1` / `jnz accept`; turning the `jnz 0f 85`
+/// into a `nop` + unconditional `jmp` (`90 e9`, same displacement) takes the keyless-accept branch always.
+/// Needed only with a LAN relay (see `docs/09-lan-relay.md`); pairs with [`cdkey_patch`], which keeps the
+/// internet-mode key exchange answering "good" so ordinary internet clients still join.
+const fn relay_patch(jnz: u32) -> [CodePatch; 1] {
+    [CodePatch {
+        address: jnz,
+        original: &[0x0F, 0x85],
+        patched: &[0x90, 0xE9],
+    }]
+}
+
+/// `HD2DS_SabreSquadron.exe` (2004-10-18, also the large-address-aware copy): the `jnz` in INDICATE_CONNECT.
+const RELAY_SABRE: [CodePatch; 1] = relay_patch(0x0077_E7C6);
+/// `HD2DS.exe` (2004-10-18): the `jnz` in INDICATE_CONNECT.
+const RELAY_HD2: [CodePatch; 1] = relay_patch(0x0077_E396);
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExeProfiles {
     #[serde(default, rename = "profile")]
     pub profiles: Vec<ExeProfile>,
 }
 
-/// A built-in build: name, exe, SHA-256, co-op patch, CD-key patch.
+/// A built-in build: name, exe, SHA-256, co-op patch, CD-key patch, relay patch.
 type Builtin = (
     &'static str,
     ExeKind,
     &'static str,
+    &'static [CodePatch],
     &'static [CodePatch],
     &'static [CodePatch],
 );
@@ -297,6 +325,7 @@ const BUILTIN: [Builtin; 3] = [
         "276567d57ba5fee6a613901a3bccc995b3200dd3cc376353e814eeff98d31a6e",
         &COOP_SABRE,
         &CDKEY_SABRE,
+        &RELAY_SABRE,
     ),
     (
         "HD2DS_SabreSquadron.exe (2004-10-18, large-address-aware)",
@@ -304,6 +333,7 @@ const BUILTIN: [Builtin; 3] = [
         "d73e3f640ab71f31636249f48e40666d55c564e705e928a4f27a67ef43861c0c",
         &COOP_SABRE,
         &CDKEY_SABRE,
+        &RELAY_SABRE,
     ),
     (
         "HD2DS.exe (2004-10-18)",
@@ -311,6 +341,7 @@ const BUILTIN: [Builtin; 3] = [
         "48ba25814ab429fed4418d8610b2eca5aaeb594d83a29a0ca6b99fa152f1c152",
         &COOP_HD2,
         &CDKEY_HD2,
+        &RELAY_HD2,
     ),
 ];
 
@@ -320,7 +351,7 @@ impl ExeProfiles {
         Self {
             profiles: BUILTIN
                 .iter()
-                .map(|&(name, kind, sha256, coop, cdkey)| ExeProfile {
+                .map(|&(name, kind, sha256, coop, cdkey, relay)| ExeProfile {
                     name: name.to_owned(),
                     kind,
                     sha256: parse_hex(sha256).expect("built-in hashes are valid"),
@@ -328,6 +359,7 @@ impl ExeProfiles {
                     writes: Vec::new(),
                     coop_patch: coop.to_vec(),
                     cdkey_patch: cdkey.to_vec(),
+                    relay_patch: relay.to_vec(),
                 })
                 .collect(),
         }
@@ -606,9 +638,12 @@ mod tests {
         assert!(builtin.profiles.iter().all(|p| p.players == Some(SERVER)));
         assert!(builtin.profiles.iter().all(|p| p.coop_patch.len() == 2));
         assert!(builtin.profiles.iter().all(|p| p.cdkey_patch.len() == 1));
+        assert!(builtin.profiles.iter().all(|p| p.relay_patch.len() == 1));
         for patch in COOP_SABRE
             .iter()
             .chain(&COOP_HD2)
+            .chain(&RELAY_SABRE)
+            .chain(&RELAY_HD2)
             .chain(&CDKEY_SABRE)
             .chain(&CDKEY_HD2)
         {
@@ -641,7 +676,12 @@ mod tests {
 
             // The `original` bytes of each patch really sit at its address in the shipped exe.
             let bytes = std::fs::read(&path).unwrap();
-            for patch in profile.coop_patch.iter().chain(&profile.cdkey_patch) {
+            for patch in profile
+                .coop_patch
+                .iter()
+                .chain(&profile.cdkey_patch)
+                .chain(&profile.relay_patch)
+            {
                 let offset = va_to_file_offset(&bytes, patch.address).unwrap_or_else(|| {
                     panic!("{file}: address {:#x} not in any section", patch.address)
                 });
@@ -772,6 +812,7 @@ mod tests {
             writes: Vec::new(),
             coop_patch: Vec::new(),
             cdkey_patch: Vec::new(),
+            relay_patch: Vec::new(),
         };
         let base = ExeProfiles {
             profiles: vec![profile("a", 1), profile("b", 2)],

@@ -34,6 +34,8 @@ pub struct MockServer {
     pub coop_lifted: Result<bool, String>,
     /// What [`DsProcess::cdkey_check_skipped`] says: skipped when the launch asked for it.
     pub cdkey_skipped: Result<bool, String>,
+    /// What [`DsProcess::connect_gate_opened`] says: open when the launch asked for it.
+    pub connect_gate_opened: Result<bool, String>,
     /// What [`DsProcess::udp_ports`] says: a LAN start script (`domain local`) opens 31567–31568, as the
     /// real server does.
     pub udp_ports: Vec<u16>,
@@ -48,6 +50,7 @@ struct State {
     launch_failures: Vec<HostError>,
     coop_refusal: Option<String>,
     cdkey_refusal: Option<String>,
+    relay_refusal: Option<String>,
     line_handler: Option<LineHandler>,
 }
 
@@ -73,6 +76,11 @@ impl MockHost {
     /// Skipping the CD-key check fails from now on, for `reason` (an unknown build, say).
     pub fn refuse_cdkey_skip(&self, reason: &str) {
         self.lock().cdkey_refusal = Some(reason.to_owned());
+    }
+
+    /// Opening the connect gate fails from now on, for `reason` (an unknown build, say).
+    pub fn refuse_connect_gate(&self, reason: &str) {
+        self.lock().relay_refusal = Some(reason.to_owned());
     }
 
     /// The next launch fails with `error`.
@@ -131,6 +139,10 @@ impl DsHost for MockHost {
             (Some(reason), true) => Err(reason.clone()),
             (_, lift) => Ok(lift),
         };
+        let connect_gate_opened = match (&state.relay_refusal, request.open_connect_gate) {
+            (Some(reason), true) => Err(reason.clone()),
+            (_, open) => Ok(open),
+        };
         let cdkey_skipped = match (&state.cdkey_refusal, request.skip_cdkey_check) {
             (Some(reason), true) => Err(reason.clone()),
             (_, skip) => Ok(skip),
@@ -157,6 +169,7 @@ impl DsHost for MockHost {
                     .ok(),
                 coop_lifted,
                 cdkey_skipped,
+                connect_gate_opened,
             },
         );
         Ok(MockProcess {
@@ -245,6 +258,10 @@ impl DsProcess for MockProcess {
 
     fn cdkey_check_skipped(&mut self) -> Result<bool, String> {
         self.with(|s| s.cdkey_skipped.clone())
+    }
+
+    fn connect_gate_opened(&mut self) -> Result<bool, String> {
+        self.with(|s| s.connect_gate_opened.clone())
     }
 
     fn udp_ports(&mut self) -> Result<Vec<u16>, HostError> {

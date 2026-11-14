@@ -941,6 +941,55 @@ async fn skip_cdkey_check_patches_the_server_at_launch() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn lan_relay_opens_the_connect_gate_at_launch() {
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.profile.lan_relay = true;
+    rig.add(spec.clone()).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    assert!(
+        rig.host
+            .server(rig.last_pid())
+            .unwrap()
+            .request
+            .open_connect_gate
+    );
+    assert!(rig.events().contains(&EventKind::ConnectGateOpened));
+
+    // Off: the gate stays shut, and the launch does not ask for the patch.
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    assert!(
+        !rig.host
+            .server(rig.last_pid())
+            .unwrap()
+            .request
+            .open_connect_gate
+    );
+    assert!(!rig.events().contains(&EventKind::ConnectGateOpened));
+
+    // Turned on live on a running process without the patch: waits for a restart.
+    let mut on = rig.spec();
+    on.profile.lan_relay = true;
+    rig.send(Command::UpdateSpec(Box::new(on)));
+    run_for(1).await;
+    assert!(
+        rig.handle()
+            .snapshot()
+            .restart_required
+            .contains(&ProfileField::LanRelay)
+    );
+
+    // A build without the patch: started anyway, with a warning.
+    let mut rig = Rig::new();
+    rig.host.refuse_connect_gate("unrecognised server build");
+    rig.add(spec).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    assert!(rig.events().iter().any(|e| matches!(e,
+        EventKind::Warning { message } if message.contains("the LAN relay's connect gate stays shut: unrecognised"))));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_server_set_to_stop_is_stopped_when_taken_over() {
     let mut rig = Rig::new();
     let request = LaunchRequest::with_start_script(

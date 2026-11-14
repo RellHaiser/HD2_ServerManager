@@ -148,6 +148,7 @@ struct ProfileEditPage {
     whitelist_only: bool,
     whitelist_count: usize,
     skip_cdkey_check: bool,
+    lan_relay: bool,
     clan_on: bool,
     clan_tag: String,
     clan_sides: Vec<Choice>,
@@ -314,6 +315,7 @@ async fn edit_page(
         whitelist_only: p.whitelist_only,
         whitelist_count,
         skip_cdkey_check: p.skip_cdkey_check,
+        lan_relay: p.lan_relay,
         clan_on: p.clan.is_some(),
         clan_tag: p.clan.as_ref().map(|c| c.tag.clone()).unwrap_or_default(),
         clan_sides: choices(

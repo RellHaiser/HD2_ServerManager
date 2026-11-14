@@ -84,6 +84,19 @@ fn cdkey_of(profile: &Result<ExeProfile, String>) -> Result<Vec<CodePatch>, Stri
     }
 }
 
+/// The connect-gate (LAN-relay) patch of a build, or why there is none.
+fn relay_of(profile: &Result<ExeProfile, String>) -> Result<Vec<CodePatch>, String> {
+    let profile = profile.as_ref().map_err(Clone::clone)?;
+    if profile.relay_patch.is_empty() {
+        Err(format!(
+            "opening the connect gate for a LAN relay is not known for {}",
+            profile.name
+        ))
+    } else {
+        Ok(profile.relay_patch.clone())
+    }
+}
+
 impl DsHost for WinHost {
     type Process = WinProcess;
 
@@ -96,11 +109,13 @@ impl DsHost for WinHost {
         let layout = layout_of(&profile);
         let coop = coop_of(&profile);
         let cdkey = cdkey_of(&profile);
+        let relay = relay_of(&profile);
         // Patched before it runs a single instruction: the start script sets `maxclients` at once, and the
         // CD-key check must be out before the first join is handled.
         let apply_coop = request.lift_coop_limit && coop.is_ok();
         let apply_cdkey = request.skip_cdkey_check && cdkey.is_ok();
-        let suspended = apply_coop || apply_cdkey;
+        let apply_relay = request.open_connect_gate && relay.is_ok();
+        let suspended = apply_coop || apply_cdkey || apply_relay;
         // Before the server can start DirectPlay's helper with its game folder as working directory,
         // which would keep that folder from being rebuilt while any server runs (`directplay`).
         super::directplay::ensure_helper();
@@ -143,6 +158,7 @@ impl DsHost for WinHost {
         };
         let mut coop_error = None;
         let mut cdkey_error = None;
+        let mut relay_error = None;
         if suspended {
             if apply_coop
                 && let Ok(patches) = &coop
@@ -155,6 +171,12 @@ impl DsHost for WinHost {
                 && let Err(error) = memory::apply_patches(raw(&process), patches)
             {
                 cdkey_error = Some(error);
+            }
+            if apply_relay
+                && let Ok(patches) = &relay
+                && let Err(error) = memory::apply_patches(raw(&process), patches)
+            {
+                relay_error = Some(error);
             }
             // SAFETY: the thread handle is open; it is the process's only thread, created suspended.
             if unsafe { ResumeThread(raw(&thread)) } == u32::MAX {
@@ -170,6 +192,9 @@ impl DsHost for WinHost {
         if request.skip_cdkey_check && !apply_cdkey {
             cdkey_error = cdkey.as_ref().err().cloned();
         }
+        if request.open_connect_gate && !apply_relay {
+            relay_error = relay.as_ref().err().cloned();
+        }
         let record = ProcessRecord {
             pid: info.dwProcessId,
             creation_time: creation_time(raw(&process))?,
@@ -180,6 +205,8 @@ impl DsHost for WinHost {
         process.coop_error = coop_error;
         process.cdkey = cdkey;
         process.cdkey_error = cdkey_error;
+        process.relay = relay;
+        process.relay_error = relay_error;
         Ok(process)
     }
 
@@ -210,6 +237,7 @@ impl DsHost for WinHost {
             WinProcess::new(process, record.clone(), layout_of(&profile), String::new());
         process.coop = coop_of(&profile);
         process.cdkey = cdkey_of(&profile);
+        process.relay = relay_of(&profile);
         Ok(Some(process))
     }
 }
@@ -233,6 +261,10 @@ pub struct WinProcess {
     cdkey: Result<Vec<CodePatch>, String>,
     /// Why skipping the CD-key check at launch failed.
     cdkey_error: Option<String>,
+    /// The build's connect-gate (LAN-relay) patch, or why there is none.
+    relay: Result<Vec<CodePatch>, String>,
+    /// Why opening the connect gate at launch failed.
+    relay_error: Option<String>,
 }
 
 impl WinProcess {
@@ -253,6 +285,8 @@ impl WinProcess {
             coop_error: None,
             cdkey: Err("not looked up".into()),
             cdkey_error: None,
+            relay: Err("not looked up".into()),
+            relay_error: None,
         }
     }
 
@@ -314,6 +348,20 @@ impl DsProcess for WinProcess {
         let patches = self.cdkey.as_ref().map_err(Clone::clone)?;
         match memory::patch_state(self.handle(), patches) {
             Ok(Some(skipped)) => Ok(skipped),
+            Ok(None) => {
+                Err("the server's code there is neither as shipped nor as hd2sm changes it".into())
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn connect_gate_opened(&mut self) -> Result<bool, String> {
+        if let Some(error) = &self.relay_error {
+            return Err(error.clone());
+        }
+        let patches = self.relay.as_ref().map_err(Clone::clone)?;
+        match memory::patch_state(self.handle(), patches) {
+            Ok(Some(opened)) => Ok(opened),
             Ok(None) => {
                 Err("the server's code there is neither as shipped nor as hd2sm changes it".into())
             }

@@ -12,7 +12,7 @@ use hd2sm_core::diff::diff_profiles;
 use hd2sm_core::host::{
     COOP_PLAYERS, COOP_PLAYERS_LIFTED, ConsoleSink, DsHost, DsProcess, ExitInfo, LAN_PORT,
     LaunchRequest, PlayerTable, ProcessRecord, is_plausible, matches_query, wants_cdkey_skipped,
-    wants_coop_lifted,
+    wants_connect_gate_opened, wants_coop_lifted,
 };
 use hd2sm_core::model::{DesiredState, Domain, Profile, ProfileField, ServerId};
 use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
@@ -205,6 +205,7 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         implausible_reported: false,
         coop_lifted: None,
         cdkey_skipped: None,
+        connect_gate_opened: None,
         previous_port: None,
         foreign_reply_reported: false,
     };
@@ -281,6 +282,8 @@ struct Actor<H: DsHost, Q> {
     coop_lifted: Option<bool>,
     /// Whether the CD-key check is patched out in the running process (`None`: not known).
     cdkey_skipped: Option<bool>,
+    /// Whether the connect gate is open in the running process (`None`: not known).
+    connect_gate_opened: Option<bool>,
     /// The port the running process was started with, when the spec's port changed since: its
     /// `XDServer_<port>.txt` is deleted after it exits too.
     previous_port: Option<u16>,
@@ -489,6 +492,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.view.settings_need_restart = false;
         self.coop_lifted = None;
         self.cdkey_skipped = None;
+        self.connect_gate_opened = None;
         self.process = Some(Arc::new(Mutex::new(process)));
         self.console = None;
         self.last_query_ok = None;
@@ -520,6 +524,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 });
                 self.check_coop(false).await;
                 self.check_cdkey(false).await;
+                self.check_relay(false).await;
             }
             Ok(Ok(None)) => {}
             Ok(Err(error)) => self.warn(format!("could not take over the old process: {error}")),
@@ -561,6 +566,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         );
         request.lift_coop_limit = wants_coop_lifted(&profile);
         request.skip_cdkey_check = wants_cdkey_skipped(&profile);
+        request.open_connect_gate = wants_connect_gate_opened(&profile);
         let host = self.env.host.clone();
         match spawn_blocking(move || host.launch(&request)).await {
             Ok(Ok(process)) => {
@@ -571,6 +577,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 self.emit(EventKind::ProcessStarted { record });
                 self.check_coop(true).await;
                 self.check_cdkey(true).await;
+                self.check_relay(true).await;
             }
             Ok(Err(error)) => {
                 self.attempt_failed(attempt, format!("launch failed: {error}"))
@@ -621,6 +628,28 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             ),
             Err(reason) if wanted => {
                 self.warn(format!("the CD-key check stays in force: {reason}"))
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the connect gate is open in the process just started (`launched`) or taken over, and a
+    /// warning when the profile's LAN relay asks for it and it is not.
+    async fn check_relay(&mut self, launched: bool) {
+        let Some(result) = self.call(|p| p.connect_gate_opened()).await else {
+            return;
+        };
+        let wanted = wants_connect_gate_opened(&self.spec.profile);
+        self.connect_gate_opened = result.as_ref().ok().copied();
+        match result {
+            Ok(true) if launched => self.emit(EventKind::ConnectGateOpened),
+            Ok(true) => {}
+            Ok(false) if wanted => self.warn(
+                "the connect gate is not open in this process: restart the server for the LAN relay"
+                    .to_owned(),
+            ),
+            Err(reason) if wanted => {
+                self.warn(format!("the LAN relay's connect gate stays shut: {reason}"))
             }
             _ => {}
         }

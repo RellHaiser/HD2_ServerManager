@@ -1,8 +1,9 @@
 # LAN relay — an internet server in the LAN browser
 
-Status: **prototype proven live (2026-11-13); not yet built into hd2sm.** The connect-gate patch is pinned
-in both 2004 server builds but not yet implemented as a launch patch. See [04](04-live-check.md) run 14 for
-the live test.
+Status: **prototype proven live (2026-11-13); the connect-gate launch patch is built and tested offline; the
+relay process itself is not built yet.** See [04](04-live-check.md) run 14 for the prototype's live test. The
+`lan_relay` profile setting exists and, when on, opens the connect gate at launch; it does not yet run a
+relay, so turning it on has no visible effect until the relay process is built.
 
 ## What it is for
 
@@ -61,7 +62,7 @@ places, because the shipped `skip_cdkey_check` patch only covers the first:
    Forcing the `!= 1` branch always-taken makes it accept every connection with no key — what relay clients
    need. It still sets `keyQuery = -1` first, so nothing downstream expects a key.
 
-### The connect-gate patch (pinned, not yet applied)
+### The connect-gate patch (built 2026-11-13)
 
 The gate is a `cmp dword [settings+0x174], 1` followed by `JNZ accept`. Turning the `JNZ` into an
 unconditional `JMP` (same target — the branch already lands on the `keyQuery = -1` store) makes the server
@@ -80,8 +81,12 @@ confirms the other `+0x174` compares are not it. Verified against both shipped e
 read in Ghidra.
 
 This is the same launch-patch mechanism as co-op (6m) and the verdict patch (6n): a `CodePatch` in the
-built-in exe profiles, written while the server is suspended, read back, and reported. It would ride the same
-per-server setting as the relay (there is no reason to patch the gate unless the relay is in use).
+built-in exe profiles, written while the server is suspended, read back, and reported. It is now implemented
+(`RELAY_SABRE`/`RELAY_HD2` in `hd2sm-win::exe_profile`, `LaunchRequest::open_connect_gate`,
+`DsProcess::connect_gate_opened`, event `connect_gate_opened`), driven by the per-server `lan_relay` setting
+(`Profile::lan_relay`): there is no reason to patch the gate unless the relay is in use. Changing the setting
+on a running server waits for a restart. The `original` bytes are byte-verified at both addresses in the
+shipped exes by `builtin_profiles_match_real_exes`.
 
 ## Prototype results (live, 2026-11-13)
 
@@ -98,10 +103,11 @@ to `127.0.0.1:11101`; a client on `.32` in the LAN browser.
 
 ## Still to build
 
-1. The connect-gate launch patch above, as a second `CodePatch` on the built-in profiles, gated by the relay
-   setting.
-2. The relay as a managed hd2sm component (Rust): the UDP forwarder, a per-server toggle, lifecycle alongside
-   the server, and `doctor`/firewall notes.
+1. ~~The connect-gate launch patch, gated by the relay setting.~~ **Done 2026-11-13** (the `lan_relay`
+   setting; see above). Offline-tested; not yet live-tested with the gate actually patched.
+2. The relay as a managed hd2sm component (Rust): the UDP forwarder, lifecycle alongside the server, and
+   `doctor`/firewall notes. (The `lan_relay` toggle is in place and already opens the gate; it just does not
+   run a relay yet.)
 3. A live re-test: relay up, both patches on → the LAN client actually joins and plays.
 
 ## Limits (whichever way)

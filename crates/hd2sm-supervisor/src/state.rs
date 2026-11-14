@@ -275,6 +275,8 @@ pub enum EventKind {
     },
     /// The server's CD-key check was patched out in this process before it ran.
     CdKeyCheckSkipped,
+    /// The server's connect gate was opened in this process before it ran, so LAN-relay clients are accepted.
+    ConnectGateOpened,
 }
 
 impl EventKind {
@@ -304,6 +306,7 @@ impl EventKind {
             Self::MaintenanceEnded => "maintenance_ended",
             Self::CoopLimitLifted { .. } => "coop_limit_lifted",
             Self::CdKeyCheckSkipped => "cdkey_check_skipped",
+            Self::ConnectGateOpened => "connect_gate_opened",
         }
     }
 }

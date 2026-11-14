@@ -245,6 +245,14 @@ recognises; another build keeps checking keys, with a note on the Events tab. Ch
 effect at the server's next restart. Leave it off if you run your own CD-key validation master and want keys
 checked.
 
+**LAN relay** (a checkbox in the profile editor, off by default). This is for making an internet-mode server
+show up in the game's LAN browser so local players can join it. **It is half-built:** turning it on patches
+the server at launch so clients coming through a relay are accepted (the server otherwise refuses them with
+"CD key not valid!", because a LAN-browser client sends no CD key), but hd2sm does not yet run the relay
+itself, so on its own the setting has no visible effect. Like the other launch patches it works on the 2004
+builds hd2sm recognises; another build keeps the gate shut, with a note on the Events tab, and changing the
+setting takes effect at the next restart. See [09](09-lan-relay.md) for the design and what remains.
+
 **Mods.**
 - **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`
   and similar) is refused from the web; add such mods at the host, where the files are listed:

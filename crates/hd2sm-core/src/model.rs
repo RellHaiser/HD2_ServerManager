@@ -294,6 +294,7 @@ pub enum ProfileField {
     WhitelistOnly,
     ClanMode,
     SkipCdKeyCheck,
+    LanRelay,
 }
 
 /// A named set of game settings for one server (ServerManager's `<config>`, spectre's `ServerConfig`).
@@ -352,6 +353,12 @@ pub struct Profile {
     /// ship is rejected as "in use" for a second player. hd2sm-side; not sent to the server.
     #[serde(default)]
     pub skip_cdkey_check: bool,
+    /// Run a LAN relay for this server, so an internet-mode server shows up in the game's LAN browser and
+    /// local clients can join it (Phase 6o; see `docs/09-lan-relay.md`). At launch it opens the server's
+    /// connect gate so relayed LAN clients, which run no key exchange, are accepted. The relay process
+    /// itself is not built yet. hd2sm-side; not sent to the server.
+    #[serde(default)]
+    pub lan_relay: bool,
 }
 
 impl Profile {
@@ -395,6 +402,7 @@ impl Profile {
             whitelist_only: false,
             clan: None,
             skip_cdkey_check: false,
+            lan_relay: false,
         }
     }
 

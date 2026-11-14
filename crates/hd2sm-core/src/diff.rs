@@ -60,6 +60,7 @@ pub fn diff_profiles(old: &Profile, new: &Profile) -> ProfileDiff {
             ProfileField::SkipCdKeyCheck,
             old.skip_cdkey_check != new.skip_cdkey_check,
         ),
+        (ProfileField::LanRelay, old.lan_relay != new.lan_relay),
     ];
     diff.restart_required.extend(
         restart_fields
@@ -178,6 +179,7 @@ mod tests {
         new.style = Style::Deathmatch;
         new.rotation.push(MapName::new("Africa1").unwrap());
         new.skip_cdkey_check = !old.skip_cdkey_check;
+        new.lan_relay = !old.lan_relay;
         let diff = diff_profiles(&old, &new);
         assert_eq!(diff.manager_only, [ProfileField::Name]);
         assert_eq!(
@@ -187,7 +189,8 @@ mod tests {
                 ProfileField::Domain,
                 ProfileField::Style,
                 ProfileField::Rotation,
-                ProfileField::SkipCdKeyCheck
+                ProfileField::SkipCdKeyCheck,
+                ProfileField::LanRelay
             ]
         );
         assert!(diff.hot.is_empty());

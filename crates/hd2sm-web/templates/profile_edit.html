@@ -21,6 +21,10 @@
         <span class="hint">Patches the server at launch so clients join without a valid CD key (on the 2004 builds). The key the current stores ship is shared, so a second player is otherwise rejected as "in use". Changing this needs a restart.</span>
       </div>
       <div>
+        <label class="check"><input type="checkbox" name="lan_relay" data-bool{% if lan_relay %} checked{% endif %}> LAN relay</label>
+        <span class="hint">Lets this internet server appear in the game's LAN browser so local clients can join it. At launch it opens the server's connect gate so relayed clients are accepted (on the 2004 builds). The relay process itself is not built yet. Changing this needs a restart.</span>
+      </div>
+      <div>
         <label>Join password <input name="password" type="password" maxlength="{{ password_max }}" autocomplete="new-password" placeholder="{% if has_password %}unchanged{% else %}none{% endif %}"></label>
         {% if has_password %}<label class="check"><input type="checkbox" name="remove_password"> Remove it</label>{% endif %}
       </div>

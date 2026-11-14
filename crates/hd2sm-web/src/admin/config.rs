@@ -904,6 +904,17 @@ mod tests {
     }
 
     #[test]
+    fn lan_relay_round_trips_through_the_form() {
+        assert!(!base().lan_relay);
+        let on = merge_profile(&base(), json!({ "lan_relay": true })).unwrap();
+        assert!(on.lan_relay);
+        let off = merge_profile(&on, json!({ "lan_relay": false })).unwrap();
+        assert!(!off.lan_relay);
+        let kept = merge_profile(&on, json!({ "max_clients": 10 })).unwrap();
+        assert!(kept.lan_relay);
+    }
+
+    #[test]
     fn errors_refuse_and_warnings_come_back() {
         let mut empty = base();
         empty.rotation.clear();

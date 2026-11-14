@@ -34,6 +34,12 @@ pub fn wants_cdkey_skipped(profile: &crate::model::Profile) -> bool {
     profile.skip_cdkey_check
 }
 
+/// Whether a profile asks for the server's connect gate to be opened at launch, so clients coming through a
+/// LAN relay (which join as LAN games and run no key exchange) are accepted. Driven by the LAN-relay setting.
+pub fn wants_connect_gate_opened(profile: &crate::model::Profile) -> bool {
+    profile.lan_relay
+}
+
 /// Starting a dedicated server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
@@ -49,6 +55,9 @@ pub struct LaunchRequest {
     /// Patch out the server's CD-key check before it runs, so clients join without a valid CD key (only on
     /// builds whose code for it is known; [`DsProcess::cdkey_check_skipped`] says whether it worked).
     pub skip_cdkey_check: bool,
+    /// Open the server's connect gate before it runs, so LAN-relay clients are accepted without a key check
+    /// (only on builds whose code for it is known; [`DsProcess::connect_gate_opened`] says whether it worked).
+    pub open_connect_gate: bool,
 }
 
 impl LaunchRequest {
@@ -61,6 +70,7 @@ impl LaunchRequest {
             window_title: format!("hd2sm - {server_name}"),
             lift_coop_limit: false,
             skip_cdkey_check: false,
+            open_connect_gate: false,
         }
     }
 
@@ -226,6 +236,10 @@ pub trait DsProcess: Send + 'static {
     /// Whether the CD-key check is patched out in this process (`Ok(false)`: the server checks keys), or
     /// why that cannot be told or done (an unknown build, or the change failed at launch).
     fn cdkey_check_skipped(&mut self) -> Result<bool, String>;
+
+    /// Whether the connect gate is open in this process (`Ok(false)`: the server still refuses keyless
+    /// joins), or why that cannot be told or done (an unknown build, or the change failed at launch).
+    fn connect_gate_opened(&mut self) -> Result<bool, String>;
 
     fn terminate(&mut self) -> Result<(), HostError>;
 }
