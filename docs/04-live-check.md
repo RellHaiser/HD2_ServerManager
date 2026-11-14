@@ -8,7 +8,25 @@ and found DirectPlay's helper holding a game folder open. **Run 7** (no client) 
 instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
 **Run 9** is the Phase 5 acceptance (5e): the public site's self-service on the real server with a player;
 passed. **Run 10** is the Phase 6 acceptance (6l), from the release zip in a fresh folder: passed after three
-fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm. **Run 13** patched out the server's CD-key check so two players on the shared GOG/Steam key could both join.
+fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm. **Run 13** patched out the server's CD-key check so two players on the shared GOG/Steam key could both join. **Run 14** proved the LAN-relay prototype: an internet server shown in the LAN browser, with the join refused at the connect gate (the remaining patch).
+
+## Run 14 (2026-11-13): LAN-relay prototype ([09](09-lan-relay.md))
+
+Setup: server `live` in internet mode with the verdict patch (`skip_cdkey_check`) on, at `192.168.1.29:11101`,
+listed publicly with your consent while it ran (~18:14–18:26 local). The prototype relay
+(`tools/spikes/relay/lan_relay.py`) on the server's machine (`.29`), forwarding UDP `31567/31568` to the
+server. A client on `.32` in the game's LAN browser.
+
+| Check | What happened | Result |
+|---|---|---|
+| Relay forwards to loopback | First try forwarded enumeration to `127.0.0.1:11101`: no reply, server never appeared. The server's DirectPlay host port binds the LAN address (`192.168.1.29:11101`) only, not loopback. | Found the addressing rule |
+| Enumeration forwarding | Relay re-pointed at `192.168.1.29:11101`. The internet server **appeared in the `.32` client's LAN list**. The relay log showed the enum query forwarded and the server's reply returned from the relay's address. | Pass (the risky unknown; can't be tested offline) |
+| Join through the relay | The client ran a full DirectPlay connect handshake through the relay (the 190-byte join request and the server's replies on 31567), then a flood of unanswered packets on the 31568 channel. The server took **no player** (`num_players` 0) and the client showed **"CD key not valid!"** — with the verdict patch on. | Pass: the connect gate, not the verdict, is the obstacle |
+| Stop | Server stopped (`quit`, exit 1), supervisor stopped, relay killed; the public listing ended; no server, manager or relay process left (your own game client aside). | Pass |
+
+So the relay approach works and the one thing left is the connect-gate patch ([09](09-lan-relay.md): Sabre
+`0x77e7c6`, HD2DS `0x77e396`, `0f 85` → `90 e9`). Not covered: the full chain with the gate patched (a LAN
+client actually joining); that is the next live test once the patch and the hd2sm relay are built.
 
 ## Run 13 (2026-11-13): skip the CD-key check (6n), two players on the shared key
 
