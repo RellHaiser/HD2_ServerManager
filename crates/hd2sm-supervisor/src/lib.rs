@@ -27,6 +27,7 @@ pub mod clock;
 pub mod config;
 pub mod enforcement;
 pub mod probe;
+pub mod relay;
 pub mod state;
 pub mod supervisor;
 pub mod watchdog;
@@ -37,5 +38,6 @@ pub use config::{
     AnnounceMode, Announcements, CpuRunaway, CrashLoopLimit, ServerSpec, WatchPolicy,
 };
 pub use probe::{StatusProbe, UdpProbe};
+pub use relay::{DisabledRelay, MockRelay, RelayHandle, RelayLauncher, UdpRelay};
 pub use state::{Event, EventKind, PendingRestartView, RestartReason, ServerSnapshot, ServerState};
 pub use supervisor::{Supervisor, SupervisorError};

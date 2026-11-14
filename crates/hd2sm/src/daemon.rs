@@ -68,7 +68,8 @@ impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
         if closed > 0 {
             tracing::info!("closed {closed} player visits left open by the previous run");
         }
-        let supervisor = Supervisor::new(host, clock.clone(), time_zone);
+        let supervisor = Supervisor::new(host, clock.clone(), time_zone)
+            .with_relay(std::sync::Arc::new(hd2sm_supervisor::UdpRelay));
         let recorder = tokio::spawn(record(store.clone(), supervisor.events()));
         let daemon = Arc::new(Self {
             store,

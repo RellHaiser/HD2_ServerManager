@@ -30,6 +30,7 @@ use crate::clock::{Clock, after, before, since};
 use crate::config::{Announcements, ServerSpec, WatchPolicy};
 use crate::enforcement::{Action, Observed, PlayerTracker};
 use crate::probe::StatusProbe;
+use crate::relay::{RelayHandle, RelayLauncher};
 use crate::state::{Event, EventKind, RestartReason, ServerSnapshot, ServerState};
 use crate::watchdog::{Backoff, CpuWatch, CrashLoop};
 
@@ -111,6 +112,8 @@ pub struct Environment<H> {
     /// For wall-clock schedules ("daily at 04:00").
     pub time_zone: TimeZone,
     pub events: broadcast::Sender<Event>,
+    /// Starts the LAN relay for a server whose profile asks for it.
+    pub relay: Arc<dyn RelayLauncher>,
 }
 
 impl<H> Clone for Environment<H> {
@@ -120,6 +123,7 @@ impl<H> Clone for Environment<H> {
             clock: self.clock.clone(),
             time_zone: self.time_zone.clone(),
             events: self.events.clone(),
+            relay: self.relay.clone(),
         }
     }
 }
@@ -186,6 +190,7 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         view,
         process: None,
         console: None,
+        relay: None,
         attempt_started: None,
         last_query_ok: None,
         next_query: now,
@@ -251,6 +256,8 @@ struct Actor<H: DsHost, Q> {
     view: ServerSnapshot,
     process: Option<Arc<Mutex<H::Process>>>,
     console: Option<mpsc::UnboundedSender<ConsoleLine>>,
+    /// The LAN relay for this server, while it runs; dropping it stops the relay.
+    relay: Option<RelayHandle>,
     attempt_started: Option<Timestamp>,
     last_query_ok: Option<Timestamp>,
     next_query: Timestamp,
@@ -495,6 +502,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.connect_gate_opened = None;
         self.process = Some(Arc::new(Mutex::new(process)));
         self.console = None;
+        self.relay = None;
         self.last_query_ok = None;
         self.foreign_reply_reported = false;
         self.window_hung_since = None;
@@ -662,6 +670,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         }
         self.process = None;
         self.console = None;
+        self.relay = None;
         self.view.pid = None;
         self.view.hosting_since = None;
         self.remove_script().await;
@@ -723,6 +732,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         let state = self.view.state;
         self.process = None;
         self.console = None;
+        self.relay = None;
         self.view.pid = None;
         self.view.hosting_since = None;
         self.view.status = None;
@@ -921,8 +931,28 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         }
         // The start script holds the passwords.
         self.remove_script().await;
+        self.start_relay();
         self.announcer.restart(now);
         self.plan_schedule(now);
+    }
+
+    /// Start the LAN relay now that the server is hosting, if its profile asks for it. Only one relay can
+    /// run per host (they all use the same LAN ports), so a second one fails to bind and warns. The gate
+    /// patch that lets relayed clients actually join is reported separately by [`Self::check_relay`].
+    fn start_relay(&mut self) {
+        if !self.spec.profile.lan_relay || self.relay.is_some() {
+            return;
+        }
+        match self.env.relay.start(self.spec.port.get()) {
+            Ok(handle) => {
+                self.relay = Some(handle);
+                self.emit(EventKind::RelayStarted {
+                    game_port: LAN_PORT,
+                    link_port: LAN_PORT + 1,
+                });
+            }
+            Err(error) => self.warn(format!("the LAN relay could not start: {error}")),
+        }
     }
 
     fn record_status(&mut self, now: Timestamp, result: QueryResult) {

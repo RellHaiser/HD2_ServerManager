@@ -277,6 +277,11 @@ pub enum EventKind {
     CdKeyCheckSkipped,
     /// The server's connect gate was opened in this process before it ran, so LAN-relay clients are accepted.
     ConnectGateOpened,
+    /// The LAN relay started, forwarding the LAN ports to this server's game ports.
+    RelayStarted {
+        game_port: u16,
+        link_port: u16,
+    },
 }
 
 impl EventKind {
@@ -307,6 +312,7 @@ impl EventKind {
             Self::CoopLimitLifted { .. } => "coop_limit_lifted",
             Self::CdKeyCheckSkipped => "cdkey_check_skipped",
             Self::ConnectGateOpened => "connect_gate_opened",
+            Self::RelayStarted { .. } => "relay_started",
         }
     }
 }

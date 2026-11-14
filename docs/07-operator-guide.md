@@ -245,13 +245,21 @@ recognises; another build keeps checking keys, with a note on the Events tab. Ch
 effect at the server's next restart. Leave it off if you run your own CD-key validation master and want keys
 checked.
 
-**LAN relay** (a checkbox in the profile editor, off by default). This is for making an internet-mode server
-show up in the game's LAN browser so local players can join it. **It is half-built:** turning it on patches
-the server at launch so clients coming through a relay are accepted (the server otherwise refuses them with
-"CD key not valid!", because a LAN-browser client sends no CD key), but hd2sm does not yet run the relay
-itself, so on its own the setting has no visible effect. Like the other launch patches it works on the 2004
-builds hd2sm recognises; another build keeps the gate shut, with a note on the Events tab, and changing the
-setting takes effect at the next restart. See [09](09-lan-relay.md) for the design and what remains.
+**LAN relay** (a checkbox in the profile editor, off by default). It makes an internet-mode server show up in
+the game's **LAN** browser so local players can join it without the internet list or a CD key. When the server
+is hosting, hd2sm runs a small relay that forwards the LAN ports (31567–31568) to the server, and patches the
+server at launch so the relayed clients are accepted (it otherwise refuses them with "CD key not valid!",
+because a LAN-browser client sends no CD key). Notes:
+- **Clients must be on other machines on your LAN.** The relay runs on the hd2sm host; a game on that same
+  host will not see the server in its LAN browser (the LAN broadcast does not come back to the sender).
+- **One relay per computer.** The ports are fixed, so only one server can run a relay, and not on a computer
+  that is also running a LAN (domain Local) server; a second one logs a warning on its Events tab and runs
+  without a relay. `hd2sm doctor` shows whether the ports are free, and `hd2sm setup` opens them in the
+  firewall.
+- Like the other launch patches the gate works on the 2004 builds hd2sm recognises; another build keeps the
+  gate shut with a note on the Events tab. Changing the setting takes effect at the next restart.
+
+See [09](09-lan-relay.md) for the design.
 
 **Mods.**
 - **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`

@@ -73,6 +73,7 @@ impl HostDoctor {
         });
         let servers = self.store.servers().await.unwrap_or_default();
         let lan = self.store.lan_servers().await.unwrap_or_default();
+        let relay = self.store.relay_servers().await.unwrap_or_default();
         let mut exes: Vec<ExeKind> = servers.iter().map(|s| s.settings.exe).collect();
         if exes.is_empty() {
             exes.push(ExeKind::SabreSquadron);
@@ -122,7 +123,14 @@ impl HostDoctor {
         checks.extend(self.setup_checks(&servers).await);
         checks.push(crate::autostart::check(&self.settings).await);
         for server in &servers {
-            checks.extend(self.server_checks(server, lan.contains(&server.id)).await);
+            checks.extend(
+                self.server_checks(
+                    server,
+                    lan.contains(&server.id),
+                    relay.contains(&server.id),
+                )
+                .await,
+            );
         }
         checks
     }
@@ -130,7 +138,8 @@ impl HostDoctor {
     /// The firewall rules and folder permissions, from `hd2sm setup`'s plan.
     async fn setup_checks(&self, servers: &[ServerRecord]) -> Vec<Check> {
         let lan = self.store.lan_servers().await.unwrap_or_default();
-        let wanted = crate::setup::wanted(&self.settings, servers, &lan, Timestamp::now());
+        let relay = self.store.relay_servers().await.unwrap_or_default();
+        let wanted = crate::setup::wanted(&self.settings, servers, &lan, &relay, Timestamp::now());
         match crate::setup::steps(wanted).await {
             Ok(steps) => setup_checks(&steps),
             Err(error) => vec![Check::new(
@@ -423,7 +432,7 @@ impl HostDoctor {
         }
     }
 
-    async fn server_checks(&self, server: &ServerRecord, lan: bool) -> Vec<Check> {
+    async fn server_checks(&self, server: &ServerRecord, lan: bool, relay: bool) -> Vec<Check> {
         let area = server.settings.slug.as_str();
         let mut checks = Vec::new();
         let dir = server.settings.game_dir.clone();
@@ -602,6 +611,43 @@ impl HostDoctor {
                 )
                 .fix("stop that program, or move the server to free ports (hd2sm server)")
             });
+        }
+        // The LAN relay, when the profile asks for it, binds the fixed LAN ports 31567–31568. Only one relay
+        // runs per host, and it cannot share them with a `domain local` LAN server.
+        if relay {
+            let relay_ports = LAN_PORT..=LAN_PORT + 1;
+            if self.running(server.id).await {
+                checks.push(Check::new(
+                    area,
+                    "LAN relay",
+                    Status::Ok,
+                    format!("UDP {LAN_PORT}–{} in use (the relay runs with the server)", LAN_PORT + 1),
+                ));
+            } else {
+                let taken: Vec<u16> = relay_ports
+                    .filter(|p| UdpSocket::bind(("0.0.0.0", *p)).is_err())
+                    .collect();
+                checks.push(if taken.is_empty() {
+                    Check::new(
+                        area,
+                        "LAN relay",
+                        Status::Ok,
+                        format!("UDP {LAN_PORT}–{} free for the relay", LAN_PORT + 1),
+                    )
+                } else {
+                    let list: Vec<String> = taken.iter().map(u16::to_string).collect();
+                    Check::new(
+                        area,
+                        "LAN relay",
+                        Status::Warning,
+                        format!(
+                            "UDP {} in use: another LAN relay or a LAN server has them (only one relay per host)",
+                            list.join(", ")
+                        ),
+                    )
+                    .fix("run the relay for one server only, and not alongside a LAN (domain local) server")
+                });
+            }
         }
         checks
     }

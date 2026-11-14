@@ -14,6 +14,7 @@ use crate::actor::{Command, Environment, ServerHandle, spawn_server};
 use crate::clock::Clock;
 use crate::config::ServerSpec;
 use crate::probe::StatusProbe;
+use crate::relay::{DisabledRelay, RelayLauncher};
 use crate::state::{Event, ServerSnapshot};
 
 const EVENT_BUFFER: usize = 4096;
@@ -41,10 +42,19 @@ impl<H: DsHost> Supervisor<H> {
                 clock,
                 time_zone,
                 events,
+                relay: Arc::new(DisabledRelay),
             },
             bans: Arc::from(Vec::new()),
             servers: BTreeMap::new(),
         }
+    }
+
+    /// Set the LAN-relay launcher (the real [`crate::relay::UdpRelay`] in production, a mock in tests).
+    /// Call before adding servers; each actor is given a clone of the environment when it is spawned.
+    #[must_use]
+    pub fn with_relay(mut self, relay: Arc<dyn RelayLauncher>) -> Self {
+        self.env.relay = relay;
+        self
     }
 
     /// Every server's events. A receiver that falls behind by more than the buffer skips ahead.

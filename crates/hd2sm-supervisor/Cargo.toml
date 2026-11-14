@@ -14,13 +14,13 @@ jiff = { workspace = true, features = ["serde"] }
 rand.workspace = true
 serde.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net"] }
 
 [dev-dependencies]
 hd2sm-win.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "test-util"] }
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "net", "test-util"] }
 
 [lints]
 workspace = true

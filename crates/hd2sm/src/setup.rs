@@ -21,6 +21,7 @@ pub fn wanted(
     settings: &Settings,
     servers: &[ServerRecord],
     lan: &[ServerId],
+    relay: &[ServerId],
     now: Timestamp,
 ) -> Wanted {
     let mut exes: Vec<&'static str> = servers
@@ -47,6 +48,10 @@ pub fn wanted(
                 }
             })
             .collect();
+        // The LAN relay is bound by hd2sm itself on the fixed LAN ports; one rule covers the single relay.
+        if !relay.is_empty() {
+            rules.push(FirewallRule::relay(program.clone()));
+        }
         if !settings.admin.bind.ip().is_loopback() {
             rules.push(FirewallRule::listener(
                 "admin",
@@ -129,7 +134,8 @@ pub async fn run(settings: Settings, make_changes: bool) -> anyhow::Result<()> {
     let store = crate::app::open_store(&settings).await?;
     let servers = store.servers().await?;
     let lan = store.lan_servers().await?;
-    let wanted = wanted(&settings, &servers, &lan, Timestamp::now());
+    let relay = store.relay_servers().await?;
+    let wanted = wanted(&settings, &servers, &lan, &relay, Timestamp::now());
     let steps = steps(wanted.clone()).await?;
     for step in &steps {
         line(step.state.label(), &step.title, step.state.detail());

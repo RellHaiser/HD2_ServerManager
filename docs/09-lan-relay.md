@@ -1,9 +1,10 @@
 # LAN relay — an internet server in the LAN browser
 
-Status: **prototype proven live (2026-11-13); the connect-gate launch patch is built and tested offline; the
-relay process itself is not built yet.** See [04](04-live-check.md) run 14 for the prototype's live test. The
-`lan_relay` profile setting exists and, when on, opens the connect gate at launch; it does not yet run a
-relay, so turning it on has no visible effect until the relay process is built.
+Status: **built and tested offline; not yet live-tested as a whole.** The connect-gate launch patch and the
+relay process are both implemented and driven by the per-server `lan_relay` setting: when a server with it on
+starts hosting, hd2sm opens the connect gate at launch and runs the forwarder. The prototype was proven live
+(`docs/04-live-check.md` run 14); the full chain through the built-in relay has not yet had its own live run
+(planned as run 15). See `crates/hd2sm-supervisor/src/relay.rs`.
 
 ## What it is for
 
@@ -27,16 +28,22 @@ A small UDP forwarder on the LAN:
   skips `StartKeyQuery`). So the relay only has to bridge two ports: `31567 ↔ P`, `31568 ↔ P+1`, like a tiny
   UDP NAT. DirectPlay already copes with NAT.
 
-The prototype is `tools/spikes/relay/lan_relay.py` (~130 lines, stdlib only). Run it on a LAN machine the
-clients can reach (not one already hosting a LAN server, which would own 31567):
-
-```
-python -I lan_relay.py <server_ip> <server_port>
-```
+In hd2sm the forwarder is `crates/hd2sm-supervisor/src/relay.rs` (a pair of tokio tasks, one per listen port,
+each NATing many clients; a `RelayHandle` aborts them on drop). The supervisor actor starts it in
+`became_hosting()` when the profile's `lan_relay` is on, and drops the handle — stopping the relay — whenever
+the server stops, crashes or is killed. The launcher is a trait (`RelayLauncher`) so the lifecycle is tested
+with `MockRelay` and the real `UdpRelay` has a loopback test. The original throwaway prototype is kept at
+`tools/spikes/relay/lan_relay.py` (the same logic, stdlib Python) for quick off-host experiments.
 
 **Forward to the server's real LAN address, not loopback.** The server's DirectPlay host port `P` binds to the
 machine's LAN address only (e.g. `192.168.1.29:11101`), while `P+1..P+3` bind `0.0.0.0`. Forwarding enumeration
-to `127.0.0.1:P` gets no reply; the first live attempt failed exactly this way.
+to `127.0.0.1:P` gets no reply; the first live attempt failed exactly this way. `UdpRelay` finds the host's LAN
+IPv4 by asking the OS which source address a packet to a TEST-NET address would use (no packet sent); this
+assumes one primary LAN adapter.
+
+**One relay per host.** The ports 31567/31568 are fixed, so only one server's relay can bind them. A second
+`lan_relay` server simply fails to bind and runs without a relay, with a warning on its Events tab; `doctor`
+flags the ports, and the relay cannot share a host with a `domain local` LAN server (which owns 31567 itself).
 
 ## The obstacle: the server's CD-key check (two parts)
 
@@ -103,12 +110,14 @@ to `127.0.0.1:11101`; a client on `.32` in the LAN browser.
 
 ## Still to build
 
-1. ~~The connect-gate launch patch, gated by the relay setting.~~ **Done 2026-11-13** (the `lan_relay`
-   setting; see above). Offline-tested; not yet live-tested with the gate actually patched.
-2. The relay as a managed hd2sm component (Rust): the UDP forwarder, lifecycle alongside the server, and
-   `doctor`/firewall notes. (The `lan_relay` toggle is in place and already opens the gate; it just does not
-   run a relay yet.)
-3. A live re-test: relay up, both patches on → the LAN client actually joins and plays.
+1. ~~The connect-gate launch patch, gated by the relay setting.~~ **Done 2026-11-13** (the `lan_relay` setting).
+2. ~~The relay as a managed hd2sm component (Rust): the UDP forwarder, lifecycle alongside the server, and
+   `doctor`/firewall notes.~~ **Done 2026-11-13** (`relay.rs`, the actor wiring, a `doctor` row, and a
+   `setup` firewall rule).
+3. A live re-test (planned as run 15): a `lan_relay` internet server on the hd2sm host, relay up and gate
+   patched → the LAN client on another machine actually joins and plays. Offline tests pass; the full chain
+   through the built-in relay has not yet run live. Multi-adapter LAN-IP selection and an off-host standalone
+   relay are still out of scope.
 
 ## Limits (whichever way)
 

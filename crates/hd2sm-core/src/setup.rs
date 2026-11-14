@@ -117,6 +117,19 @@ impl FirewallRule {
         }
     }
 
+    /// The LAN relay's fixed ports ([`crate::host::LAN_PORT`] and the next), UDP. Bound by hd2sm itself
+    /// (the forwarder runs in-process), not by a server exe, and there is only one per host.
+    pub fn relay(program: PathBuf) -> Self {
+        let lan = crate::host::LAN_PORT;
+        Self {
+            name: "hd2sm-relay".to_owned(),
+            display_name: format!("hd2sm LAN relay (UDP {lan}-{})", lan + 1),
+            protocol: Protocol::Udp,
+            ports: (lan, lan + 1),
+            program,
+        }
+    }
+
     /// One of hd2sm's own listeners (`admin`, `public`), TCP.
     pub fn listener(which: &str, port: u16, program: PathBuf) -> Self {
         Self {
@@ -1290,6 +1303,11 @@ mod tests {
                 "8443".to_owned()
             )
         );
+        let relay = FirewallRule::relay(PathBuf::from(r"C:\hd2sm\hd2sm.exe"));
+        assert_eq!(relay.name, "hd2sm-relay");
+        assert_eq!(relay.protocol, Protocol::Udp);
+        assert_eq!(relay.ports, (crate::host::LAN_PORT, crate::host::LAN_PORT + 1));
+        assert_eq!(relay.ports_text(), "31567-31568");
 
         let stored = |text: &str| StoredRule::parse("hd2sm-server-alpha", text);
         // As Windows 11 stored a rule made by `setup --apply`.

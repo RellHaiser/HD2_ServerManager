@@ -101,6 +101,7 @@ impl StatusProbe for TestProbe {
 
 struct Rig {
     host: MockHost,
+    relay: hd2sm_supervisor::MockRelay,
     world: World,
     clock: Arc<TokioClock>,
     supervisor: Supervisor<MockHost>,
@@ -111,15 +112,18 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let host = MockHost::new();
+        let relay = hd2sm_supervisor::MockRelay::new();
         let world = World::default();
         world.set(|w| w.map = "Alps3".into());
         let clock = Arc::new(TokioClock::starting_at(
             "2026-11-11T12:00:00Z".parse().unwrap(),
         ));
-        let supervisor = Supervisor::new(Arc::new(host.clone()), clock.clone(), TimeZone::UTC);
+        let supervisor = Supervisor::new(Arc::new(host.clone()), clock.clone(), TimeZone::UTC)
+            .with_relay(Arc::new(relay.clone()));
         let events = supervisor.events();
         Self {
             host,
+            relay,
             world,
             clock,
             supervisor,
@@ -987,6 +991,46 @@ async fn lan_relay_opens_the_connect_gate_at_launch() {
     assert_eq!(rig.state(), ServerState::Running);
     assert!(rig.events().iter().any(|e| matches!(e,
         EventKind::Warning { message } if message.contains("the LAN relay's connect gate stays shut: unrecognised"))));
+}
+
+#[tokio::test(start_paused = true)]
+async fn lan_relay_runs_a_relay_while_hosting() {
+    // On: the relay starts for the server's port once hosting, with the event.
+    let mut rig = Rig::new();
+    let mut spec = rig.spec();
+    spec.profile.lan_relay = true;
+    rig.add(spec.clone()).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    assert_eq!(rig.relay.started_ports(), vec![spec.port.get()]);
+    assert_eq!(rig.relay.live(), 1);
+    assert!(
+        rig.events()
+            .iter()
+            .any(|e| matches!(e, EventKind::RelayStarted { .. }))
+    );
+
+    // Stopping the server stops the relay (the handle is dropped).
+    rig.send(Command::Stop);
+    run_for(1).await;
+    assert_eq!(rig.state(), ServerState::Stopped);
+    assert_eq!(rig.relay.live(), 0);
+
+    // Off: no relay is started.
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    assert!(rig.relay.started_ports().is_empty());
+
+    // The ports are taken (another relay or a LAN server): the server runs anyway, with a warning.
+    let mut rig = Rig::new();
+    rig.relay.fail("UDP 31567 in use");
+    let mut spec = rig.spec();
+    spec.profile.lan_relay = true;
+    rig.add(spec).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    assert_eq!(rig.relay.live(), 0);
+    assert!(rig.events().iter().any(|e| matches!(e,
+        EventKind::Warning { message } if message.contains("the LAN relay could not start: UDP 31567 in use"))));
 }
 
 #[tokio::test(start_paused = true)]

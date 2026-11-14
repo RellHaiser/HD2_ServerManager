@@ -439,6 +439,22 @@ impl Store {
         .await
     }
 
+    /// The servers whose active profile turns on the LAN relay. Only one relay runs per host (they share
+    /// the fixed LAN ports), but more than one profile may ask for it.
+    pub async fn relay_servers(&self) -> Result<Vec<ServerId>, StoreError> {
+        self.run(|c, _| {
+            let mut statement = c.prepare(
+                "SELECT s.id FROM servers s JOIN profiles p ON p.id = s.active_profile_id \
+                 WHERE json_extract(p.rules, '$.lan_relay') = 1",
+            )?;
+            let ids = statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<Vec<i64>, _>>()?;
+            Ok(ids.into_iter().map(ServerId).collect())
+        })
+        .await
+    }
+
     /// Every server, by name.
     pub async fn servers(&self) -> Result<Vec<ServerRecord>, StoreError> {
         self.run(|c, _| load_servers(c, "", None)).await
