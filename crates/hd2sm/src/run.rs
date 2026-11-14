@@ -204,6 +204,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             mods_dir: Some(settings.mods_dir.clone()),
             instances_dir: Some(settings.instances_dir.clone()),
             max_upload_bytes: settings.max_mod_upload_bytes,
+            branding_dir: Some(settings.branding_dir()),
             ..AdminConfig::default()
         },
         Some(Arc::new(doctor)),
@@ -402,6 +403,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
                 requests_per_minute: public.requests_per_minute,
                 title: public.title,
                 mods_dir: Some(settings.mods_dir.clone()),
+                branding_dir: Some(settings.branding_dir()),
                 downloads_per_hour: public.downloads_per_hour,
                 ..hd2sm_web::site::PublicConfig::default()
             },

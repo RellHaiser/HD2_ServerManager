@@ -78,6 +78,8 @@ pub struct PublicSettings {
     /// Plain text: paragraphs are separated by blank lines, `https://` links become links.
     pub description: String,
     pub self_service: SelfService,
+    /// Its page's own banner and accent colour.
+    pub branding: crate::branding::ServerBranding,
 }
 
 impl PublicSettings {

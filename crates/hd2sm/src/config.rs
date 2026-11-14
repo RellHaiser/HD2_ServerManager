@@ -537,6 +537,11 @@ impl Settings {
         })
     }
 
+    /// The public site's logos and banners (`data\branding`).
+    pub fn branding_dir(&self) -> PathBuf {
+        self.data_dir.join("branding")
+    }
+
     pub fn database(&self) -> PathBuf {
         self.data_dir.join("hd2sm.sqlite")
     }

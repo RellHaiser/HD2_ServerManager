@@ -1,6 +1,8 @@
 {% extends "site/base.html" %}
-{% block title %}{{ p.server.name }} · {{ title }}{% endblock %}
+{% block title %}{{ p.server.name }} · {{ look.title }}{% endblock %}
+{% block theme %}<link rel="stylesheet" href="/s/{{ p.server.slug }}/theme.css">{% endblock %}
 {% block content %}
+{% if let Some(banner) = p.branding.banner %}<img class="banner" src="/branding/{{ banner }}" alt="">{% endif %}
 <h1>{{ p.server.name }} <span class="status {{ p.server.status.css() }}">{{ p.server.status.label() }}</span></h1>
 <p class="lead">
   {% if let Some(map) = p.server.map %}{{ map }}{% else %}No map{% endif %}{% if let Some(style) = p.server.style %} · {{ style }}{% endif %}

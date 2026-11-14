@@ -36,6 +36,7 @@
 
 pub mod access;
 pub mod bans;
+pub mod branding;
 pub mod config;
 pub mod console;
 pub mod diff;

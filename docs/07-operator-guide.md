@@ -274,6 +274,20 @@ address (`requests_per_minute`, `downloads_per_hour`; an IPv6 address counts by 
 The public site is plain HTTP by default. For HTTPS, put a reverse proxy in front (and list it in
 `[public] trusted_proxies`), or use `tls = "files"`.
 
+**Your own look.** The installation's Settings page has a "public site's look" section:
+- a logo, shown in the header and as the browser tab's icon;
+- a tagline next to the title, and a footer line in place of "Run with hd2sm." (the note that player
+  addresses are never shown stays);
+- up to four footer links (https only), for example to your website or Discord;
+- colours for the accent, page background, panels, text and secondary text, as `#rrggbb`. Colours left
+  empty keep hd2sm's, which follow each visitor's light or dark mode; colours you set apply in both.
+  Text that would be hard to read on its background is refused.
+
+Each server's Public page tab adds a banner at the top of its page and its own accent colour. Images are
+PNG, JPEG or WebP, at most 512 KB and 4096 pixels a side; SVG is refused because it can carry scripts.
+They are kept in `dataranding` and are not in backups, so keep your own copies. There is no free-form
+CSS or HTML: the colour settings cannot hide or restyle the notices visitors rely on.
+
 ## 8. Start with Windows: autostart and auto-logon
 
 The servers need a desktop session, so hd2sm starts when its account signs in, not as a service.

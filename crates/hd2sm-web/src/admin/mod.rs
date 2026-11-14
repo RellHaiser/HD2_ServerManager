@@ -41,7 +41,10 @@
 //! | `GET /admin/api/doctor` | `install.settings` |
 //! | `GET/PUT /admin/api/settings/retention` · `POST /admin/api/players/forget` `{name?, ip?}` (see `retention`) | `install.settings` (forgetting also `players.view_ip` everywhere) |
 //! | `GET /admin/api/base-installs` (registering them is `hd2sm base` on the host) | `install.base_installs` |
-//! | `GET/PUT …/servers/{slug}/public` (listing, description, self-service; see `public`) | `server.public` |
+//! | `GET/PUT …/servers/{slug}/public` (listing, description, self-service, banner and accent; see `public`) | `server.public` |
+//! | `GET/PUT /admin/api/settings/branding` (the public site's logo, colours, tagline, footer; see `branding`) | `install.settings` |
+//! | `POST /admin/api/branding/images` (an image body) | `install.settings`, or `server.public` on a server |
+//! | `GET /admin/branding/{name}` (a stored image) | none |
 //! | `GET …/servers/{slug}/instance` · `PUT …/instance/plan` · `POST …/instance/rebuild` · `POST …/instance/verify` · `POST …/instance/cancel` (see `instance`) | `server.instance` |
 //! | `GET/POST /admin/api/mods` · `POST …/mods/uploads` (zip body) · `PATCH/DELETE …/mods/{slug}` · `DELETE …/mods/{slug}/versions/{version}` (see `mods`) | `mods.manage` |
 
@@ -49,6 +52,7 @@ pub(crate) mod access;
 pub mod account;
 pub(crate) mod bans;
 mod base;
+pub(crate) mod branding;
 pub(crate) mod config;
 pub(crate) mod instance;
 pub(crate) mod lifecycle;
@@ -105,6 +109,8 @@ pub struct AdminConfig {
     pub instances_dir: Option<PathBuf>,
     /// The largest mod upload accepted.
     pub max_upload_bytes: u64,
+    /// Where the public site's images are kept; without it, none can be uploaded.
+    pub branding_dir: Option<PathBuf>,
 }
 
 impl Default for AdminConfig {
@@ -120,6 +126,7 @@ impl Default for AdminConfig {
             mods_dir: None,
             instances_dir: None,
             max_upload_bytes: 1024 * 1024 * 1024,
+            branding_dir: None,
         }
     }
 }
@@ -487,6 +494,15 @@ pub fn router(admin: Arc<Admin>) -> Router {
             get(monitor::server_metrics),
         )
         .route("/admin/api/doctor", get(monitor::doctor))
+        .route(
+            "/admin/api/settings/branding",
+            get(branding::show).put(branding::set),
+        )
+        .route(
+            "/admin/api/branding/images",
+            post(branding::upload).layer(DefaultBodyLimit::disable()),
+        )
+        .route("/admin/branding/{name}", get(branding::image))
         .route("/admin/api/base-installs", get(base::list))
         .route("/admin/api/mods", get(mods::list).post(mods::add))
         .route(
