@@ -165,11 +165,15 @@ async fn the_site_and_a_server_get_their_own_look() {
     assert!(html.contains("The public site's look"));
     assert!(html.contains(&format!("src=\"/admin/branding/{logo_name}\"")));
     assert!(html.contains("value=\"#cc0000\""));
-    let (status, html) = rig.raw("GET", "/admin/servers/alpha/public", Some(&operator)).await;
+    let (status, html) = rig
+        .raw("GET", "/admin/servers/alpha/public", Some(&operator))
+        .await;
     assert_eq!(status, 200);
     assert!(html.contains(&format!("src=\"/admin/branding/{banner_name}\"")));
     assert!(html.contains("value=\"#33cc77\""));
-    let (status, _) = rig.raw("GET", &format!("/admin/branding/{banner_name}"), None).await;
+    let (status, _) = rig
+        .raw("GET", &format!("/admin/branding/{banner_name}"), None)
+        .await;
     assert_eq!(status, 200);
 
     // What the public site shows.
