@@ -472,9 +472,13 @@ the server's console):
   computer;
 - the autostart task: made, started, stopped and removed.
 
+**Tried on Windows Server 2022** by the owner: with DirectPlay removed in Server Manager, `hd2sm setup`
+reported it off; `hd2sm setup --apply` turned it on, and a server then started (without DirectPlay it
+crashes).
+
 **Not tried yet:**
 - the autostart task at a real sign-in, and an auto-logon session that stays locked;
 - a release built by the release workflow;
 - a real Prometheus;
-- `setup --apply` for DirectPlay and the hosts file (both were already set up on the development computer);
+- `setup --apply` for the hosts file (it was already set up on the development computer);
 - the public or admin site reached from the internet.
