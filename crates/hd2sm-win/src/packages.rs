@@ -1,5 +1,6 @@
-//! Mod packages on disk (`docs/02-plan.md` §8.3, Phase 4c, portable): unpacking a zip or copying a folder
-//! into a mod version's `files` folder, checking every entry on the way, and writing a zip for players.
+//! Mod packages on disk (`docs/02-plan.md` §8.3, Phase 4c, portable): unpacking a zip, copying a folder
+//! or taking a single `.dta` archive into a mod version's `files` folder, checking every entry on the
+//! way, and writing a zip for players.
 //!
 //! Every path passes [`check_entry_path`] before anything is written, two paths that differ only in case
 //! are refused, links and encrypted entries are refused, and the number of files and the bytes actually
@@ -11,7 +12,10 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use hd2sm_core::instance::FileEntry;
-use hd2sm_core::mods::{PackageLimits, PathProblem, SeenPaths, check_entry_path, is_executable};
+use hd2sm_core::mods::{
+    PackageLimits, PathProblem, SeenPaths, check_entry_path, dta_mod_path, is_dta_archive,
+    is_executable,
+};
 use sha2::{Digest, Sha256};
 use zip::ZipArchive;
 use zip::result::ZipError;
@@ -58,6 +62,10 @@ pub enum PackageError {
     Executable(Vec<String>),
     #[error("the package has no files")]
     Empty,
+    #[error("not a .dta archive (it does not start with ISD0 or ISD1)")]
+    NotDta,
+    #[error("{0}")]
+    DtaName(String),
 }
 
 fn listed(paths: &[String]) -> String {
@@ -288,6 +296,46 @@ pub fn copy_folder(
     collector.finish(allow_executables)
 }
 
+/// Takes one `.dta` archive as a package: copied to `Mods\<name>` under `dest` (which must not hold it
+/// yet), where a `rw_data.dll` that mounts mods finds it. `name` is the archive's file name in the `Mods`
+/// folder (it must end in `.dta`). The archive must start like one (`ISD0` / `ISD1`); its content is not
+/// read further.
+pub fn copy_dta(
+    archive: &Path,
+    name: &str,
+    dest: &Path,
+    limits: PackageLimits,
+) -> Result<Unpacked, PackageError> {
+    let mut first = [0u8; 4];
+    let mut file = File::open(archive).map_err(at(archive))?;
+    let read = read_up_to(&mut file, &mut first).map_err(at(archive))?;
+    if !is_dta_archive(&first[..read]) {
+        return Err(PackageError::NotDta);
+    }
+    drop(file);
+    let path = dta_mod_path(name).map_err(PackageError::DtaName)?;
+    let mut collector = Collector::new(limits);
+    let path = collector.path(&path)?;
+    let mut content = File::open(archive).map_err(at(archive))?;
+    let target = join(dest, &path);
+    collector.file(path, &mut content, Some(&target))?;
+    collector.finish(false)
+}
+
+/// Reads until `buffer` is full or the file ends; returns how much was read.
+fn read_up_to(from: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match from.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
 /// Writes the listed files under `root` into a new zip (Deflate). Returns its size and SHA-256.
 pub fn write_zip(
     root: &Path,
@@ -456,6 +504,49 @@ mod tests {
             unzip(&dir.path().join("not.zip"), None, limits, false),
             Err(PackageError::Zip(_))
         ));
+    }
+
+    #[test]
+    fn takes_a_dta_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("upload.bin");
+        fs::write(&archive, b"ISD1 and the rest of an archive").unwrap();
+        let dest = dir.path().join("files");
+        let taken = copy_dta(&archive, "Big Guns.dta", &dest, PackageLimits::default()).unwrap();
+        assert_eq!(paths(&taken), ["Mods/Big Guns.dta"]);
+        assert_eq!(taken.files[0].size, 31);
+        assert!(taken.executable.is_empty());
+        assert_eq!(
+            fs::read(dest.join("Mods").join("Big Guns.dta")).unwrap(),
+            b"ISD1 and the rest of an archive"
+        );
+
+        let elsewhere = dir.path().join("refused");
+        assert!(matches!(
+            copy_dta(&archive, "guns.zip", &elsewhere, PackageLimits::default()),
+            Err(PackageError::DtaName(_))
+        ));
+        let zip = dir.path().join("mod.zip");
+        make_zip(&zip, &[("a.txt", b"x")]);
+        assert!(matches!(
+            copy_dta(&zip, "a.dta", &elsewhere, PackageLimits::default()),
+            Err(PackageError::NotDta)
+        ));
+        fs::write(&archive, b"ISD").unwrap();
+        assert!(matches!(
+            copy_dta(&archive, "a.dta", &elsewhere, PackageLimits::default()),
+            Err(PackageError::NotDta)
+        ));
+        let small = PackageLimits {
+            max_files: 10,
+            max_bytes: 10,
+        };
+        fs::write(&archive, b"ISD0 longer than ten bytes").unwrap();
+        assert!(matches!(
+            copy_dta(&archive, "a.dta", &elsewhere, small),
+            Err(PackageError::TooLarge(10))
+        ));
+        assert!(!elsewhere.join("Mods").join("guns.zip").exists());
     }
 
     #[test]

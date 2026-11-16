@@ -280,6 +280,10 @@ async fn bad_packages_and_bad_uploads_are_refused() {
         .call_raw("/admin/api/mods/uploads", &admin, b"hello".to_vec())
         .await;
     assert_eq!(not_zip.status, 400, "{}", not_zip.json);
+    let not_dta = rig
+        .call_raw("/admin/api/mods/uploads", &admin, b"ISD2 nearly".to_vec())
+        .await;
+    assert_eq!(not_dta.status, 400, "{}", not_dta.json);
     let big = rig
         .call_raw("/admin/api/mods/uploads", &admin, vec![b'P'; 65 * 1024])
         .await;
@@ -293,6 +297,96 @@ async fn bad_packages_and_bad_uploads_are_refused() {
         )
         .await;
     assert_eq!(reply.status, 400, "{}", reply.json);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dta_archive_becomes_a_version_in_the_mods_folder() {
+    let dir = hd2sm_win::testing::scratch();
+    let library = dir.path().join("mods");
+    let rig = rig(&library, 1024 * 1024).await;
+    let admin = rig
+        .user("admin", vec![Assignment::installation_admin()])
+        .await;
+    let admin = rig.session(admin, false).await;
+    let archive = b"ISD1 an archive".to_vec();
+
+    let reply = rig
+        .call_raw("/admin/api/mods/uploads", &admin, archive.clone())
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.json);
+    assert_eq!(reply.json["kind"], "dta");
+    let first = reply.json["upload"].as_str().unwrap().to_owned();
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/mods",
+            Some(&admin),
+            Some(json!({
+                "upload": first, "upload_name": "Big Guns.dta", "slug": "guns", "version": "1",
+                "name": "Big guns", "client": "server"
+            })),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.json);
+    let version = &reply.json["versions"][0];
+    assert_eq!(version["files"], 1);
+    assert_eq!(version["top_level"], json!([["Mods/", 1]]));
+    let folder = library.join("guns").join("1");
+    let file = folder.join("files").join("Mods").join("Big Guns.dta");
+    assert_eq!(std::fs::read(&file).unwrap(), archive);
+    assert!(read_only(&file), "instances will link to it");
+    // Players get a zip with the archive in its Mods folder.
+    let zip = std::fs::read(folder.join("server.zip")).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+    assert_eq!(zip.len(), 1);
+    assert_eq!(
+        zip.by_index(0).unwrap().name().unwrap(),
+        "Mods/Big Guns.dta"
+    );
+    assert!(
+        std::fs::read_dir(library.join(".uploads"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "the upload went"
+    );
+
+    // No name given: the mod's URL name.
+    let second = upload(&rig, &admin, archive.clone()).await;
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/mods",
+            Some(&admin),
+            Some(json!({ "upload": second, "slug": "guns", "version": "2", "client": "none" })),
+        )
+        .await;
+    assert_eq!(reply.status, 201, "{}", reply.json);
+    assert!(
+        library
+            .join("guns")
+            .join("2")
+            .join("files")
+            .join("Mods")
+            .join("guns.dta")
+            .is_file()
+    );
+
+    // A bad name, and an archive offered as the players' zip, are refused.
+    let third = upload(&rig, &admin, archive.clone()).await;
+    for extra in [
+        json!({ "upload_name": "guns.zip", "client": "none" }),
+        json!({ "client": "zip", "client_upload": third }),
+    ] {
+        let mut body = json!({ "upload": third, "slug": "guns", "version": "3" });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let reply = rig
+            .call("POST", "/admin/api/mods", Some(&admin), Some(body.clone()))
+            .await;
+        assert_eq!(reply.status, 400, "{body}: {}", reply.json);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -218,7 +218,12 @@ hd2sm server add alpha --name "Alpha" --port 11001 --base Vanilla
 ```
 
 - **Instance:** the server gets its own folder, `instances\alpha\game`, made of links to the base files,
-  and a first profile (its game settings) to edit on the admin site.
+  and a first profile (its game settings) to edit on the admin site. A few files are always the
+  instance's own writable copies, never links: `mpmaplist.txt`, `Mods\load_order.txt` and everything in
+  the `Text` folder.
+- **Checking an instance** (Check every file on the Instance tab, `hd2sm instance verify alpha`) compares its files
+  with what the build put there. Files the server writes are left out: `log.txt`, its settings file, the
+  start script, and `.log` and `.rpt` files in any folder (such as `Mods\mods.log` and crash reports).
 - **Ports:** game ports must be at least four apart, since each server uses four.
 - **Starting:** start the server on the admin site or with `hd2sm server start alpha`. The running hd2sm
   starts it within seconds and restarts it if it crashes or hangs, within the watchdog's limits.
@@ -244,6 +249,13 @@ server's Events tab says why. Raising a running server above 6 takes effect at i
   ```bash
   hd2sm mod add cmp 2.4.8 D:\mods\cmp-server.zip --name "CMP" --client server
   ```
+
+- **A `.dta` archive as a mod:** upload the archive itself instead of a zip (or give `hd2sm mod add` a
+  path ending in `.dta`). It goes into the instance's `Mods` folder under its file name, linked like any
+  mod file. Only an `rw_data.dll` that mounts archives from the `Mods` folder reads it, so a server using
+  such a mod builds only when its `rw_data.dll` exports `dtaModsMounted`; with the game's original DLL the
+  rebuild stops and says so. The order the DLL mounts them in comes from `Mods\load_order.txt` (each
+  instance has its own copy, taken from the base), or is alphabetical.
 
 - **Using:** choose a server's mods, in order, on its Instance tab (or `hd2sm instance mods alpha
   cmp@2.4.8`), then rebuild the instance. Rebuilding stops the server if it runs and starts it again

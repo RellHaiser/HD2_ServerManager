@@ -8,7 +8,7 @@
 //! <mod>\<version>\mod.json     what was added, by whom, every file, what players need
 //! <mod>\<version>\server.zip   when players need the same files: the package they download
 //! <mod>\<version>\client.zip   when players need a package of their own
-//! .uploads\<id>.zip            web uploads waiting to be added (swept after a day)
+//! .uploads\<id>.zip / .dta     web uploads waiting to be added (swept after a day)
 //! .staging\<id>\               a version being unpacked; moved into place once complete
 //! ```
 //!
@@ -34,6 +34,11 @@ use jiff::Timestamp;
 pub enum Source {
     Zip(PathBuf),
     Folder(PathBuf),
+    /// One `.dta` archive, put in the game's `Mods` folder under `name`.
+    Dta {
+        archive: PathBuf,
+        name: String,
+    },
 }
 
 /// What players get.
@@ -137,17 +142,27 @@ impl Library {
         Ok((id, path))
     }
 
-    /// The file of an upload, if the id is well-formed and the upload exists.
+    /// The file of an upload, if the id is well-formed and the upload exists: a zip (`<id>.zip`), or a
+    /// `.dta` archive (`<id>.dta`, renamed so by [`Library::mark_dta`]).
     pub fn upload(&self, id: &str) -> Result<PathBuf, LibraryError> {
         let well_formed = id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit());
-        let path = self.uploads_dir().join(format!("{id}.zip"));
-        if well_formed && path.is_file() {
-            Ok(path)
-        } else {
-            Err(LibraryError::Invalid(format!(
+        let found = ["zip", "dta"]
+            .iter()
+            .map(|extension| self.uploads_dir().join(format!("{id}.{extension}")))
+            .find(|path| path.is_file());
+        match found {
+            Some(path) if well_formed => Ok(path),
+            _ => Err(LibraryError::Invalid(format!(
                 "no upload {id:?} (uploads are kept for a day)"
-            )))
+            ))),
         }
+    }
+
+    /// Renames an upload written by [`Library::new_upload`] to `<id>.dta`: it is a `.dta` archive.
+    pub fn mark_dta(&self, upload: &Path) -> std::io::Result<PathBuf> {
+        let renamed = upload.with_extension("dta");
+        std::fs::rename(upload, &renamed)?;
+        Ok(renamed)
     }
 
     /// Deletes uploads and unfinished versions older than [`UPLOAD_KEEP`]. Returns how many went.
@@ -389,8 +404,9 @@ async fn in_use(store: &Store, versions: &[i64]) -> Result<(), LibraryError> {
 
 fn uploaded_files(request: &AddVersion) -> Vec<&Path> {
     let mut files = Vec::new();
-    if let Source::Zip(path) = &request.source {
-        files.push(path.as_path());
+    match &request.source {
+        Source::Zip(path) | Source::Dta { archive: path, .. } => files.push(path.as_path()),
+        Source::Folder(_) => {}
     }
     if let ClientChoice::Zip(path) = &request.client {
         files.push(path.as_path());
@@ -427,6 +443,7 @@ fn prepare(
             }
             packages::copy_folder(folder, &files_dir, limits, request.allow_executables)?
         }
+        Source::Dta { archive, name } => packages::copy_dta(archive, name, &files_dir, limits)?,
     };
     let client = match &request.client {
         ClientChoice::None => ClientPackage::None,
@@ -435,7 +452,7 @@ fn prepare(
             let zip = staging.join(SERVER_ZIP);
             match &request.source {
                 Source::Zip(source) => take(source, &zip, request.uploads)?,
-                Source::Folder(_) => {
+                Source::Folder(_) | Source::Dta { .. } => {
                     packages::write_zip(&files_dir, &unpacked.files, &zip)?;
                 }
             }

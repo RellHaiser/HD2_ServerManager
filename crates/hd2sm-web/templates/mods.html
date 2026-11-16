@@ -10,9 +10,10 @@
   <h2>Add a version</h2>
   <form class="stack" data-upload="/admin/api/mods/uploads" hx-post="/admin/api/mods" hx-trigger="uploaded" hx-swap="none" data-then="reload" data-done="Version added.">
     <div class="grid2">
-      <label>Server files (zip) <input type="file" accept=".zip,application/zip" data-upload-field="upload" required>
-        <span class="hint">Paths in the zip are paths in the game folder (maps/…, mpmaplist.txt). At most {{ max_upload_mb }} MB. Programs and libraries (.exe, .dll, .asi …) are refused here: add such mods at the host with <span class="mono">hd2sm mod add</span>.</span></label>
+      <label>Server files (zip or .dta) <input type="file" accept=".zip,.dta,application/zip" data-upload-field="upload" required>
+        <span class="hint">Paths in a zip are paths in the game folder (maps/…, mpmaplist.txt). A .dta archive goes into the game's Mods folder under its own name, and needs an rw_data.dll that mounts mods (servers using it refuse to build without one). At most {{ max_upload_mb }} MB. Programs and libraries (.exe, .dll, .asi …) are refused here: add such mods at the host with <span class="mono">hd2sm mod add</span>.</span></label>
       <input type="hidden" name="upload">
+      <input type="hidden" name="upload_name">
       <div class="grid2">
         <label>URL name <input name="slug" required maxlength="40" pattern="[a-z0-9]([a-z0-9-]*[a-z0-9])?" autocomplete="off" list="mod-slugs">
           <datalist id="mod-slugs">{% for m in rows %}<option value="{{ m.slug }}">{{ m.name }}</option>{% endfor %}</datalist>

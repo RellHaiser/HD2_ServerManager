@@ -48,6 +48,7 @@ pub mod maplist;
 pub mod metrics;
 pub mod model;
 pub mod mods;
+pub mod pe;
 pub mod placeholders;
 pub mod public;
 pub mod rbac;

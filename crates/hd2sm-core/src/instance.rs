@@ -7,6 +7,7 @@
 //! mostly hard links to the base's files, with `instance.json` beside it ([`Manifest`]: the base, and
 //! every file with its source, hash and whether it is a link). Files the server writes while it runs
 //! ([`is_runtime_file`]) are never taken from the base and are ignored when an instance is verified.
+//! A few files are always copied, never linked ([`always_copied`]), so each instance has its own.
 //!
 //! Paths use `/` and compare without regard to case, as Windows does.
 
@@ -34,15 +35,27 @@ pub const MANIFEST_FORMAT: u32 = 1;
 
 /// Files a server writes in its game folder while it runs (spike S2 and the live checks): its log, its
 /// settings file (which holds the join password and is left behind when the server is killed), and
-/// hd2sm's start script. Only top-level files count; the comparison ignores case.
+/// hd2sm's start script, at the top level; and in any folder, `.log` files (`Mods\mods.log` from a
+/// `rw_data.dll` that mounts mods) and `.rpt` crash reports. The comparison ignores case.
 pub fn is_runtime_file(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".log") || lower.ends_with(".rpt") {
+        return true;
+    }
     if lower.contains('/') {
         return false;
     }
     lower == "log.txt"
         || lower == crate::script::START_SCRIPT_FILE
         || (lower.starts_with("xdserver_") && lower.ends_with(".txt"))
+}
+
+/// Files an instance always gets as a copy of its own, never as a hard link (which would share the
+/// read-only source file): `mpmaplist.txt`, `Mods\load_order.txt` and everything in the `Text` folder.
+/// Paths are relative to the game folder; the comparison ignores case.
+pub fn always_copied(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower == "mpmaplist.txt" || lower == "mods/load_order.txt" || lower.starts_with("text/")
 }
 
 /// A mod version, by URL name and version.
@@ -207,14 +220,17 @@ impl Manifest {
     }
 
     /// How the game folder's files (as found) differ from the manifest, leaving out the files the server
-    /// writes while it runs.
+    /// writes while it runs, on both sides (a manifest written before a file type counted as one may
+    /// list it).
     pub fn drift(&self, found: &[FileEntry]) -> Drift {
-        let found: Vec<FileEntry> = found
-            .iter()
-            .filter(|f| !is_runtime_file(&f.path))
-            .cloned()
-            .collect();
-        drift(&self.entries(), &found)
+        let keep = |files: &[FileEntry]| -> Vec<FileEntry> {
+            files
+                .iter()
+                .filter(|f| !is_runtime_file(&f.path))
+                .cloned()
+                .collect()
+        };
+        drift(&keep(&self.entries()), &keep(found))
     }
 }
 
@@ -378,6 +394,9 @@ mod tests {
             "hd2sm_start.txt",
             "XDServer_11101.txt",
             "xdserver_.txt",
+            "Mods/mods.log",
+            "crash.RPT",
+            "maps/deep/Server.Log",
         ] {
             assert!(is_runtime_file(path), "{path}");
         }
@@ -386,6 +405,8 @@ mod tests {
             "mpmaplist.txt",
             "XDServer_11101.cfg",
             "logs.txt",
+            "maps/catalog.dta",
+            "report.rpt.txt",
         ] {
             assert!(!is_runtime_file(path), "{path}");
         }
@@ -444,11 +465,48 @@ mod tests {
             file("HD2DS_SabreSquadron.exe", 10, "aa"),
             file("maps/Alps3.dta", 20, "b0"),
             file("maps/Extra.dta", 1, "11"),
+            file("Mods/mods.log", 3, "12"),
+            file("HD2DS_SabreSquadron.RPT", 4, "13"),
         ];
         let d = manifest.drift(&found);
         assert!(d.missing.is_empty());
         assert_eq!(d.changed, ["maps/Alps3.dta"]);
         assert_eq!(d.added, ["maps/Extra.dta"], "runtime files are not extra");
+
+        // An older manifest that took a .log file from the base: its absence is no drift either.
+        let mut older = manifest.clone();
+        older.files.push(InstanceFile {
+            file: file("Mods/mods.log", 3, "12"),
+            source: FileSource::Base,
+            linked: true,
+        });
+        let d = older.drift(&found[..5]);
+        assert!(d.missing.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn some_files_are_always_copies() {
+        for path in [
+            "mpmaplist.txt",
+            "MPMAPLIST.TXT",
+            "Mods/load_order.txt",
+            "mods/LOAD_ORDER.TXT",
+            "Text/strings.txt",
+            "text/deep/menu.def",
+        ] {
+            assert!(always_copied(path), "{path}");
+        }
+        for path in [
+            "maps/mpmaplist.txt",
+            "load_order.txt",
+            "Mods/other/load_order.txt",
+            "Mods/Mod.dta",
+            "Texts/x.txt",
+            "Text",
+            "maps/Text/x.txt",
+        ] {
+            assert!(!always_copied(path), "{path}");
+        }
     }
 
     #[test]

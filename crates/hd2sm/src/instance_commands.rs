@@ -436,8 +436,8 @@ mod tests {
         let instance = store.instance(alpha.id).await.unwrap().unwrap();
         assert_eq!(
             (instance.files, instance.linked),
-            (3, 3),
-            "log.txt is not taken"
+            (3, 2),
+            "log.txt is not taken; mpmaplist.txt is a copy"
         );
         assert!(
             builder

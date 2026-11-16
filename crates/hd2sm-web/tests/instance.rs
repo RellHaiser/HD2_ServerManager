@@ -281,6 +281,175 @@ async fn rebuild_jobs_stop_build_and_start_again() {
     }
 }
 
+/// Adds a base install of these files (path, content) under `dir`.
+async fn add_base(rig: &Rig, name: &str, dir: &Path, files: &[(&str, &[u8])]) {
+    for (path, content) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+    let files = hd2sm_win::files::scan(dir, |_| {}).unwrap().files;
+    let exe = files
+        .iter()
+        .find(|f| f.path.ends_with(".exe"))
+        .unwrap()
+        .clone();
+    rig.store()
+        .add_base_install(
+            name.into(),
+            dir.to_path_buf(),
+            vec![ExeFound {
+                kind: ExeKind::SabreSquadron,
+                file: exe.path,
+                sha256: exe.sha256,
+                build: None,
+            }],
+            files,
+            false,
+            rig.now(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dta_mods_need_an_rw_data_dll_that_mounts_them() {
+    let dir = hd2sm_win::testing::scratch();
+    let (rig, admin) = setup(dir.path()).await;
+    let original = hd2sm_core::pe::testing::library(&["_dtaCreate@4", "_dtaOpen@8"]);
+    let mounting = hd2sm_core::pe::testing::library(&["_dtaCreate@4", "_dtaModsMounted@0"]);
+    add_base(
+        &rig,
+        "Original",
+        &dir.path().join("original"),
+        &[
+            ("HD2DS_SabreSquadron.exe", b"MZ fake"),
+            ("rw_data.dll", &original),
+            ("mpmaplist.txt", MAPLIST.as_bytes()),
+        ],
+    )
+    .await;
+    add_base(
+        &rig,
+        "Mounting",
+        &dir.path().join("mounting"),
+        &[
+            ("HD2DS_SabreSquadron.exe", b"MZ fake"),
+            ("rw_data.dll", &mounting),
+            ("mpmaplist.txt", MAPLIST.as_bytes()),
+            ("Mods/load_order.txt", b"Guns.dta"),
+            ("Text/strings.txt", b"hello"),
+        ],
+    )
+    .await;
+    let archive = dir.path().join("Guns.dta");
+    std::fs::write(&archive, b"ISD1 guns").unwrap();
+    rig.admin
+        .mod_library()
+        .unwrap()
+        .add_version(
+            rig.store(),
+            AddVersion {
+                slug: "guns".into(),
+                version: "1".into(),
+                info: Some(ModInfo {
+                    name: "Guns".into(),
+                    description: String::new(),
+                    author: String::new(),
+                    homepage: None,
+                }),
+                notes: String::new(),
+                source: Source::Dta {
+                    archive,
+                    name: "Guns.dta".into(),
+                },
+                client: ClientChoice::None,
+                allow_executables: false,
+                added_by: "test".into(),
+                uploads: false,
+            },
+            rig.now(),
+        )
+        .await
+        .unwrap();
+
+    let rebuild = |base: &'static str| {
+        let (rig, admin) = (&rig, &admin);
+        async move {
+            let reply = rig
+                .call(
+                    "PUT",
+                    "/admin/api/servers/alpha/instance/plan",
+                    Some(admin),
+                    Some(json!({ "base": base, "mods": ["guns@1"] })),
+                )
+                .await;
+            assert_eq!(reply.status, 200, "{}", reply.json);
+            let reply = rig
+                .call(
+                    "POST",
+                    "/admin/api/servers/alpha/instance/rebuild",
+                    Some(admin),
+                    None,
+                )
+                .await;
+            assert_eq!(reply.status, 202, "{}", reply.json);
+            until_done(rig, admin).await
+        }
+    };
+    for base in ["Vanilla", "Original"] {
+        let done = rebuild(base).await;
+        assert_eq!(done["job"]["state"], "failed", "{base}: {done}");
+        let text = done["job"].to_string();
+        assert!(text.contains("Mods/Guns.dta (guns 1)"), "{text}");
+        assert!(text.contains("dtaModsMounted"), "{text}");
+    }
+    let done = rebuild("Mounting").await;
+    assert_eq!(done["job"]["state"], "done", "{done}");
+    let instance = dir.path().join("instances").join("alpha");
+    let game = instance.join("game");
+    assert_eq!(
+        std::fs::read(game.join("Mods").join("Guns.dta")).unwrap(),
+        b"ISD1 guns"
+    );
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(instance.join("instance.json")).unwrap()).unwrap();
+    let linked = |path: &str| {
+        manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == path)
+            .unwrap_or_else(|| panic!("{path}: {manifest}"))["linked"]
+            .clone()
+    };
+    if hd2sm_win::instances::volume(dir.path()).unwrap().hard_links {
+        assert_eq!(
+            linked("Mods/Guns.dta"),
+            true,
+            "mod files are read-only: linked"
+        );
+    }
+    for copied in ["mpmaplist.txt", "Mods/load_order.txt", "Text/strings.txt"] {
+        assert_eq!(linked(copied), false, "{copied}");
+    }
+
+    // What the server and the mounting DLL write is no change to the instance.
+    std::fs::write(game.join("Mods").join("mods.log"), b"mounted Guns.dta").unwrap();
+    std::fs::write(game.join("HD2DS_SabreSquadron.RPT"), b"crash").unwrap();
+    let reply = rig
+        .call(
+            "POST",
+            "/admin/api/servers/alpha/instance/verify",
+            Some(&admin),
+            None,
+        )
+        .await;
+    assert_eq!(reply.status, 202, "{}", reply.json);
+    let checked = until_done(&rig, &admin).await;
+    assert_eq!(checked["job"]["state"], "done", "{checked}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_instance_managers_see_and_change_it() {
     let dir = hd2sm_win::testing::scratch();

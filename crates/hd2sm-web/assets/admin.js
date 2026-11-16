@@ -195,7 +195,7 @@
         var file = input.files[0];
         var xhr = new XMLHttpRequest();
         xhr.open("POST", form.getAttribute("data-upload"));
-        xhr.setRequestHeader("Content-Type", "application/zip");
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
         xhr.setRequestHeader("X-CSRF-Token", csrfToken());
         xhr.upload.onprogress = function (e) {
           if (bar) bar.value = done + e.loaded;
@@ -207,6 +207,10 @@
               'input[type=hidden][name="' + CSS.escape(input.getAttribute("data-upload-field")) + '"]'
             );
             if (field) field.value = body.upload;
+            var named = form.querySelector(
+              'input[type=hidden][name="' + CSS.escape(input.getAttribute("data-upload-field") + "_name") + '"]'
+            );
+            if (named) named.value = file.name;
             done += file.size;
             next(index + 1);
           } else {

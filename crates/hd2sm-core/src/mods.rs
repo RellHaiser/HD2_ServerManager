@@ -10,6 +10,11 @@
 //! Windows device names, length limits) and [`is_executable`]; mods with executable content can only be
 //! added at the host (`hd2sm mod add`), never uploaded through the web: a replaced DLL in a game folder is
 //! code running on the host.
+//!
+//! A version can also be a single **`.dta` archive** instead of a zip: it becomes the version's only file,
+//! `Mods\<name>.dta` ([`dta_mod_path`]). Only an `rw_data.dll` that exports `dtaModsMounted`
+//! ([`crate::pe::DTA_MODS_EXPORT`]) mounts archives from the game's `Mods` folder, so instances check for
+//! one before they take such a file ([`is_mod_archive`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -40,6 +45,37 @@ pub const SERVER_ZIP: &str = "server.zip";
 /// A separate package for players.
 pub const CLIENT_ZIP: &str = "client.zip";
 pub const MOD_MANIFEST_FORMAT: u32 = 1;
+
+/// The game folder's folder of mod archives, as a `rw_data.dll` that mounts mods reads it.
+pub const DTA_MODS_DIR: &str = "Mods";
+
+/// Whether a file starts like a `.dta` archive (`ISD0` or `ISD1`).
+pub fn is_dta_archive(first_bytes: &[u8]) -> bool {
+    first_bytes.starts_with(b"ISD0") || first_bytes.starts_with(b"ISD1")
+}
+
+/// Checks the file name a `.dta` mod gets in the `Mods` folder (a single name ending in `.dta`, as
+/// `Mods\load_order.txt` refers to it) and returns its path in the game folder, `Mods/<name>`.
+pub fn dta_mod_path(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.contains(['/', '\\']) {
+        return Err("the archive's name cannot contain a folder".into());
+    }
+    if !name.to_ascii_lowercase().ends_with(".dta") || name.len() <= 4 {
+        return Err("the archive's name must end in .dta".into());
+    }
+    let path = format!("{DTA_MODS_DIR}/{name}");
+    check_entry_path(&path).map_err(|problem| format!("the archive's name has {problem}"))
+}
+
+/// A mod archive in the game's `Mods` folder (`Mods/<name>.dta`, any case): only an `rw_data.dll`
+/// that mounts mods reads it.
+pub fn is_mod_archive(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower
+        .strip_prefix("mods/")
+        .is_some_and(|name| !name.contains('/') && name.ends_with(".dta"))
+}
 
 /// File types refused from web uploads (plan §8.3), besides any file starting with `MZ` (every Windows
 /// program and library, whatever its name). Not `.scr`: the game's mission scripts use it (18,334 of the
@@ -539,6 +575,27 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json, r#"{"kind":"url","url":"https://example.org/x.zip"}"#);
+    }
+
+    #[test]
+    fn dta_archives() {
+        assert!(is_dta_archive(b"ISD1\x00\x01"));
+        assert!(is_dta_archive(b"ISD0"));
+        assert!(!is_dta_archive(b"ISD"));
+        assert!(!is_dta_archive(b"PK\x03\x04"));
+        assert_eq!(dta_mod_path("MyMod.dta").unwrap(), "Mods/MyMod.dta");
+        assert_eq!(dta_mod_path(" Big Guns.DTA ").unwrap(), "Mods/Big Guns.DTA");
+        for bad in [
+            "", ".dta", "mod.zip", "a/b.dta", "a\\b.dta", "nul.dta", "x?.dta",
+        ] {
+            assert!(dta_mod_path(bad).is_err(), "{bad:?}");
+        }
+        assert!(is_mod_archive("Mods/MyMod.dta"));
+        assert!(is_mod_archive("mods/x.DTA"));
+        assert!(!is_mod_archive("Mods/load_order.txt"));
+        assert!(!is_mod_archive("Mods/deep/x.dta"));
+        assert!(!is_mod_archive("maps/x.dta"));
+        assert!(!is_mod_archive("Patch.dta"));
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //! Phases 4b and 4d).
 //!
 //! [`build`] fills `<instance>\game.new` with a hard link to every planned file, from the base or a mod
-//! version's `files` folder (or a copy when the instance folder is on another volume, or when asked),
+//! version's `files` folder (or a copy when the instance folder is on another volume, when asked, or for
+//! the files every instance gets its own copy of, [`hd2sm_core::instance::always_copied`]),
 //! re-reading each file to check it still matches what was recorded. [`swap`] then puts it in place of
 //! `game`, keeping the old folder as `game.old` until the new one is there, and [`finish`] removes
 //! `game.old`. Which source each path comes from is decided beforehand
@@ -19,7 +20,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use hd2sm_core::instance::{FileEntry, INSTANCE_GAME_DIR, INSTANCE_NEW_DIR, INSTANCE_OLD_DIR};
+use hd2sm_core::instance::{
+    FileEntry, INSTANCE_GAME_DIR, INSTANCE_NEW_DIR, INSTANCE_OLD_DIR, always_copied,
+};
 
 use crate::exe_profile::{sha256_file, to_hex};
 
@@ -40,23 +43,34 @@ pub struct Placed {
 }
 
 /// One file to put into the instance: what it must be (path in the instance, size, hash), where it is
-/// now, and which source it is (for messages).
+/// now, which source it is (for messages), and whether it is always copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Source {
     pub file: FileEntry,
     pub from: PathBuf,
     pub label: String,
+    /// A copy even when the build links ([`always_copied`]).
+    pub copy: bool,
+}
+
+impl Source {
+    /// The file at `from`, copied when its path is one every instance gets its own copy of.
+    pub fn new(file: FileEntry, from: PathBuf, label: String) -> Self {
+        let copy = always_copied(&file.path);
+        Self {
+            file,
+            from,
+            label,
+            copy,
+        }
+    }
 }
 
 /// The listed files of a folder as sources.
 pub fn sources(root: &Path, files: &[FileEntry], label: &str) -> Vec<Source> {
     files
         .iter()
-        .map(|file| Source {
-            file: file.clone(),
-            from: join(root, &file.path),
-            label: label.to_owned(),
-        })
+        .map(|file| Source::new(file.clone(), join(root, &file.path), label.to_owned()))
         .collect()
 }
 
@@ -144,7 +158,12 @@ fn fill(
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(at(parent))?;
         }
-        let linked = match place(source, &target, placement) {
+        let how = if item.copy {
+            Placement::Copy
+        } else {
+            placement
+        };
+        let linked = match place(source, &target, how) {
             Ok(linked) => linked,
             Err(error) if error.kind() == io::ErrorKind::NotFound && !source.exists() => {
                 mismatch
@@ -376,10 +395,16 @@ mod tests {
 
     fn base(dir: &Path) -> Vec<FileEntry> {
         fs::create_dir_all(dir.join("maps")).unwrap();
+        fs::create_dir_all(dir.join("Mods")).unwrap();
+        fs::create_dir_all(dir.join("Text")).unwrap();
         fs::write(dir.join("HD2DS_SabreSquadron.exe"), b"MZ fake").unwrap();
         fs::write(dir.join("maps").join("Alps3.dta"), b"abc").unwrap();
         fs::write(dir.join("log.txt"), b"old log").unwrap();
         fs::write(dir.join("XDServer_11001.txt"), b"password").unwrap();
+        fs::write(dir.join("mpmaplist.txt"), b"[objectives]").unwrap();
+        fs::write(dir.join("Mods").join("load_order.txt"), b"Mine.dta").unwrap();
+        fs::write(dir.join("Mods").join("mods.log"), b"mounted").unwrap();
+        fs::write(dir.join("Text").join("strings.txt"), b"hello").unwrap();
         let files = scan(dir, |_| {}).unwrap().files;
         set_read_only(dir, &files, true).unwrap();
         crate::files::deny_changes(dir, true).unwrap();
@@ -411,10 +436,33 @@ mod tests {
         .unwrap();
         assert_eq!(
             paths(&placed),
-            ["HD2DS_SabreSquadron.exe", "maps/Alps3.dta"],
+            [
+                "HD2DS_SabreSquadron.exe",
+                "maps/Alps3.dta",
+                "Mods/load_order.txt",
+                "mpmaplist.txt",
+                "Text/strings.txt"
+            ],
             "runtime files are not taken"
         );
-        assert!(placed.iter().all(|p| p.linked));
+        let linked: Vec<&str> = placed
+            .iter()
+            .filter(|p| p.linked)
+            .map(|p| p.file.path.as_str())
+            .collect();
+        assert_eq!(
+            linked,
+            ["HD2DS_SabreSquadron.exe", "maps/Alps3.dta"],
+            "mpmaplist.txt, load_order.txt and Text are copies"
+        );
+        for copied in ["mpmaplist.txt", "Mods/load_order.txt", "Text/strings.txt"] {
+            let new_file = join(&instance.join(INSTANCE_NEW_DIR), copied);
+            assert!(
+                !fs::metadata(&new_file).unwrap().permissions().readonly(),
+                "{copied} is the instance's own, writable"
+            );
+            assert_eq!(link_count(&join(&base_root, copied)).unwrap(), 1);
+        }
         for p in &placed {
             let recorded = files.iter().find(|f| f.path == p.file.path).unwrap();
             assert_eq!(&p.file, recorded, "re-read and matched");

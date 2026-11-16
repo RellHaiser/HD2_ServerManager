@@ -15,10 +15,11 @@ use std::path::{Path, PathBuf};
 
 use hd2sm_core::instance::{
     BaseInstall, Drift, FileSource, INSTANCE_GAME_DIR, InstanceFile, MANIFEST_FILE,
-    MANIFEST_FORMAT, Manifest, ManifestBase, ModRef, plan_files, total_bytes,
+    MANIFEST_FORMAT, Manifest, ManifestBase, ModRef, PlannedFile, plan_files, total_bytes,
 };
 use hd2sm_core::maplist::parse_mpmaplist;
-use hd2sm_core::mods::MOD_FILES_DIR;
+use hd2sm_core::mods::{MOD_FILES_DIR, is_mod_archive};
+use hd2sm_core::pe::{DTA_MODS_EXPORT, RW_DATA_DLL, exports};
 use hd2sm_core::text::decode_cp1252;
 use hd2sm_store::{InstanceRecord, NewInstance, ServerRecord, Store, StoreError};
 use hd2sm_win::instances::{self as builder, BuildError, Placement, Source, join};
@@ -162,22 +163,25 @@ impl Builder {
         let sources: Vec<Source> = files
             .files
             .iter()
-            .map(|planned| Source {
-                from: match &planned.source {
-                    FileSource::Base => join(&base.path, &planned.file.path),
-                    FileSource::Mod(m) => join(
-                        &self
-                            .mods_dir
-                            .join(&m.slug)
-                            .join(&m.version)
-                            .join(MOD_FILES_DIR),
-                        &planned.file.path,
-                    ),
-                },
-                file: planned.file.clone(),
-                label: planned.source.label(),
+            .map(|planned| {
+                Source::new(
+                    planned.file.clone(),
+                    match &planned.source {
+                        FileSource::Base => join(&base.path, &planned.file.path),
+                        FileSource::Mod(m) => join(
+                            &self
+                                .mods_dir
+                                .join(&m.slug)
+                                .join(&m.version)
+                                .join(MOD_FILES_DIR),
+                            &planned.file.path,
+                        ),
+                    },
+                    planned.source.label(),
+                )
             })
             .collect();
+        check_mod_archives(&files.files, &sources).await?;
         let dir = root.join(&slug);
         let placed = {
             let dir = dir.clone();
@@ -328,6 +332,50 @@ impl Builder {
         }
         let drift = manifest.drift(&scan.files);
         Ok((manifest, drift))
+    }
+}
+
+/// Mod archives for the `Mods` folder (`.dta` mods) need an `rw_data.dll` that mounts them: refuses the
+/// build when the instance's `rw_data.dll` (from the base, or a mod that replaces it) does not export
+/// `dtaModsMounted`, as the server would run without the mods.
+async fn check_mod_archives(
+    planned: &[PlannedFile],
+    sources: &[Source],
+) -> Result<(), InstanceError> {
+    let archives: Vec<String> = planned
+        .iter()
+        .filter(|p| is_mod_archive(&p.file.path) && p.source != FileSource::Base)
+        .map(|p| format!("{} ({})", p.file.path, p.source.label()))
+        .collect();
+    if archives.is_empty() {
+        return Ok(());
+    }
+    let refuse = |why: String| {
+        InstanceError::Invalid(format!(
+            "{} needs an rw_data.dll that mounts mod archives from the Mods folder (it exports {DTA_MODS_EXPORT}); {why}",
+            archives.join(", ")
+        ))
+    };
+    let Some(dll) = sources
+        .iter()
+        .find(|s| s.file.path.eq_ignore_ascii_case(RW_DATA_DLL))
+    else {
+        return Err(refuse("the game folder has no rw_data.dll".into()));
+    };
+    let (path, label) = (dll.from.clone(), dll.label.clone());
+    let found = tokio::task::spawn_blocking(move || {
+        std::fs::read(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))
+            .and_then(|bytes| exports(&bytes, DTA_MODS_EXPORT))
+    })
+    .await
+    .map_err(|e| InstanceError::Invalid(format!("stopped: {e}")))?;
+    match found {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(refuse(format!("the rw_data.dll from {label} does not"))),
+        Err(error) => Err(refuse(format!(
+            "the rw_data.dll from {label} cannot be read: {error}"
+        ))),
     }
 }
 

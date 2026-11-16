@@ -1,13 +1,13 @@
 //! Mod library routes (`docs/02-plan.md` §8.3, Phase 4c), all `mods.manage` on the installation.
-//! Uploads come in two steps: the zip itself, then the request that adds it as a version (unpacked and
-//! checked then). Executable content is refused here; it can only be added at the host
-//! (`hd2sm mod add`).
+//! Uploads come in two steps: the zip (or a single `.dta` archive) itself, then the request that adds it
+//! as a version (unpacked and checked then). Executable content is refused here; it can only be added at
+//! the host (`hd2sm mod add`). A `.dta` archive becomes the version's `Mods\<upload_name>`.
 //!
 //! | Method & path | |
 //! |---|---|
 //! | `GET /admin/api/mods` | every mod with its versions |
-//! | `POST /admin/api/mods/uploads` (the zip as the request body) → `{upload, bytes}` | kept for a day |
-//! | `POST /admin/api/mods` `{upload, slug, version, name?, description?, author?, homepage?, notes?, client, client_upload?, client_url?}` | `client`: `none`, `server`, `zip` (`client_upload`), `url` (`client_url`); `name` is needed for a new mod and replaces the details of an existing one |
+//! | `POST /admin/api/mods/uploads` (the zip or `.dta` archive as the request body) → `{upload, bytes, kind}` | kept for a day; `kind` is `zip` or `dta` |
+//! | `POST /admin/api/mods` `{upload, upload_name?, slug, version, name?, description?, author?, homepage?, notes?, client, client_upload?, client_url?}` | `client`: `none`, `server`, `zip` (`client_upload`), `url` (`client_url`); `name` is needed for a new mod and replaces the details of an existing one; `upload_name` is a `.dta` archive's file name (default `<slug>.dta`) |
 //! | `PATCH /admin/api/mods/{slug}` `{name, description?, author?, homepage?}` | |
 //! | `DELETE /admin/api/mods/{slug}/versions/{version}` · `DELETE /admin/api/mods/{slug}` | deletes the files too |
 
@@ -18,7 +18,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use futures_util::StreamExt;
-use hd2sm_core::mods::{ClientPackage, ModInfo};
+use hd2sm_core::mods::{ClientPackage, ModInfo, is_dta_archive};
 use hd2sm_core::rbac::{On, Permission};
 use hd2sm_store::{ModRecord, ModVersionRecord};
 use jiff::Timestamp;
@@ -156,16 +156,23 @@ pub async fn upload(
             file.write_all(&chunk).await.map_err(ApiError::internal)?;
         }
         file.flush().await.map_err(ApiError::internal)?;
-        if !(first.starts_with(b"PK\x03\x04") || first.starts_with(b"PK\x05\x06")) {
-            return Err(ApiError::bad_request("that is not a zip file"));
+        drop(file);
+        if first.starts_with(b"PK\x03\x04") || first.starts_with(b"PK\x05\x06") {
+            Ok((size, "zip"))
+        } else if is_dta_archive(&first) {
+            library.mark_dta(&path).map_err(ApiError::internal)?;
+            Ok((size, "dta"))
+        } else {
+            Err(ApiError::bad_request(
+                "that is neither a zip file nor a .dta archive",
+            ))
         }
-        Ok(size)
     }
     .await;
     match result {
-        Ok(bytes) => Ok((
+        Ok((bytes, kind)) => Ok((
             StatusCode::CREATED,
-            Json(json!({ "upload": id, "bytes": bytes })),
+            Json(json!({ "upload": id, "bytes": bytes, "kind": kind })),
         )),
         Err(error) => {
             let _ = tokio::fs::remove_file(&path).await;
@@ -187,6 +194,8 @@ pub enum ClientKind {
 #[serde(deny_unknown_fields)]
 pub struct AddRequest {
     pub upload: String,
+    /// The uploaded file's name: a `.dta` archive keeps it in the `Mods` folder.
+    pub upload_name: Option<String>,
     pub slug: String,
     pub version: String,
     pub name: Option<String>,
@@ -209,7 +218,22 @@ pub async fn add(
 ) -> ApiResult<(StatusCode, Json<ModView>)> {
     me.require(Permission::ModsManage, On::Installation)?;
     let library = library(&admin)?;
-    let source = library.upload(&request.upload)?;
+    let slug = request.slug.trim().to_owned();
+    let uploaded = library.upload(&request.upload)?;
+    let source = if is_dta_upload(&uploaded) {
+        let name = request
+            .upload_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map_or_else(|| format!("{slug}.dta"), str::to_owned);
+        Source::Dta {
+            archive: uploaded,
+            name,
+        }
+    } else {
+        Source::Zip(uploaded)
+    };
     let client = match request.client {
         ClientKind::None => ClientChoice::None,
         ClientKind::Server => ClientChoice::Server,
@@ -218,7 +242,11 @@ pub async fn add(
                 .client_upload
                 .as_deref()
                 .ok_or_else(|| ApiError::bad_request("choose the players' zip"))?;
-            ClientChoice::Zip(library.upload(id)?)
+            let zip = library.upload(id)?;
+            if is_dta_upload(&zip) {
+                return Err(ApiError::bad_request("the players' package must be a zip"));
+            }
+            ClientChoice::Zip(zip)
         }
         ClientKind::Url => ClientChoice::Url(
             request
@@ -239,7 +267,6 @@ pub async fn add(
             author: request.author,
             homepage: request.homepage,
         });
-    let slug = request.slug.trim().to_owned();
     let (record, version) = library
         .add_version(
             admin.store(),
@@ -248,7 +275,7 @@ pub async fn add(
                 version: request.version.trim().to_owned(),
                 info,
                 notes: request.notes,
-                source: Source::Zip(source),
+                source,
                 client,
                 allow_executables: false,
                 added_by: me.user.username.clone(),
@@ -270,6 +297,12 @@ pub async fn add(
         )
         .await;
     Ok((StatusCode::CREATED, Json(one(&admin, record).await?)))
+}
+
+/// An upload that [`upload`] took for a `.dta` archive.
+fn is_dta_upload(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("dta"))
 }
 
 async fn one(admin: &Admin, record: ModRecord) -> ApiResult<ModView> {

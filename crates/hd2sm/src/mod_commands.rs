@@ -55,8 +55,20 @@ pub async fn run(settings: &Settings, store: &Store, command: ModCommand) -> any
             homepage,
             notes,
         } => {
+            let is_dta = source
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("dta"));
             let source = if source.is_dir() {
                 Source::Folder(source)
+            } else if source.is_file() && is_dta {
+                let name = source
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                Source::Dta {
+                    archive: source,
+                    name,
+                }
             } else if source.is_file() {
                 Source::Zip(source)
             } else {
