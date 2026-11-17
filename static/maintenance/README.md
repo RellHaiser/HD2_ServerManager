@@ -11,7 +11,8 @@ temporary. The examples assume the public site listens on `127.0.0.1:8080` (`[pu
 proxy in `[public] trusted_proxies`) and this folder is copied to `/srv/hd2sm-maintenance` (on Windows,
 for example `C:/hd2sm/maintenance`).
 
-These configurations are examples: they have not been tried with hd2sm yet.
+The Caddy configuration has been tried with hd2sm (Caddy on Windows Server 2022). The nginx one has not
+been tried yet.
 
 ## nginx
 
