@@ -26,6 +26,39 @@
   </form>
 </section>
 
+<section class="panel" id="look">
+  <h2>The public site's look</h2>
+  <p class="hint">Your own logo, colours and links on the public site and every server's page (a server can have its own banner and accent colour on its Public page tab). Colours left empty keep hd2sm's, which follow each visitor's light or dark mode; colours you set apply in both. Text that would be hard to read on its background is refused. Images: PNG, JPEG or WebP, at most 512 KB and 4096 pixels a side.</p>
+  <form class="stack" data-upload="/admin/api/branding/images" hx-put="/admin/api/settings/branding" hx-trigger="uploaded" hx-swap="none" data-done="Saved: the public site shows it within seconds." data-then="reload">
+    <div class="grid2">
+      <div class="stack">
+        <label>Logo <input type="file" accept="image/png,image/jpeg,image/webp" data-upload-field="logo">
+          <span class="hint">Shown in the header and as the browser tab's icon. Choose a file to replace the current one.</span></label>
+        <input type="hidden" name="logo">
+        {% if let Some(logo) = look.logo %}<p><img class="brand-preview" src="/admin/branding/{{ logo }}" alt="The current logo"></p>
+        <label class="check"><input type="checkbox" name="remove_logo" data-bool> Remove the logo</label>{% endif %}
+        <label>Tagline <input name="tagline" maxlength="120" value="{{ look.tagline }}" data-send-empty>
+          <span class="hint">A line next to the site's title.</span></label>
+        <label>Footer line <input name="footer" maxlength="300" value="{{ look.footer }}" data-send-empty>
+          <span class="hint">In place of "Run with hd2sm.". The note that player addresses are never shown stays.</span></label>
+      </div>
+      <div class="stack">
+        <div class="fields">
+          {% for c in colors %}<label>{{ c.1 }} <input name="{{ c.0 }}" class="mono" maxlength="7" pattern="#[0-9a-fA-F]{6}" placeholder="{{ c.3 }}" value="{{ c.2 }}" autocomplete="off" data-send-empty>
+            <span class="hint">#rrggbb, or empty for hd2sm's</span></label>{% endfor %}
+        </div>
+      </div>
+    </div>
+    <h3>Footer links</h3>
+    <div class="fields">
+      {% for l in links %}<label>Link {{ loop.index }} label <input name="link_{{ loop.index }}_label" maxlength="40" value="{{ l.0 }}" data-send-empty></label>
+      <label>Link {{ loop.index }} address <input name="link_{{ loop.index }}_url" type="url" maxlength="300" placeholder="https://…" value="{{ l.1 }}" data-send-empty></label>{% endfor %}
+    </div>
+    <progress hidden></progress>
+    <div><button class="primary">Save</button></div>
+  </form>
+</section>
+
 {% if can_forget %}
 <section class="panel" id="forget">
   <h2>Forget a player</h2>

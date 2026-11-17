@@ -18,7 +18,8 @@ tools; it is a new implementation, written in Rust.
     an audit log.
   - Per server: live status and charts, players, kicks, chat, a vetted console, profiles with a map
     rotation editor, announcements, a welcome message and schedules.
-- **Public site.** Server overview, player lists, rotation and mod downloads. Visitors can restart a hung
+- **Public site.** Server overview, player lists, rotation and mod downloads, with your own logo, colours,
+  tagline and footer links, and a banner and accent colour per server. Visitors can restart a hung
   server or load the next map on an empty one, where the admins allow it. It shows no player addresses.
 - **Operations.**
   - Daily backups and restore.

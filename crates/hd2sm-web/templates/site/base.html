@@ -4,14 +4,22 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 {% block head %}{% endblock %}
-<title>{% block title %}{{ title }}{% endblock %}</title>
+<title>{% block title %}{{ look.title }}{% endblock %}</title>
 <link rel="stylesheet" href="/assets/site.css">
+{% block theme %}<link rel="stylesheet" href="/assets/theme.css">{% endblock %}
+{% if let Some(logo) = look.site.logo %}<link rel="icon" href="/branding/{{ logo }}">{% endif %}
 </head>
 <body>
-<header class="top"><a href="/">{{ title }}</a></header>
+<header class="top">
+  <a class="brand" href="/">{% if let Some(logo) = look.site.logo %}<img class="logo" src="/branding/{{ logo }}" alt="">{% endif %}<span>{{ look.title }}</span></a>
+  {% if !look.site.tagline.is_empty() %}<span class="tagline">{{ look.site.tagline }}</span>{% endif %}
+</header>
 <main>
 {% block content %}{% endblock %}
 </main>
-<footer class="foot">Run with hd2sm. Player addresses are never shown here.</footer>
+<footer class="foot">
+  <p>{{ look.footer() }} Player addresses are never shown here.</p>
+  {% if !look.site.links.is_empty() %}<nav class="links" aria-label="Links">{% for l in look.site.links %}<a href="{{ l.url }}" rel="nofollow noopener noreferrer">{{ l.label }}</a>{% endfor %}</nav>{% endif %}
+</footer>
 </body>
 </html>

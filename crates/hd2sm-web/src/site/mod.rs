@@ -8,6 +8,8 @@
 //! | `GET /api/public/servers` · `GET /api/public/servers/{slug}` | the same as JSON, open to other sites (CORS) |
 //! | `GET /mods/{mod}/{version}/download` | a mod a listed or unlisted server runs with: its players' package (`server.zip` or `client.zip`), with `ETag` and `Range`; a package hosted elsewhere redirects there |
 //! | `GET /assets/site.css` | the stylesheet |
+//! | `GET /assets/theme.css` · `GET /s/{slug}/theme.css` | the site's own colours (and a server's accent), from the admin site's settings |
+//! | `GET /branding/{name}` | a logo or banner the admins uploaded |
 //! | `POST /s/{slug}/actions/restart` · `POST /s/{slug}/actions/next-map` | self-service, where switched on (see [`actions`]) |
 //!
 //! Pages are built from snapshots and the store only, never by asking a game server, and kept for
@@ -61,6 +63,8 @@ pub struct PublicConfig {
     pub downloads_per_hour: u32,
     /// How long a "next map" request waits to see the new map before answering.
     pub action_wait: Duration,
+    /// The admins' logos and banners.
+    pub branding_dir: Option<PathBuf>,
 }
 
 impl Default for PublicConfig {
@@ -73,6 +77,7 @@ impl Default for PublicConfig {
             mods_dir: None,
             downloads_per_hour: 30,
             action_wait: Duration::from_secs(8),
+            branding_dir: None,
         }
     }
 }
@@ -145,6 +150,7 @@ impl Limiter {
 
 #[derive(Default)]
 struct Cache {
+    look: Option<(Instant, Arc<Look>)>,
     overview: Option<(Instant, Arc<Vec<PublicServer>>)>,
     pages: HashMap<String, (Instant, Option<Arc<PublicServerPage>>)>,
 }
@@ -188,6 +194,28 @@ impl Public {
         self.cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The site's look, from the admin site's settings.
+    async fn look(&self) -> Result<Arc<Look>, Unavailable> {
+        let now = Instant::now();
+        if let Some((at, look)) = &self.cache().look
+            && now.duration_since(*at) < CACHE_FOR
+        {
+            return Ok(look.clone());
+        }
+        let site = crate::branding::site(self.backend.store())
+            .await
+            .map_err(|error| {
+                tracing::error!("public site look: {error}");
+                Unavailable
+            })?;
+        let look = Arc::new(Look {
+            title: self.config.title.clone(),
+            site,
+        });
+        self.cache().look = Some((now, look.clone()));
+        Ok(look)
     }
 
     async fn overview(&self) -> Result<Arc<Vec<PublicServer>>, Unavailable> {
@@ -253,6 +281,9 @@ pub fn router(public: Arc<Public>) -> Router {
         .route("/api/public/servers/{slug}", get(server_json))
         .route("/mods/{slug}/{version}/download", get(download))
         .route("/assets/site.css", get(stylesheet))
+        .route("/assets/theme.css", get(site_theme))
+        .route("/s/{slug}/theme.css", get(server_theme))
+        .route("/branding/{name}", get(branding_image))
         .fallback(missing)
         .layer(middleware::from_fn_with_state(public.clone(), limit))
         .layer(middleware::from_fn(headers))
@@ -344,7 +375,7 @@ async fn download(
         }
     };
     let (Some((record, version)), Some(library)) = (found, public.config.mods_dir.as_ref()) else {
-        return missing_page(&public);
+        return missing_page(&public).await;
     };
     let (file, sha256) = match &version.client {
         hd2sm_core::mods::ClientPackage::Url { url } => {
@@ -361,7 +392,7 @@ async fn download(
         hd2sm_core::mods::ClientPackage::Zip { sha256, .. } => {
             (hd2sm_core::mods::CLIENT_ZIP, sha256.clone())
         }
-        hd2sm_core::mods::ClientPackage::None => return missing_page(&public),
+        hd2sm_core::mods::ClientPackage::None => return missing_page(&public).await,
     };
     let etag = format!("\"{sha256}\"");
     if request_headers
@@ -543,10 +574,27 @@ struct Card {
     maintenance: Option<String>,
 }
 
+/// What every page shows of the site's look.
+pub(crate) struct Look {
+    title: String,
+    site: hd2sm_core::branding::SiteBranding,
+}
+
+impl Look {
+    /// The footer line: the admins' own, else hd2sm's.
+    fn footer(&self) -> &str {
+        if self.site.footer.is_empty() {
+            "Run with hd2sm."
+        } else {
+            &self.site.footer
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "site/overview.html")]
 struct OverviewPage {
-    title: String,
+    look: Arc<Look>,
     cards: Vec<Card>,
 }
 
@@ -592,7 +640,7 @@ struct ActionButton {
 #[derive(Template)]
 #[template(path = "site/server.html")]
 struct ServerPage {
-    title: String,
+    look: Arc<Look>,
     p: Arc<PublicServerPage>,
     uptime: String,
     /// Maintenance left, in words.
@@ -611,7 +659,7 @@ struct ResultQuery {
 #[derive(Template)]
 #[template(path = "site/missing.html")]
 struct MissingPage {
-    title: String,
+    look: Arc<Look>,
 }
 
 fn html(template: &impl Template) -> Response {
@@ -625,13 +673,13 @@ fn html(template: &impl Template) -> Response {
 }
 
 async fn overview_page(State(public): State<Arc<Public>>) -> Response {
-    let servers = match public.overview().await {
-        Ok(servers) => servers,
-        Err(error) => return error.into_response(),
+    let (servers, look) = match (public.overview().await, public.look().await) {
+        (Ok(servers), Ok(look)) => (servers, look),
+        (Err(error), _) | (_, Err(error)) => return error.into_response(),
     };
     let now = public.backend.now();
     html(&OverviewPage {
-        title: public.config.title.clone(),
+        look,
         cards: servers
             .iter()
             .map(|s| Card {
@@ -648,6 +696,10 @@ async fn server_page(
     Path(slug): Path<String>,
     Query(query): Query<ResultQuery>,
 ) -> Response {
+    let look = match public.look().await {
+        Ok(look) => look,
+        Err(error) => return error.into_response(),
+    };
     match public.page(&slug).await {
         Ok(Some(page)) => {
             let now = public.backend.now();
@@ -682,7 +734,7 @@ async fn server_page(
                 .as_deref()
                 .and_then(|result| actions::result_note(result, query.n));
             let mut response = html(&ServerPage {
-                title: public.config.title.clone(),
+                look,
                 uptime: uptime(page.server.up_since, now),
                 maintenance: page.server.maintenance_left(now),
                 chart: chart(&page, now),
@@ -699,21 +751,54 @@ async fn server_page(
             }
             response
         }
-        Ok(None) => missing_page(&public),
+        Ok(None) => missing_page(&public).await,
         Err(error) => error.into_response(),
     }
 }
 
-fn missing_page(public: &Public) -> Response {
-    let mut response = html(&MissingPage {
-        title: public.config.title.clone(),
-    });
+async fn missing_page(public: &Public) -> Response {
+    let look = match public.look().await {
+        Ok(look) => look,
+        Err(error) => return error.into_response(),
+    };
+    let mut response = html(&MissingPage { look });
     *response.status_mut() = StatusCode::NOT_FOUND;
     response
 }
 
 async fn missing(State(public): State<Arc<Public>>) -> Response {
-    missing_page(&public)
+    missing_page(&public).await
+}
+
+fn css(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], body).into_response()
+}
+
+async fn site_theme(State(public): State<Arc<Public>>) -> Response {
+    match public.look().await {
+        Ok(look) => css(hd2sm_core::branding::theme_css(&look.site.theme, None)),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// A listed or unlisted server's colours; its own file, so that the site's stylesheet names no server.
+async fn server_theme(State(public): State<Arc<Public>>, Path(slug): Path<String>) -> Response {
+    let look = match public.look().await {
+        Ok(look) => look,
+        Err(error) => return error.into_response(),
+    };
+    match public.page(&slug).await {
+        Ok(Some(page)) => css(hd2sm_core::branding::theme_css(
+            &look.site.theme,
+            Some(&page.branding),
+        )),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn branding_image(State(public): State<Arc<Public>>, Path(name): Path<String>) -> Response {
+    crate::branding::image_response(public.config.branding_dir.as_ref(), &name).await
 }
 
 async fn overview_json(State(public): State<Arc<Public>>) -> Response {

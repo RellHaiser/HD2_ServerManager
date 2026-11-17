@@ -203,6 +203,9 @@ pub struct PublicServerPage {
     pub mods: Vec<PublicMod>,
     /// The self-service actions it offers (none unless its admins switched them on).
     pub actions: Vec<PublicActionState>,
+    /// Its own banner and accent colour.
+    #[serde(skip)]
+    pub branding: hd2sm_core::branding::ServerBranding,
 }
 
 fn yes_no(value: bool) -> String {
@@ -523,6 +526,7 @@ impl Context<'_> {
             mods,
             actions,
             description: paragraphs(&settings.description),
+            branding: settings.branding.clone(),
             rotation: profile
                 .as_ref()
                 .map(|p| rotation(p, summary.map.as_deref()))
