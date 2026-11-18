@@ -687,6 +687,11 @@ pub struct WatchdogInput {
     crash_loop_crashes: u32,
     crash_loop_within_seconds: u64,
     stop_grace_seconds: u64,
+    /// Left out: unchanged.
+    #[serde(default)]
+    resume_rotation: Option<bool>,
+    #[serde(default)]
+    skip_trouble_map: Option<bool>,
 }
 
 fn within<T: PartialOrd + std::fmt::Display>(
@@ -758,6 +763,8 @@ pub async fn set_watchdog(
             )?),
         },
         stop_grace: secs(within("the stop grace", input.stop_grace_seconds, 1, 120)?),
+        resume_rotation: input.resume_rotation.unwrap_or(policy.resume_rotation),
+        skip_trouble_map: input.skip_trouble_map.unwrap_or(policy.skip_trouble_map),
         ..policy.clone()
     };
     let detail = serde_json::to_value(&server.settings.policy).unwrap_or_default();

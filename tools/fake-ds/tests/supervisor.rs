@@ -50,6 +50,7 @@ async fn supervises_fake_ds_end_to_end() {
         appeal_hint: Some("Appeal: example.org".into()),
         whitelist: Vec::new(),
         maintenance: Default::default(),
+        rotation_resume: None,
     };
     supervisor.add(spec, UdpProbe::default(), None).unwrap();
     let snapshots = supervisor.server(SERVER).unwrap().watch();

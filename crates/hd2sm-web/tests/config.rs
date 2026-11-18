@@ -369,6 +369,40 @@ async fn settings_are_validated() {
         settings.json["policy"]["query_every"], 2,
         "untouched fields stay"
     );
+    assert_eq!(
+        (
+            &settings.json["policy"]["resume_rotation"],
+            &settings.json["policy"]["skip_trouble_map"]
+        ),
+        (&json!(true), &json!(true)),
+        "the rotation switches stay on when left out"
+    );
+    let rotation_off = json!({
+        "start_attempts": 3, "start_timeout_seconds": 120, "unresponsive_after_seconds": 60,
+        "crash_loop_crashes": 5, "crash_loop_within_seconds": 900, "stop_grace_seconds": 10,
+        "resume_rotation": false, "skip_trouble_map": false
+    });
+    let ok = rig
+        .call(
+            "PUT",
+            &format!("{server}/watchdog"),
+            Some(&me),
+            Some(rotation_off),
+        )
+        .await;
+    assert_eq!(ok.status, 200, "{}", ok.json);
+    let settings = rig
+        .call("GET", &format!("{server}/settings"), Some(&me), None)
+        .await;
+    assert_eq!(settings.json["policy"]["resume_rotation"], false);
+    assert_eq!(settings.json["policy"]["skip_trouble_map"], false);
+    let (_, html) = rig
+        .raw("GET", "/admin/servers/alpha/settings", Some(&me))
+        .await;
+    assert!(
+        html.contains("name=\"resume_rotation\" data-bool>"),
+        "unchecked"
+    );
 
     for i in 0..10 {
         let added = rig

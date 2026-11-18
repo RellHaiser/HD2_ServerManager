@@ -37,5 +37,7 @@ pub use config::{
     AnnounceMode, Announcements, CpuRunaway, CrashLoopLimit, ServerSpec, WatchPolicy,
 };
 pub use probe::{StatusProbe, UdpProbe};
-pub use state::{Event, EventKind, PendingRestartView, RestartReason, ServerSnapshot, ServerState};
+pub use state::{
+    Event, EventKind, PendingRestartView, RestartReason, ServerSnapshot, ServerState, TroubleCause,
+};
 pub use supervisor::{Supervisor, SupervisorError};

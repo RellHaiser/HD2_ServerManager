@@ -6,7 +6,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::Response;
-use hd2sm_core::model::DesiredState;
+use hd2sm_core::model::{DesiredState, ServerId};
 use hd2sm_core::rbac::{On, Permission};
 use hd2sm_store::EventQuery;
 use hd2sm_supervisor::{ServerSnapshot, ServerState};
@@ -493,6 +493,47 @@ struct ServerPage {
     series: String,
     metrics_url: String,
     events: Vec<EventRow>,
+    /// Maps the server crashed, hung or failed to start on in the last 30 days.
+    map_trouble: Vec<MapTroubleRow>,
+}
+
+struct MapTroubleRow {
+    map: String,
+    count: u32,
+    causes: String,
+    last: String,
+    ran: String,
+}
+
+/// How far back the map trouble panel looks.
+const MAP_TROUBLE_DAYS: i64 = 30;
+
+async fn map_trouble_rows(admin: &Admin, server: ServerId) -> ApiResult<Vec<MapTroubleRow>> {
+    let since = admin
+        .now()
+        .checked_sub(jiff::SignedDuration::from_hours(24 * MAP_TROUBLE_DAYS))
+        .unwrap_or(admin.now());
+    Ok(admin
+        .store()
+        .map_trouble(server, since)
+        .await?
+        .into_iter()
+        .map(|t| MapTroubleRow {
+            causes: t
+                .causes
+                .iter()
+                .map(|(cause, n)| format!("{} × {n}", super::format::words(cause)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            last: super::format::when(t.last_at),
+            ran: t.last_map_seconds.map_or_else(
+                || "–".to_owned(),
+                |s| super::format::duration(jiff::SignedDuration::from_secs(s as i64)),
+            ),
+            map: t.map,
+            count: t.count,
+        })
+        .collect())
 }
 
 async fn server_view(admin: &Admin, me: &SignedIn, slug: &str) -> ApiResult<ServerView> {
@@ -525,6 +566,14 @@ pub(crate) async fn server(
     } else {
         Vec::new()
     };
+    let map_trouble = if can_logs {
+        match map_trouble_rows(&admin, server.id).await {
+            Ok(rows) => rows,
+            Err(error) => return error_page(Some(&me), error),
+        }
+    } else {
+        Vec::new()
+    };
     render(&ServerPage {
         page: PageMeta::signed_in(&me, &server.name, "/admin/"),
         can_chat: me.can(Permission::ServerChat, on),
@@ -535,6 +584,7 @@ pub(crate) async fn server(
         metrics_url: format!("/admin/api/servers/{}/metrics", server.slug),
         can_logs,
         events,
+        map_trouble,
         live: live(&me, &server, admin.now()),
     })
 }

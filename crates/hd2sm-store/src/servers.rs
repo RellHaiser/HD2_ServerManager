@@ -469,6 +469,10 @@ impl Store {
                 "DELETE FROM metrics WHERE series = ?1",
                 [format!("server:{}", id.0)],
             )?;
+            c.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [crate::rotation::key(id)],
+            )?;
             Ok(())
         })
         .await
@@ -616,6 +620,7 @@ impl Store {
                 appeal_hint: s.appeal_hint,
                 whitelist,
                 maintenance,
+                rotation_resume: crate::rotation::load_position(c, id)?,
             })
         })
         .await

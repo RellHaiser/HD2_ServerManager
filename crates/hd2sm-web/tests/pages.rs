@@ -621,3 +621,42 @@ async fn configuration_pages_show_the_stored_settings() {
     );
     assert!(settings.contains("hx-delete=\"/admin/api/servers/alpha/schedules/0\""));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_page_lists_the_maps_it_had_trouble_on() {
+    let rig = Rig::relaxed().await;
+    let admin = rig
+        .user("admin", vec![Assignment::installation_admin()])
+        .await;
+    let session = rig.session(admin, true).await;
+    let (_, html) = rig.raw("GET", "/admin/servers/alpha", Some(&session)).await;
+    assert!(!html.contains("Map trouble"), "nothing to show yet");
+
+    let at = rig.now();
+    rig.store()
+        .append_events(vec![
+            hd2sm_store::NewEvent {
+                server: Some(rig.alpha),
+                at,
+                kind: "map_trouble".into(),
+                data: serde_json::json!({ "map": "Castle", "index": 2, "cause": "crashed", "map_seconds": 754, "players": 3 }),
+            },
+            hd2sm_store::NewEvent {
+                server: Some(rig.alpha),
+                at,
+                kind: "map_trouble".into(),
+                data: serde_json::json!({ "map": "Castle", "index": 2, "cause": "unresponsive", "map_seconds": 60, "players": 0 }),
+            },
+        ])
+        .await
+        .unwrap();
+    let (status, html) = rig.raw("GET", "/admin/servers/alpha", Some(&session)).await;
+    assert_eq!(status, 200);
+    assert!(html.contains("<h2>Map trouble</h2>"), "{html}");
+    assert!(html.contains("<td>Castle</td><td>2</td>"));
+    assert!(html.contains("crashed × 1, unresponsive × 1"));
+    assert!(
+        html.contains("<td>1 min</td>"),
+        "the last time it had run a minute"
+    );
+}

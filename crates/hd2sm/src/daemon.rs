@@ -21,6 +21,7 @@ use hd2sm_core::bans::BanScope;
 use hd2sm_core::config::ServerSpec;
 use hd2sm_core::host::DsHost;
 use hd2sm_core::model::ServerId;
+use hd2sm_core::rotation::RotationPosition;
 use hd2sm_store::{NewEvent, Store, StoreError, VisitEnd};
 use hd2sm_supervisor::{
     Clock, Command, Event, EventKind, ServerSnapshot, StatusProbe, Supervisor, SupervisorError,
@@ -144,7 +145,9 @@ impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
                     tracing::info!(server = id.0, name = %spec.name, "supervising");
                     fleet.applied.insert(id, spec);
                 }
-                Some(applied) if *applied != spec => {
+                // The saved rotation position changes with every map; it only matters when a server
+                // is taken on, so it is no reason to send the spec again.
+                Some(applied) if !same_but_rotation(applied, &spec) => {
                     let supervisor = fleet.supervisor.as_ref().expect("checked above");
                     supervisor.send(id, Command::UpdateSpec(Box::new(spec.clone())))?;
                     fleet.applied.insert(id, spec);
@@ -310,6 +313,15 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// Writes events to the store and keeps process records and ban hits current.
+/// Whether two specs differ only in the saved rotation position.
+fn same_but_rotation(a: &ServerSpec, b: &ServerSpec) -> bool {
+    let strip = |spec: &ServerSpec| ServerSpec {
+        rotation_resume: None,
+        ..spec.clone()
+    };
+    strip(a) == strip(b)
+}
+
 async fn record(store: Store, mut events: broadcast::Receiver<Event>) {
     loop {
         let first = match events.recv().await {
@@ -417,6 +429,44 @@ async fn apply(store: &Store, event: &Event) {
                 }
             } else {
                 Ok(())
+            }
+        }
+        EventKind::MapStarted {
+            map,
+            index: Some(index),
+        } => {
+            tracing::info!(server = server.0, "{detail}");
+            let position = RotationPosition {
+                map: map.clone(),
+                index: *index,
+                trouble: false,
+            };
+            store.set_rotation_position(server, position).await
+        }
+        EventKind::MapTrouble {
+            map,
+            index,
+            cause,
+            map_seconds,
+            players,
+        } => {
+            let ran = map_seconds.map_or_else(String::new, |s| format!(" after {s} s on it"));
+            let players = players.map_or_else(String::new, |p| format!(", {p} players"));
+            tracing::warn!(
+                server = server.0,
+                "map {map} may have caused trouble: the server {}{ran}{players}",
+                cause.label()
+            );
+            match index {
+                Some(index) => {
+                    let position = RotationPosition {
+                        map: map.clone(),
+                        index: *index,
+                        trouble: true,
+                    };
+                    store.set_rotation_position(server, position).await
+                }
+                None => Ok(()),
             }
         }
         _ => {

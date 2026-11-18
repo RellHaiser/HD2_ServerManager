@@ -658,21 +658,33 @@ macro_rules! console_value {
 console_value!(
     /// The session name shown in server lists. Only set by the start script, so it may use the script's
     /// longer lines.
-    SessionName, longest_line = "sessionname \"\"", line_limit = MAX_SCRIPT_LINE_LEN, form = Form::Quoted
+    SessionName,
+    longest_line = "sessionname \"\"",
+    line_limit = MAX_SCRIPT_LINE_LEN,
+    form = Form::Quoted
 );
 console_value!(
     /// A join or admin password. `Debug` never shows it. Typed at runtime when a profile changes, so it
     /// must fit a typed line (spike S6): a longer one would be cut and set wrong.
-    Password, longest_line = "adminpass \"\"", line_limit = MAX_TYPED_LINE_LEN, form = Form::Quoted
+    Password,
+    longest_line = "adminpass \"\"",
+    line_limit = MAX_TYPED_LINE_LEN,
+    form = Form::Quoted
 );
 console_value!(
     /// A map as named in `mpmaplist.txt`; typed bare after `mapname` / `removemap`.
-    MapName, longest_line = "removemap ", line_limit = MAX_TYPED_LINE_LEN, form = Form::Bare
+    MapName,
+    longest_line = "removemap ",
+    line_limit = MAX_TYPED_LINE_LEN,
+    form = Form::Bare
 );
 console_value!(
     /// A player name typed in quotes after `kickplayer` (only when the slot number is unknown). Longer
     /// names cannot be kicked by name: the server cuts typed lines at 49 characters (spike S6).
-    KickName, longest_line = "kickplayer \"\"", line_limit = MAX_TYPED_LINE_LEN, form = Form::Quoted
+    KickName,
+    longest_line = "kickplayer \"\"",
+    line_limit = MAX_TYPED_LINE_LEN,
+    form = Form::Quoted
 );
 
 impl fmt::Debug for SessionName {
