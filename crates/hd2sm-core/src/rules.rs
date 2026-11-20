@@ -42,7 +42,7 @@ pub enum NumericSetting {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Effect {
     /// The game stores this value (possibly clamped).
-    Set(u16),
+    Set(i32),
     /// The game ignores the command and keeps its current value.
     Ignored,
 }
@@ -80,19 +80,20 @@ impl NumericSetting {
     }
 
     /// What the game does when this value is typed while `style` is the current style.
-    pub fn effect(self, value: u16, style: Style) -> Effect {
+    pub fn effect(self, value: i32, style: Style) -> Effect {
         let coop = style.is_cooperative();
         Effect::Set(match self {
             // In co-op the server's own limit is 6; hd2sm lifts it to 32 on the builds it knows (see
             // `check_profile`), so 32 is what a co-op profile can ask for.
-            Self::MaxClients => value.min(crate::host::COOP_PLAYERS_LIFTED),
+            Self::MaxClients => value.min(i32::from(crate::host::COOP_PLAYERS_LIFTED)),
             Self::RoundLimit if value < 100 => value.max(1),
             Self::RoundLimit => 99,
-            Self::RespawnTime if value <= MAX_TIMER => value.max(3),
-            Self::Warmup if value <= MAX_TIMER => value.max(1),
-            Self::RespawnTime | Self::Warmup => MAX_TIMER,
+            Self::RespawnTime if value <= i32::from(MAX_TIMER) => value.max(3),
+            Self::Warmup if value <= i32::from(MAX_TIMER) => value.max(1),
+            Self::RespawnTime | Self::Warmup => i32::from(MAX_TIMER),
             Self::SpawnProtection => value.min(15),
-            Self::CoopLives => value.min(99),
+            // -1 is "no limit", as the official launcher writes it; otherwise 0–99.
+            Self::CoopLives => value.clamp(-1, 99),
             Self::CoopDifficulty if coop => value.clamp(1, 4),
             Self::MaxFreq if value == 0 => return Effect::Ignored,
             _ => value,
@@ -267,15 +268,23 @@ mod tests {
         assert_eq!(N::RoundLimit.effect(0, dm), Effect::Set(1));
         assert_eq!(N::RoundLimit.effect(150, dm), Effect::Set(99));
         assert_eq!(N::RespawnTime.effect(0, dm), Effect::Set(3));
-        assert_eq!(N::RespawnTime.effect(MAX_TIMER, dm), Effect::Set(MAX_TIMER));
         assert_eq!(
-            N::RespawnTime.effect(MAX_TIMER + 1, dm),
-            Effect::Set(MAX_TIMER)
+            N::RespawnTime.effect(i32::from(MAX_TIMER), dm),
+            Effect::Set(i32::from(MAX_TIMER))
+        );
+        assert_eq!(
+            N::RespawnTime.effect(i32::from(MAX_TIMER) + 1, dm),
+            Effect::Set(i32::from(MAX_TIMER))
         );
         assert_eq!(N::Warmup.effect(0, dm), Effect::Set(1));
-        assert_eq!(N::Warmup.effect(u16::MAX, dm), Effect::Set(MAX_TIMER));
+        assert_eq!(
+            N::Warmup.effect(i32::from(u16::MAX), dm),
+            Effect::Set(i32::from(MAX_TIMER))
+        );
         assert_eq!(N::SpawnProtection.effect(20, dm), Effect::Set(15));
         assert_eq!(N::CoopLives.effect(200, coop), Effect::Set(99));
+        assert_eq!(N::CoopLives.effect(-1, coop), Effect::Set(-1), "no limit");
+        assert_eq!(N::CoopLives.effect(-5, coop), Effect::Set(-1));
         assert_eq!(N::CoopDifficulty.effect(0, coop), Effect::Set(1));
         assert_eq!(N::CoopDifficulty.effect(9, coop), Effect::Set(4));
         assert_eq!(N::CoopDifficulty.effect(9, dm), Effect::Set(9));
@@ -349,5 +358,18 @@ mod tests {
         assert!(!has_errors(&issues));
         let fields: Vec<_> = issues.iter().map(|i| i.field).collect();
         assert_eq!(fields, [ProfileField::Rotation, ProfileField::AdminPass]);
+    }
+
+    #[test]
+    fn no_limit_on_coop_lives_is_not_a_warning() {
+        let mut p = profile(Style::Cooperative);
+        p.coop_lives = -1;
+        assert!(
+            !check_profile(&p)
+                .iter()
+                .any(|issue| format!("{issue:?}").contains("CoopLives")),
+            "{:?}",
+            check_profile(&p)
+        );
     }
 }

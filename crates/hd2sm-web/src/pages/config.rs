@@ -103,7 +103,9 @@ pub(crate) async fn profiles(
 pub(crate) struct NumberField {
     pub key: &'static str,
     pub label: &'static str,
-    pub value: u16,
+    pub value: i32,
+    /// The lowest value the form takes.
+    pub min: i32,
     pub hint: &'static str,
 }
 
@@ -139,6 +141,8 @@ struct ProfileEditPage {
     codecs: Vec<Choice>,
     numbers: Vec<NumberField>,
     coop_numbers: Vec<NumberField>,
+    /// Shared respawns in a cooperative game (`teamlives`).
+    team_lives: bool,
     limits: Vec<NumberField>,
     flags: Vec<BoolField>,
     rotation: Vec<String>,
@@ -157,7 +161,8 @@ fn number(key: &'static str, label: &'static str, value: u16, hint: &'static str
     NumberField {
         key,
         label,
-        value,
+        value: i32::from(value),
+        min: 0,
         hint,
     }
 }
@@ -274,12 +279,14 @@ async fn edit_page(
                 "percent",
             ),
         ],
-        coop_numbers: vec![number(
-            "coop_lives",
-            "Cooperative lives",
-            p.coop_lives,
-            "0–99",
-        )],
+        coop_numbers: vec![NumberField {
+            key: "coop_lives",
+            label: "Cooperative lives",
+            value: i32::from(p.coop_lives),
+            min: -1,
+            hint: "respawns, 0–99; -1: no limit",
+        }],
+        team_lives: p.team_lives,
         limits: vec![
             number("max_ping", "Highest ping", p.max_ping, "ms; 0: no limit"),
             number(
@@ -307,7 +314,6 @@ async fn edit_page(
             flag("falling_damage", "Falling damage", p.falling_damage),
             flag("allow_respawn", "Respawn", p.allow_respawn),
             flag("allow_vehicles", "Vehicles", p.allow_vehicles),
-            flag("team_lives", "Team lives (cooperative)", p.team_lives),
         ],
         rotation: p.rotation.iter().map(|m| m.as_str().to_owned()).collect(),
         whitelist_only: p.whitelist_only,

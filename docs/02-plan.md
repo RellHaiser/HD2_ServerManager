@@ -400,7 +400,7 @@ these specifics:
 
 - **Hot** (typed into the running server): max clients, point/round limits, round count, respawn time, spawn
   protection, warmup, inverse damage, friendly fire, auto team balance, 3rd person, crosshair, falling damage,
-  respawn, vehicles, coop lives, team lives, coop difficulty, max ping/freq/inactivity, password, admin pass.
+  respawn, vehicles, coop lives (-1: no limit), team lives, coop difficulty, max ping/freq/inactivity, password, admin pass.
 - **Restart required**: session name, style, voice codec, domain, map rotation, active profile switch, port,
   instance change. (SM typed `domain` live; it stays restart-required here until spike S6 shows the change
   reaches an already-hosted session.) The server gets a "restart required" badge and the admin chooses *now*, *when empty*, or

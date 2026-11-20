@@ -433,19 +433,18 @@ fn profile(source: Source, p: &LegacyProfile, n: &mut Notes<'_>) -> Option<Profi
         }
     }
     match p.coop_lives {
-        Some(lives) if lives < 0 => n.add(
-            NoteLevel::Info,
-            format!(
-                "cooperative lives {lives} cannot be typed into the server (no negative numbers); 0 used"
-            ),
-        ),
-        Some(0) if source == Source::Spectre && style == Style::Cooperative => n.add(
-            NoteLevel::Info,
-            "cooperative lives 0: spectre sent -1 (unlimited) for it; hd2sm sends 0",
-        ),
+        // No limit, as the official launcher writes it (`cooplives -1`).
+        Some(lives) if lives < 0 => profile.coop_lives = -1,
+        Some(0) if source == Source::Spectre && style == Style::Cooperative => {
+            profile.coop_lives = -1;
+            n.add(
+                NoteLevel::Info,
+                "cooperative lives 0: spectre meant no limit (it sent -1); kept as no limit",
+            );
+        }
         other => {
             if let Some(v) = number(other, "cooperative lives", n) {
-                profile.coop_lives = v;
+                profile.coop_lives = i16::try_from(v).unwrap_or(i16::MAX);
             }
         }
     }

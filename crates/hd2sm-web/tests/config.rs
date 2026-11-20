@@ -101,6 +101,50 @@ async fn profile_changes_say_what_applies_live() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn coop_lives_can_be_unlimited_and_team_lives_sit_with_them() {
+    let rig = Rig::relaxed().await;
+    let me = admin(&rig).await;
+    let main = rig.add_profile(rig.alpha, "Main").await;
+    let path = format!("/admin/api/servers/alpha/profiles/{main}");
+    let saved = rig
+        .call("PUT", &path, Some(&me), Some(json!({ "coop_lives": -1 })))
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.json);
+    assert_eq!(saved.json["profile"]["coop_lives"], -1);
+    let refused = rig
+        .call(
+            "PUT",
+            &path,
+            Some(&me),
+            Some(json!({ "coop_lives": -40000 })),
+        )
+        .await;
+    assert_eq!(refused.status.as_u16() / 100, 4, "{}", refused.json);
+
+    let (status, html) = rig
+        .raw(
+            "GET",
+            &format!("/admin/servers/alpha/profiles/{main}"),
+            Some(&me),
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert!(html.contains(r#"name="coop_lives" type="number" min="-1""#));
+    assert!(html.contains(r#"value="-1""#));
+    let coop = html
+        .find("<h2>Cooperative</h2>")
+        .expect("the cooperative box");
+    let team = html
+        .find(r#"name="team_lives""#)
+        .expect("the team lives box");
+    let limits = html.find("<h2>Limits and voice</h2>").unwrap();
+    assert!(
+        coop < team && team < limits,
+        "team lives in the cooperative box"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn passwords_never_come_back() {
     let rig = Rig::relaxed().await;
     let me = admin(&rig).await;

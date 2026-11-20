@@ -667,7 +667,7 @@ ServerManager's in these places:
 | port, password, adminpass | Always sent | Sent **only for the internet domain**. `adminpass` is also skipped when empty |
 | style | Verbatim | Lower-cased. The UI's values are `Deathmatch`, `Occupation`, `Objectives` and `Cooperative` (labelled "Coop") |
 | difficulty | `easy`/`normal`/`hard`/`very hard` → 1 to 4, otherwise nothing sent | Same mapping, case-insensitive, otherwise **3**. The UI writes `Easy`, `Normal`, `Hard` and `Very hard` |
-| respawn_number → `cooplives` | Verbatim | 0 is sent as `-1`, meaning unlimited. The existing analysis notes that the console reads `-1` as 1 |
+| respawn_number → `cooplives` | Verbatim | 0 is sent as `-1`, meaning unlimited, as the official server launcher writes "no limit"; the importer keeps it as -1 |
 | voice_chat | 0 to 7 as in A.8, otherwise nothing | 0 to 7 with the same codec names, anything else → `none`. The UI offers 0 to 6, labelled "Not used" and codecs of 1.2, 3.2, 6.4, 8.0, 13.0 and 32.0 kbps, and the select is disabled |
 | Extra lines | `dedicated 1`, `server` | Also sends `autorestart 0`, `spawnonstart 0`, `dedicated 1` and `server` |
 | Script order | See A.7.4 | sessionname, style, mapname lines, maxclients, pointlimit, roundlimit, roundcount, allowrespawn, respawntime, spawnprotection, friendlyfire, inversedamage, warmup, autoteambalance, 3rdpersonview, fallingdmg, domain, [port, password, adminpass], allowvehicles, maxping, maxfreq, maxinactivity, voicechat, `autorestart 0`, coopdifficulty, cooplives, allowcrosshair, `spawnonstart 0`, teamlives, `dedicated 1`, `server` |

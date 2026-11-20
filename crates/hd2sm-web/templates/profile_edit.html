@@ -43,6 +43,9 @@
         <label>Difficulty <select name="coop_difficulty">{% call m::choice_options(difficulties) %}{% endcall %}</select></label>
       </div>
       {% call m::number_fields(coop_numbers) %}{% endcall %}
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="team_lives" data-bool{% if team_lives %} checked{% endif %}> Team lives: respawns shared by the team</label>
+      </div>
     </section>
     <section class="panel">
       <h2>Limits and voice</h2>

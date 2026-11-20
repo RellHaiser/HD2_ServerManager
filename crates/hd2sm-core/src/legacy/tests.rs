@@ -97,7 +97,7 @@ fn profiles_map_values_and_note_what_changed() {
     assert_eq!(p.domain, Domain::Local, "a LAN server stays one");
     assert_eq!(p.coop_difficulty, Difficulty::VeryHard);
     assert_eq!(p.voice_chat, VoiceCodec::Sc06);
-    assert_eq!(p.coop_lives, 0);
+    assert_eq!(p.coop_lives, -1, "no limit");
     assert!(!p.friendly_fire);
     assert_eq!(p.max_clients, 24);
     assert!(p.password.is_some());
@@ -120,7 +120,6 @@ fn profiles_map_values_and_note_what_changed() {
     ] {
         assert!(has(&warnings, expected), "{expected} in {warnings:?}");
     }
-    assert!(has(&texts(&plan, NoteLevel::Info), "cooperative lives -1"));
 }
 
 #[test]

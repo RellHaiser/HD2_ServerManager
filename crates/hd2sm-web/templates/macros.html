@@ -84,7 +84,7 @@
 {% macro number_fields(fields) %}
 <div class="fields">
   {% for f in fields %}
-  <label>{{ f.label }} <input name="{{ f.key }}" type="number" min="0" max="65535" value="{{ f.value }}" required>{% if !f.hint.is_empty() %}<span class="hint">{{ f.hint }}</span>{% endif %}</label>
+  <label>{{ f.label }} <input name="{{ f.key }}" type="number" min="{{ f.min }}" max="65535" value="{{ f.value }}" required>{% if !f.hint.is_empty() %}<span class="hint">{{ f.hint }}</span>{% endif %}</label>
   {% endfor %}
 </div>
 {% endmacro %}
