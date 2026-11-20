@@ -29,6 +29,20 @@
 {% if can_metrics %}
 {% call m::charts(metrics_url, series, "server", "History") %}{% endcall %}
 {% endif %}
+{% if can_logs && !map_trouble.is_empty() %}
+<section class="panel">
+  <h2>Map trouble</h2>
+  <p class="hint">Maps the server crashed, hung or failed to start on in the last 30 days. A map listed often may be the cause.</p>
+  <table>
+    <thead><tr><th>Map</th><th>Times</th><th>What happened</th><th>Last</th><th>Had run</th></tr></thead>
+    <tbody>
+    {% for t in map_trouble %}
+      <tr><td>{{ t.map }}</td><td>{{ t.count }}</td><td>{{ t.causes }}</td><td>{{ t.last }}</td><td>{{ t.ran }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
 {% if can_logs %}
 <section class="panel">
   <h2>Events</h2>

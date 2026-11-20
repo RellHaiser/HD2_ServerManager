@@ -227,6 +227,15 @@ hd2sm server add alpha --name "Alpha" --port 11001 --base Vanilla
 Profiles tab, or as TOML files (`hd2sm profile template`, then `hd2sm profile set alpha file.toml
 --activate`). A profile with no admin password gets a random one each time the server starts.
 
+**The rotation after a restart.** hd2sm follows the maps a server plays, and a restarted server starts
+on the map it was on rather than the rotation's first: after an update, a scheduled restart, a hd2sm
+restart, or a stop and start. When the server crashed, hung or failed to start, that map is recorded as
+possibly to blame, and the restart begins on the next map instead, so a broken map is not loaded again
+and again. The server page's **Map trouble** panel lists the maps with trouble in the last 30 days (how
+often, what happened, how long the map had run), and the event log has a `map_trouble` entry for each.
+Both behaviours can be switched off in the Watchdog settings. A LAN server reports no map, so none of this
+applies to it.
+
 **A LAN server** (domain Local) is possible, but only one per computer. Whatever its port, it hosts on UDP
 31567–31568 and is not listed on the master server. It answers no status query, so hd2sm sees it running
 from its open port and its players from the server's memory (bans and kicks work). The map and other game

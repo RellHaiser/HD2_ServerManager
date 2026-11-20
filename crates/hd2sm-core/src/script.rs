@@ -61,23 +61,23 @@ pub fn build_start_script(port: GamePort, profile: &Profile) -> Result<StartScri
         return Err(ScriptError::EmptyRotation);
     }
 
-    let flag = |on: bool| u16::from(on);
+    let flag = |on: bool| i32::from(on);
     let mut commands = vec![
         C::SessionName(profile.session_name.clone()),
         C::Style(profile.style),
     ];
     commands.extend(profile.rotation.iter().cloned().map(C::AddMap));
     commands.extend([
-        C::Set(N::MaxClients, profile.max_clients),
-        C::Set(N::PointLimit, profile.point_limit),
-        C::Set(N::RoundLimit, profile.round_limit),
-        C::Set(N::RoundCount, profile.round_count),
+        C::Set(N::MaxClients, i32::from(profile.max_clients)),
+        C::Set(N::PointLimit, i32::from(profile.point_limit)),
+        C::Set(N::RoundLimit, i32::from(profile.round_limit)),
+        C::Set(N::RoundCount, i32::from(profile.round_count)),
         C::Set(N::AllowRespawn, flag(profile.allow_respawn)),
-        C::Set(N::RespawnTime, profile.respawn_time),
-        C::Set(N::SpawnProtection, profile.spawn_protection),
+        C::Set(N::RespawnTime, i32::from(profile.respawn_time)),
+        C::Set(N::SpawnProtection, i32::from(profile.spawn_protection)),
         C::Set(N::FriendlyFire, flag(profile.friendly_fire)),
-        C::Set(N::InverseDamage, profile.inverse_damage),
-        C::Set(N::Warmup, profile.warmup),
+        C::Set(N::InverseDamage, i32::from(profile.inverse_damage)),
+        C::Set(N::Warmup, i32::from(profile.warmup)),
         C::Set(N::AutoTeamBalance, flag(profile.auto_team_balance)),
         C::Set(N::ThirdPersonView, flag(profile.third_person_view)),
         C::Set(N::FallingDamage, flag(profile.falling_damage)),
@@ -88,13 +88,16 @@ pub fn build_start_script(port: GamePort, profile: &Profile) -> Result<StartScri
     commands.extend(profile.admin_pass.clone().map(C::AdminPass));
     commands.extend([
         C::Set(N::AllowVehicles, flag(profile.allow_vehicles)),
-        C::Set(N::MaxPing, profile.max_ping),
-        C::Set(N::MaxFreq, profile.max_freq),
-        C::Set(N::MaxInactivity, profile.max_inactivity),
+        C::Set(N::MaxPing, i32::from(profile.max_ping)),
+        C::Set(N::MaxFreq, i32::from(profile.max_freq)),
+        C::Set(N::MaxInactivity, i32::from(profile.max_inactivity)),
         C::VoiceChat(profile.voice_chat),
         C::Set(N::AutoRestart, 0),
-        C::Set(N::CoopDifficulty, profile.coop_difficulty.console_value()),
-        C::Set(N::CoopLives, profile.coop_lives),
+        C::Set(
+            N::CoopDifficulty,
+            i32::from(profile.coop_difficulty.console_value()),
+        ),
+        C::Set(N::CoopLives, i32::from(profile.coop_lives)),
         C::Set(N::AllowCrosshair, flag(profile.allow_crosshair)),
         C::Set(N::SpawnOnStart, 0),
         C::Set(N::TeamLives, flag(profile.team_lives)),
@@ -190,6 +193,19 @@ mod tests {
         let port = l.iter().position(|s| *s == "port 12000").unwrap();
         let domain = l.iter().position(|s| *s == "domain local").unwrap();
         assert!(port < domain);
+    }
+
+    #[test]
+    fn unlimited_coop_lives_are_written_as_minus_one() {
+        let mut p = profile();
+        p.coop_lives = -1;
+        let script = build_start_script(GamePort::new(11001).unwrap(), &p).unwrap();
+        assert!(
+            lines(&script).contains(&"cooplives -1"),
+            "as the official launcher"
+        );
+        let parsed = parse_hosting_line("cooplives -1").unwrap();
+        assert_eq!(parsed[0].args, [crate::console::Token::Number(-1)]);
     }
 
     #[test]

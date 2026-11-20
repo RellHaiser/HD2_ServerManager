@@ -179,22 +179,29 @@ def main() -> int:
         "OPERATOR-GUIDE.md": ROOT / "docs" / "07-operator-guide.md",
         "LICENSE-MIT": ROOT / "LICENSE-MIT",
         "LICENSE-APACHE": ROOT / "LICENSE-APACHE",
+        "static/maintenance/index.html": ROOT / "static" / "maintenance" / "index.html"
     }
     for dest, src in files.items():
         if not src.is_file():
             print(f"missing: {src}")
             return 1
+        dest_path = staging / dest
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, staging / dest)
     crates = shipped_crates()
     (staging / "THIRD-PARTY-NOTICES.txt").write_text(notices(crates), encoding="utf-8", newline="\n")
 
-    names = sorted(p.name for p in staging.iterdir())
+    names = sorted(
+        p.relative_to(staging).as_posix()
+        for p in staging.rglob("*")
+        if p.is_file()
+    )
     sums = "".join(f"{sha256(staging / n)}  {n}\n" for n in names)
     (staging / "SHA256SUMS").write_text(sums, encoding="utf-8", newline="\n")
 
     zip_path = out / f"{name}.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for entry in sorted(p.name for p in staging.iterdir()):
+        for entry in names:
             archive.write(staging / entry, f"{name}/{entry}")
     zip_hash = sha256(zip_path)
     (out / f"{name}.zip.sha256").write_text(f"{zip_hash}  {zip_path.name}\n", encoding="utf-8", newline="\n")

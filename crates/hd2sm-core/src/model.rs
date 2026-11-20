@@ -329,7 +329,8 @@ pub struct Profile {
     pub coop_difficulty: Difficulty,
     /// Sent as-is. Negative values cannot be typed into the console, so there is no `-1`; what `0`
     /// means in game is to be checked in spike S6.
-    pub coop_lives: u16,
+    /// Respawns in a cooperative game, 0–99; -1 for no limit.
+    pub coop_lives: i16,
     pub team_lives: bool,
     pub password: Option<Password>,
     pub admin_pass: Option<Password>,
@@ -399,59 +400,75 @@ impl Profile {
     }
 
     /// The settings typed as `<keyword> <number>`, with the value the profile holds.
-    pub fn numeric_settings(&self) -> [(ProfileField, NumericSetting, u16); 21] {
+    pub fn numeric_settings(&self) -> [(ProfileField, NumericSetting, i32); 21] {
         use NumericSetting as N;
         use ProfileField as F;
         [
-            (F::MaxClients, N::MaxClients, self.max_clients),
-            (F::PointLimit, N::PointLimit, self.point_limit),
-            (F::RoundLimit, N::RoundLimit, self.round_limit),
-            (F::RoundCount, N::RoundCount, self.round_count),
-            (F::RespawnTime, N::RespawnTime, self.respawn_time),
+            (F::MaxClients, N::MaxClients, i32::from(self.max_clients)),
+            (F::PointLimit, N::PointLimit, i32::from(self.point_limit)),
+            (F::RoundLimit, N::RoundLimit, i32::from(self.round_limit)),
+            (F::RoundCount, N::RoundCount, i32::from(self.round_count)),
+            (F::RespawnTime, N::RespawnTime, i32::from(self.respawn_time)),
             (
                 F::SpawnProtection,
                 N::SpawnProtection,
-                self.spawn_protection,
+                i32::from(self.spawn_protection),
             ),
-            (F::Warmup, N::Warmup, self.warmup),
-            (F::InverseDamage, N::InverseDamage, self.inverse_damage),
-            (F::FriendlyFire, N::FriendlyFire, flag(self.friendly_fire)),
+            (F::Warmup, N::Warmup, i32::from(self.warmup)),
+            (
+                F::InverseDamage,
+                N::InverseDamage,
+                i32::from(self.inverse_damage),
+            ),
+            (
+                F::FriendlyFire,
+                N::FriendlyFire,
+                i32::from(flag(self.friendly_fire)),
+            ),
             (
                 F::AutoTeamBalance,
                 N::AutoTeamBalance,
-                flag(self.auto_team_balance),
+                i32::from(flag(self.auto_team_balance)),
             ),
             (
                 F::ThirdPersonView,
                 N::ThirdPersonView,
-                flag(self.third_person_view),
+                i32::from(flag(self.third_person_view)),
             ),
             (
                 F::AllowCrosshair,
                 N::AllowCrosshair,
-                flag(self.allow_crosshair),
+                i32::from(flag(self.allow_crosshair)),
             ),
             (
                 F::FallingDamage,
                 N::FallingDamage,
-                flag(self.falling_damage),
+                i32::from(flag(self.falling_damage)),
             ),
-            (F::AllowRespawn, N::AllowRespawn, flag(self.allow_respawn)),
+            (
+                F::AllowRespawn,
+                N::AllowRespawn,
+                i32::from(flag(self.allow_respawn)),
+            ),
             (
                 F::AllowVehicles,
                 N::AllowVehicles,
-                flag(self.allow_vehicles),
+                i32::from(flag(self.allow_vehicles)),
             ),
             (
                 F::CoopDifficulty,
                 N::CoopDifficulty,
-                self.coop_difficulty.console_value(),
+                i32::from(self.coop_difficulty.console_value()),
             ),
-            (F::CoopLives, N::CoopLives, self.coop_lives),
-            (F::TeamLives, N::TeamLives, flag(self.team_lives)),
-            (F::MaxPing, N::MaxPing, self.max_ping),
-            (F::MaxFreq, N::MaxFreq, self.max_freq),
-            (F::MaxInactivity, N::MaxInactivity, self.max_inactivity),
+            (F::CoopLives, N::CoopLives, i32::from(self.coop_lives)),
+            (F::TeamLives, N::TeamLives, i32::from(flag(self.team_lives))),
+            (F::MaxPing, N::MaxPing, i32::from(self.max_ping)),
+            (F::MaxFreq, N::MaxFreq, i32::from(self.max_freq)),
+            (
+                F::MaxInactivity,
+                N::MaxInactivity,
+                i32::from(self.max_inactivity),
+            ),
         ]
     }
 }

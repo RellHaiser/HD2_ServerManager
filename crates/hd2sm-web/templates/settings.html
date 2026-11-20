@@ -115,6 +115,8 @@
       <label>Time to quit <input name="stop_grace_seconds" type="number" min="1" max="120" value="{{ w.stop_grace }}" required>
         <span class="hint">seconds before a stopping server is ended</span></label>
     </div>
+    <label class="check"><input type="checkbox" name="resume_rotation" data-bool{% if w.resume_rotation %} checked{% endif %}> A restarted server starts on the map it was on, not the rotation's first</label>
+    <label class="check"><input type="checkbox" name="skip_trouble_map" data-bool{% if w.skip_trouble_map %} checked{% endif %}> After a crash, hang or failed start, start on the next map instead</label>
     <div><button class="primary">Save</button></div>
   </form>
 </section>

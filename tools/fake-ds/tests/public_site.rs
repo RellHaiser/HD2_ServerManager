@@ -248,6 +248,7 @@ async fn public_self_service_against_fake_ds() {
                 appeal_hint: None,
                 whitelist: Vec::new(),
                 maintenance: Default::default(),
+                rotation_resume: None,
             },
             UdpProbe::default(),
             None,

@@ -261,8 +261,9 @@ with tests). Style tags: `hd2multiplayer` → Objectives, `teamplay` → Occupat
   `quit`. Every value sent to the console must be validated, not just quoted.
 - The token reader (`ReadConsoleToken`) skips spaces, tabs, `>`, and a `-` that is directly followed by a
   letter or digit. Consequences found while implementing `hd2sm-core::console`:
-  - **Negative numbers cannot be typed**: `cooplives -1` reads as `cooplives 1`. spectre's "0 = no limit →
-    send -1" therefore sets one life.
+  - ~~**Negative numbers cannot be typed**: `cooplives -1` reads as `cooplives 1`.~~ Wrong for the dedicated
+    server: spike S6 found `maxping -5` sets -5, and the official server launcher writes `cooplives -1` for
+    "no limit" in cooperative games. hd2sm offers -1 as "no limit" (and spectre's 0 = no limit → -1 works).
   - A token whose first character is a digit or `-` is a **number even inside quotes**. A password, admin
     password, session name or map name starting that way is never set — the command just prints the current
     value.

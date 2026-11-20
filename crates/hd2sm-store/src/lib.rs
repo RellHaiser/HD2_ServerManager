@@ -32,6 +32,7 @@ pub mod mods;
 pub mod players;
 pub mod public;
 pub mod retention;
+pub mod rotation;
 mod schema;
 pub mod servers;
 pub mod settings;
@@ -58,6 +59,7 @@ pub use metrics::MetricRow;
 pub use mods::{ModRecord, ModVersionRecord, NewModVersion};
 pub use players::{Alias, PlayerQuery, PlayerSession, VisitEnd};
 pub use public::{Outcome, PublicActionRecord};
+pub use rotation::MapTrouble;
 pub use servers::{NewServer, ProfileRecord, ServerRecord};
 pub use users::{NewSession, SessionRecord, SessionStage, TokenPurpose, TokenRecord, UserRecord};
 

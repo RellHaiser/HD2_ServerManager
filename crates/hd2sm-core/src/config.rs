@@ -32,6 +32,10 @@ pub struct ServerSpec {
     /// Its maintenance windows with the installation's: the watchdog and scheduled restarts wait.
     #[serde(default)]
     pub maintenance: Maintenance,
+    /// Where its rotation stood when it last ran. Read only when the supervisor takes the server on; the
+    /// supervisor keeps the position itself from then on.
+    #[serde(default)]
+    pub rotation_resume: Option<crate::rotation::RotationPosition>,
 }
 
 impl ServerSpec {
@@ -99,6 +103,10 @@ pub struct WatchPolicy {
     pub sample_every: Duration,
     #[serde(with = "seconds")]
     pub window_check_every: Duration,
+    /// A restarted server starts on the map it was on, rather than the rotation's first.
+    pub resume_rotation: bool,
+    /// After a crash, hang or failed start, it starts on the map after the one it had trouble on.
+    pub skip_trouble_map: bool,
 }
 
 impl Default for WatchPolicy {
@@ -126,6 +134,8 @@ impl Default for WatchPolicy {
             players_every: Duration::from_secs(2),
             sample_every: Duration::from_secs(5),
             window_check_every: Duration::from_secs(5),
+            resume_rotation: true,
+            skip_trouble_map: true,
         }
     }
 }

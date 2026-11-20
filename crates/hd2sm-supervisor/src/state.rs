@@ -52,6 +52,30 @@ impl ServerState {
     }
 }
 
+/// What happened on a map that may have caused it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TroubleCause {
+    Crashed,
+    Unresponsive,
+    CpuRunaway,
+    WindowHung,
+    /// It exited, or did not host in time, while starting on the map.
+    StartFailed,
+}
+
+impl TroubleCause {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Crashed => "crashed",
+            Self::Unresponsive => "stopped answering",
+            Self::CpuRunaway => "runaway CPU",
+            Self::WindowHung => "window hung",
+            Self::StartFailed => "failed to start",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RestartReason {
@@ -233,6 +257,27 @@ pub enum EventKind {
         from: String,
         to: String,
     },
+    /// A map began: the first after the server started hosting, or the next one. `index` is its place in
+    /// the rotation (`None` for a map the rotation does not hold).
+    MapStarted {
+        map: String,
+        index: Option<usize>,
+    },
+    /// The server crashed, hung or failed to start while on this map: a map that may have caused it.
+    MapTrouble {
+        map: String,
+        index: Option<usize>,
+        cause: TroubleCause,
+        /// How long the map had run, when known.
+        map_seconds: Option<u64>,
+        players: Option<u32>,
+    },
+    /// A restarted server starts on this map: where it left off, or the next one after trouble.
+    RotationResumed {
+        map: String,
+        index: usize,
+        skipped: Option<String>,
+    },
     Announced {
         text: String,
     },
@@ -293,6 +338,9 @@ impl EventKind {
             Self::KickFailed { .. } => "kick_failed",
             Self::ClanWarned { .. } => "clan_warned",
             Self::MapChanged { .. } => "map_changed",
+            Self::MapStarted { .. } => "map_started",
+            Self::MapTrouble { .. } => "map_trouble",
+            Self::RotationResumed { .. } => "rotation_resumed",
             Self::Announced { .. } => "announced",
             Self::ConsoleSent { .. } => "console_sent",
             Self::ProfileApplied { .. } => "profile_applied",
