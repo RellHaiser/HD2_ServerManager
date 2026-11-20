@@ -179,16 +179,20 @@ def main() -> int:
         "OPERATOR-GUIDE.md": ROOT / "docs" / "07-operator-guide.md",
         "LICENSE-MIT": ROOT / "LICENSE-MIT",
         "LICENSE-APACHE": ROOT / "LICENSE-APACHE",
+        "static/maintenance/index.html": ROOT / "static" / "maintenance" / "index.html"
     }
     for dest, src in files.items():
         if not src.is_file():
             print(f"missing: {src}")
             return 1
+        dest_path = staging / pathlib.Path(dest)
+        if not dest_path.parent.exists():
+            dest_path.parent.mkdir(parents=True)
         shutil.copyfile(src, staging / dest)
     crates = shipped_crates()
     (staging / "THIRD-PARTY-NOTICES.txt").write_text(notices(crates), encoding="utf-8", newline="\n")
 
-    names = sorted(p.name for p in staging.iterdir())
+    names = sorted(p.name for p in staging.iterdir() if p.is_file())
     sums = "".join(f"{sha256(staging / n)}  {n}\n" for n in names)
     (staging / "SHA256SUMS").write_text(sums, encoding="utf-8", newline="\n")
 
