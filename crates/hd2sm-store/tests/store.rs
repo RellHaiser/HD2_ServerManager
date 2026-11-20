@@ -1866,3 +1866,75 @@ async fn only_one_server_runs_a_lan_profile() {
         .unwrap();
     store.set_active_profile(ids[1], second.id).await.unwrap();
 }
+
+#[tokio::test]
+async fn rotation_positions_and_map_trouble() {
+    use hd2sm_core::rotation::RotationPosition;
+
+    let store = memory().await;
+    let alpha = store.create_server(server("alpha", 11001)).await.unwrap();
+    let main = store
+        .create_profile(alpha.id, profile("Main"))
+        .await
+        .unwrap();
+    store.set_active_profile(alpha.id, main.id).await.unwrap();
+    assert_eq!(store.rotation_position(alpha.id).await.unwrap(), None);
+    assert_eq!(
+        store.server_spec(alpha.id).await.unwrap().rotation_resume,
+        None
+    );
+    let position = RotationPosition {
+        map: "Brest".into(),
+        index: 1,
+        trouble: true,
+    };
+    store
+        .set_rotation_position(alpha.id, position.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.rotation_position(alpha.id).await.unwrap(),
+        Some(position.clone())
+    );
+    assert_eq!(
+        store.server_spec(alpha.id).await.unwrap().rotation_resume,
+        Some(position)
+    );
+
+    let trouble = |at: i64, map: &str, cause: &str, seconds: Option<u64>| NewEvent {
+        server: Some(alpha.id),
+        at: t(at),
+        kind: "map_trouble".into(),
+        data: serde_json::json!({ "map": map, "index": 1, "cause": cause, "map_seconds": seconds, "players": 2 }),
+    };
+    store
+        .append_events(vec![
+            trouble(10, "Brest", "crashed", Some(300)),
+            trouble(20, "Alps3", "unresponsive", None),
+            trouble(30, "brest", "start_failed", Some(5)),
+            trouble(40, "Brest", "crashed", Some(120)),
+            NewEvent {
+                server: Some(alpha.id),
+                at: t(50),
+                kind: "map_started".into(),
+                data: serde_json::json!({ "map": "Brest", "index": 1 }),
+            },
+        ])
+        .await
+        .unwrap();
+    let list = store.map_trouble(alpha.id, t(0)).await.unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0].map.as_str(), list[0].count), ("Brest", 3));
+    assert_eq!(list[0].causes["crashed"], 2);
+    assert_eq!(list[0].causes["start_failed"], 1);
+    assert_eq!(list[0].last_at, t(40));
+    assert_eq!(list[0].last_map_seconds, Some(120));
+    assert_eq!((list[1].map.as_str(), list[1].count), ("Alps3", 1));
+    assert_eq!(
+        store.map_trouble(alpha.id, t(25)).await.unwrap()[0].count,
+        2
+    );
+
+    store.delete_server(alpha.id).await.unwrap();
+    assert_eq!(store.rotation_position(alpha.id).await.unwrap(), None);
+}

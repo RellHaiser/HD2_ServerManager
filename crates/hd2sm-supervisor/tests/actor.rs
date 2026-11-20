@@ -19,7 +19,7 @@ use hd2sm_query::{QueryError, QueryPlayer, QueryResult, ServerStatus};
 use hd2sm_supervisor::{
     AnnounceMode, Announcements, Clock, Command, CpuRunaway, EventKind, PlannedRestart,
     RestartReason, ServerHandle, ServerSpec, ServerState, StatusProbe, Supervisor, TokioClock,
-    WatchPolicy,
+    TroubleCause, WatchPolicy,
 };
 use hd2sm_win::mock::MockHost;
 use jiff::SignedDuration;
@@ -143,6 +143,7 @@ impl Rig {
             appeal_hint: None,
             whitelist: Vec::new(),
             maintenance: Default::default(),
+            rotation_resume: None,
         }
     }
 
@@ -385,6 +386,144 @@ async fn the_settings_file_a_crash_leaves_is_deleted() {
             .any(|e| matches!(e, EventKind::Warning { .. })),
         "deleting it is no warning"
     );
+}
+
+fn rotation_spec(rig: &Rig) -> ServerSpec {
+    let mut spec = rig.spec();
+    spec.profile.rotation = ["Alps3", "Brest", "Libya1"]
+        .iter()
+        .map(|m| MapName::new(*m).unwrap())
+        .collect();
+    spec
+}
+
+/// The maps the start script adds, in order.
+fn scripted_maps(rig: &Rig) -> Vec<String> {
+    std::fs::read_to_string(rig.script())
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("mapname "))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn map_events(events: &[EventKind]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EventKind::MapStarted { map, index } => Some(format!("started {map} {index:?}")),
+            EventKind::MapTrouble {
+                map, index, cause, ..
+            } => Some(format!("trouble {map} {index:?} {cause:?}")),
+            EventKind::RotationResumed {
+                map,
+                index,
+                skipped,
+            } => Some(format!("resumed {map} {index} skipped {skipped:?}")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_resumes_the_rotation_where_it_was() {
+    let mut rig = Rig::new();
+    rig.add(rotation_spec(&rig)).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    rig.world.set(|w| w.map = "Brest".into());
+    run_for(3).await;
+
+    // A restart someone asked for starts on the same map.
+    rig.world.set(|w| w.silent = true);
+    rig.send(Command::Restart);
+    run_for(3).await;
+    assert_eq!(rig.launches(), 2);
+    assert_eq!(scripted_maps(&rig), ["Brest", "Libya1", "Alps3"]);
+    rig.world.set(|w| w.silent = false);
+    run_for(3).await;
+    assert_eq!(rig.state(), ServerState::Running);
+    assert_eq!(
+        map_events(&rig.events()),
+        [
+            "started Alps3 Some(0)",
+            "started Brest Some(1)",
+            "resumed Brest 1 skipped None",
+            "started Brest Some(1)",
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crash_is_put_down_to_its_map_and_the_restart_skips_it() {
+    let mut rig = Rig::new();
+    rig.add(rotation_spec(&rig)).await;
+    rig.world.set(|w| {
+        w.map = "Brest".into();
+        w.players = vec!["Someone".into()];
+    });
+    run_for(5).await;
+    rig.world.set(|w| {
+        w.silent = true;
+        w.players.clear();
+    });
+    rig.crash(3);
+    run_for(12).await;
+    assert_eq!(rig.launches(), 2, "restarted after the backoff");
+    assert_eq!(scripted_maps(&rig), ["Libya1", "Alps3", "Brest"]);
+    let events = rig.events();
+    let trouble = events.iter().find_map(|e| match e {
+        EventKind::MapTrouble {
+            map,
+            index,
+            cause,
+            map_seconds,
+            players,
+        } => Some((map.clone(), *index, *cause, *map_seconds, *players)),
+        _ => None,
+    });
+    let (map, index, cause, seconds, players) = trouble.expect("the crash is put down to its map");
+    assert_eq!(
+        (map.as_str(), index, cause, players),
+        ("Brest", Some(1), TroubleCause::Crashed, Some(1))
+    );
+    assert!(seconds.is_some_and(|s| s >= 4), "{seconds:?}");
+    assert!(map_events(&events).contains(&"resumed Libya1 2 skipped Some(\"Brest\")".to_owned()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_saved_position_is_used_and_resuming_can_be_off() {
+    // Saved before hd2sm restarted: the first start begins there.
+    let mut rig = Rig::new();
+    let mut spec = rotation_spec(&rig);
+    spec.rotation_resume = Some(hd2sm_core::rotation::RotationPosition {
+        map: "Brest".into(),
+        index: 1,
+        trouble: false,
+    });
+    rig.world.set(|w| w.silent = true);
+    rig.add(spec.clone()).await;
+    assert_eq!(scripted_maps(&rig), ["Brest", "Libya1", "Alps3"]);
+
+    let mut rig = Rig::new();
+    spec.game_dir = rig.spec().game_dir;
+    spec.policy.resume_rotation = false;
+    rig.world.set(|w| w.silent = true);
+    rig.add(spec).await;
+    assert_eq!(scripted_maps(&rig), ["Alps3", "Brest", "Libya1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_server_that_fails_to_start_moves_on_to_the_next_map() {
+    let mut rig = Rig::new();
+    let mut spec = rotation_spec(&rig);
+    spec.policy.start_timeout = Duration::from_secs(5);
+    rig.world.set(|w| w.silent = true);
+    rig.add(spec).await;
+    assert_eq!(scripted_maps(&rig), ["Alps3", "Brest", "Libya1"]);
+    run_for(6).await;
+    assert_eq!(rig.launches(), 2, "the second attempt");
+    assert_eq!(scripted_maps(&rig), ["Brest", "Libya1", "Alps3"]);
+    assert!(map_events(&rig.events()).contains(&"trouble Alps3 Some(0) StartFailed".to_owned()));
 }
 
 #[tokio::test(start_paused = true)]

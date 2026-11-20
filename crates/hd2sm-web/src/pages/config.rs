@@ -417,6 +417,8 @@ pub(crate) struct WatchdogForm {
     pub crashes: u32,
     pub crash_minutes: u64,
     pub stop_grace: u64,
+    pub resume_rotation: bool,
+    pub skip_trouble_map: bool,
 }
 
 #[derive(Template)]
@@ -584,6 +586,8 @@ pub(crate) async fn settings(
             crashes: policy.crash_loop.crashes,
             crash_minutes: (policy.crash_loop.within.as_secs() / 60).max(1),
             stop_grace: policy.stop_grace.as_secs(),
+            resume_rotation: policy.resume_rotation,
+            skip_trouble_map: policy.skip_trouble_map,
         },
         whitelist,
     })

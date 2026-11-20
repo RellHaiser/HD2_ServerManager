@@ -8,7 +8,24 @@ and found DirectPlay's helper holding a game folder open. **Run 7** (no client) 
 instance. **Run 8** is the Phase 4 acceptance (4e): a vanilla and a modded server side by side; passed.
 **Run 9** is the Phase 5 acceptance (5e): the public site's self-service on the real server with a player;
 passed. **Run 10** is the Phase 6 acceptance (6l), from the release zip in a fresh folder: passed after three
-fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm.
+fixes it found. **Run 11** checked lifting the co-op limit to 32 players on the real server. **Run 12** ran a LAN server under hd2sm. **Run 13** checked map tracking: the rotation resumed after a restart, and a map skipped after a crash.
+
+## Run 13 (2026-11-18): map tracking, no client
+
+Setup: a throwaway copy of the run 8 install's data with the `map-tracking` build; `live` (port 11101) given
+an Objectives rotation of Alps3, Africa1, Burma2, listed publicly with your consent while it ran
+(18:24–18:32 local time). No player joined.
+
+| Check | What happened | Result |
+|---|---|---|
+| Positions followed | Started on Alps3 (`map_started` index 0); two `next-map` calls through the control API: Africa1 (1), Burma2 (2). | Pass |
+| Restart resumes | Restarted through the API on Burma2: `rotation_resumed` Burma2 (2), and the real server hosted Burma2 first, so it does start on the first map the start script adds. `next-map` then went on to Alps3 (0): the order is kept. | Pass |
+| Crash on a map | The server process ended by its PID on Alps3, 7 s in: warning "map Alps3 may have caused trouble: the server crashed after 7 s on it, 0 players", a `map_trouble` event (crashed, index 0). The watchdog restart began on Africa1 (`rotation_resumed` with `skipped` Alps3). | Pass |
+| hd2sm restarted | Server stopped on Africa1, hd2sm stopped and run again, server started: `rotation_resumed` Africa1 (1), hosted Africa1. | Pass |
+| Stop | Server and hd2sm stopped; no server process left. | Done |
+
+Not tried: an unresponsive or hung server (the same path as a crash in the tests), and the admin site's
+Map trouble panel against the real server (covered by the page tests).
 
 ## Run 12 (2026-11-13): a LAN server
 

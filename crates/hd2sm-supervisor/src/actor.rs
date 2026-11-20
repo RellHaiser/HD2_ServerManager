@@ -15,6 +15,7 @@ use hd2sm_core::host::{
 };
 use hd2sm_core::model::{DesiredState, Domain, Profile, ProfileField, ServerId};
 use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
+use hd2sm_core::rotation::{RotationPosition, find_index, resume_index, starting_at};
 use hd2sm_core::schedule::{COUNTDOWN, PendingRestart, RestartSchedule};
 use hd2sm_core::script::{START_SCRIPT_FILE, build_start_script};
 use hd2sm_query::QueryResult;
@@ -29,7 +30,7 @@ use crate::clock::{Clock, after, before, since};
 use crate::config::{Announcements, ServerSpec, WatchPolicy};
 use crate::enforcement::{Action, Observed, PlayerTracker};
 use crate::probe::StatusProbe;
-use crate::state::{Event, EventKind, RestartReason, ServerSnapshot, ServerState};
+use crate::state::{Event, EventKind, RestartReason, ServerSnapshot, ServerState, TroubleCause};
 use crate::watchdog::{Backoff, CpuWatch, CrashLoop};
 
 const TICK: Duration = Duration::from_secs(1);
@@ -172,6 +173,7 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
     let (snapshot, snapshot_receiver) = watch::channel(view.clone());
     let now = env.clock.now();
     let policy = spec.policy.clone();
+    let rotation_at = spec.rotation_resume.clone();
     let mut actor = Actor {
         bans: BanMatcher::new(bans.iter().cloned(), now),
         announcer: Announcer::new(spec.announcements.clone()),
@@ -202,6 +204,8 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         maintenance_until: None,
         start_after_maintenance: false,
         implausible_reported: false,
+        rotation_at,
+        start_index: None,
         coop_lifted: None,
         previous_port: None,
         foreign_reply_reported: false,
@@ -275,6 +279,10 @@ struct Actor<H: DsHost, Q> {
     /// It stopped during maintenance while meant to run: start it when the maintenance ends.
     start_after_maintenance: bool,
     implausible_reported: bool,
+    /// The map the server is on (or was last on) and its place in the rotation.
+    rotation_at: Option<RotationPosition>,
+    /// Where in the rotation the last start began, until the server hosts.
+    start_index: Option<usize>,
     /// Whether the co-op limit is lifted in the running process (`None`: not known).
     coop_lifted: Option<bool>,
     /// The port the running process was started with, when the spec's port changed since: its
@@ -533,6 +541,11 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             // one), which players could know: give it one nobody knows (security review D9).
             profile.admin_pass = Some(random_admin_pass());
         }
+        let start_index = self.resume_point();
+        if start_index != 0 {
+            profile.rotation = starting_at(&profile.rotation, start_index);
+        }
+        self.start_index = Some(start_index);
         let script = match build_start_script(self.spec.port, &profile) {
             Ok(script) => script,
             Err(error) => return self.give_up(format!("cannot start: {error}")).await,
@@ -608,6 +621,106 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.remove_script().await;
     }
 
+    /// Where a start begins in the rotation: where the server left off (the map after it, when it had
+    /// trouble there), see [`hd2sm_core::rotation`]. Recorded in the event log.
+    fn resume_point(&mut self) -> usize {
+        let policy = &self.spec.policy;
+        let Some(saved) = self.rotation_at.clone().filter(|_| policy.resume_rotation) else {
+            return 0;
+        };
+        let rotation = &self.spec.profile.rotation;
+        let index = resume_index(rotation, &saved, policy.skip_trouble_map);
+        let Some(map) = rotation.get(index).map(|m| m.as_str().to_owned()) else {
+            return 0;
+        };
+        let skipped =
+            (saved.trouble && policy.skip_trouble_map && !saved.map.eq_ignore_ascii_case(&map))
+                .then(|| saved.map.clone());
+        if let Some(skipped) = &skipped {
+            self.warn(format!(
+                "the server had trouble on {skipped} last time: starting on {map}, the next map"
+            ));
+        }
+        self.emit(EventKind::RotationResumed {
+            map,
+            index,
+            skipped,
+        });
+        index
+    }
+
+    /// A map began: its place in the rotation, looked for from the place after the last map (or from
+    /// where this start began).
+    fn map_started(&mut self, map: &str) {
+        let first = self.view.status.is_none();
+        let from = if first {
+            self.start_index
+                .take()
+                .or_else(|| self.rotation_at.as_ref().map(|r| r.index))
+                .unwrap_or(0)
+        } else {
+            self.rotation_at.as_ref().map_or(0, |r| r.index + 1)
+        };
+        let index = find_index(&self.spec.profile.rotation, map, from);
+        if let Some(index) = index {
+            self.rotation_at = Some(RotationPosition {
+                map: map.to_owned(),
+                index,
+                trouble: false,
+            });
+        }
+        self.emit(EventKind::MapStarted {
+            map: map.to_owned(),
+            index,
+        });
+    }
+
+    /// The server crashed, hung or failed to start: the map it was on (or starting on) is recorded as
+    /// possibly to blame.
+    fn note_trouble(
+        &mut self,
+        cause: TroubleCause,
+        map: Option<String>,
+        map_since: Option<Timestamp>,
+        players: Option<u32>,
+    ) {
+        let now = self.now();
+        let rotation = &self.spec.profile.rotation;
+        let (map, index) = match map.filter(|m| !m.is_empty()) {
+            Some(map) => {
+                let index = self
+                    .rotation_at
+                    .as_ref()
+                    .filter(|r| r.map.eq_ignore_ascii_case(&map))
+                    .map(|r| r.index)
+                    .or_else(|| find_index(rotation, &map, 0));
+                (map, index)
+            }
+            // Not hosting yet: the map it was starting on.
+            None => match self
+                .start_index
+                .and_then(|i| rotation.get(i).map(|m| (m.as_str().to_owned(), Some(i))))
+            {
+                Some(found) => found,
+                None => return,
+            },
+        };
+        if let Some(index) = index {
+            self.rotation_at = Some(RotationPosition {
+                map: map.clone(),
+                index,
+                trouble: true,
+            });
+        }
+        self.emit(EventKind::MapTrouble {
+            map,
+            index,
+            cause,
+            map_seconds: map_since.map(|t| since(now, t).as_secs()),
+            players,
+        });
+    }
+
     async fn attempt_failed(&mut self, attempt: u32, reason: String) {
         self.kill().await;
         self.warn(format!("start attempt {attempt} failed: {reason}"));
@@ -662,6 +775,21 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         let now = self.now();
         let killed = self.killed_for.take();
         let state = self.view.state;
+        let last_status = self.view.status.take();
+        let trouble = match state {
+            ServerState::Stopping => None,
+            ServerState::Starting { .. } if killed.is_none() => Some(TroubleCause::StartFailed),
+            _ => trouble_of(killed),
+        };
+        if let Some(cause) = trouble {
+            let players = last_status.as_ref().map(|s| u32::from(s.num_players));
+            self.note_trouble(
+                cause,
+                last_status.map(|s| s.map),
+                self.view.map_since,
+                players,
+            );
+        }
         self.process = None;
         self.console = None;
         self.view.pid = None;
@@ -847,6 +975,14 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         let started = self.attempt_started.unwrap_or(now);
         if since(now, started) >= self.spec.policy.start_timeout {
             let timeout = self.spec.policy.start_timeout.as_secs();
+            let status = self.view.status.clone();
+            let players = status.as_ref().map(|s| u32::from(s.num_players));
+            self.note_trouble(
+                TroubleCause::StartFailed,
+                status.map(|s| s.map),
+                self.view.map_since,
+                players,
+            );
             self.attempt_failed(attempt, format!("not hosting after {timeout} s"))
                 .await;
         }
@@ -867,6 +1003,15 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
     }
 
     fn record_status(&mut self, now: Timestamp, result: QueryResult) {
+        let new_map = !result.status.map.is_empty()
+            && self
+                .view
+                .status
+                .as_ref()
+                .is_none_or(|previous| !previous.map.eq_ignore_ascii_case(&result.status.map));
+        if new_map {
+            self.map_started(&result.status.map);
+        }
         if let Some(previous) = &self.view.status
             && !previous.map.is_empty()
             && !result.status.map.is_empty()
@@ -1521,4 +1666,15 @@ fn random_admin_pass() -> hd2sm_core::console::Password {
         text.push(char::from(ALL[rng.random_range(0..ALL.len())]));
     }
     hd2sm_core::console::Password::new(text).expect("letters and digits fit a password")
+}
+
+/// The watchdog's reason for ending a server, as map trouble; `None` for a restart someone asked for.
+fn trouble_of(killed: Option<RestartReason>) -> Option<TroubleCause> {
+    match killed {
+        None | Some(RestartReason::Crashed) => Some(TroubleCause::Crashed),
+        Some(RestartReason::Unresponsive) => Some(TroubleCause::Unresponsive),
+        Some(RestartReason::CpuRunaway) => Some(TroubleCause::CpuRunaway),
+        Some(RestartReason::WindowHung) => Some(TroubleCause::WindowHung),
+        Some(RestartReason::Scheduled | RestartReason::Requested | RestartReason::Public) => None,
+    }
 }
