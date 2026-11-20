@@ -32,6 +32,8 @@ pub struct MockServer {
     pub script_at_launch: Option<String>,
     /// What [`DsProcess::coop_limit_lifted`] says: lifted when the launch asked for it.
     pub coop_lifted: Result<bool, String>,
+    /// What [`DsProcess::cdkey_check_skipped`] says: skipped when the launch asked for it.
+    pub cdkey_skipped: Result<bool, String>,
     /// What [`DsProcess::udp_ports`] says: a LAN start script (`domain local`) opens 31567–31568, as the
     /// real server does.
     pub udp_ports: Vec<u16>,
@@ -45,6 +47,7 @@ struct State {
     servers: BTreeMap<u32, MockServer>,
     launch_failures: Vec<HostError>,
     coop_refusal: Option<String>,
+    cdkey_refusal: Option<String>,
     line_handler: Option<LineHandler>,
 }
 
@@ -65,6 +68,11 @@ impl MockHost {
     /// Lifting the co-op limit fails from now on, for `reason` (an unknown build, say).
     pub fn refuse_coop_lift(&self, reason: &str) {
         self.lock().coop_refusal = Some(reason.to_owned());
+    }
+
+    /// Skipping the CD-key check fails from now on, for `reason` (an unknown build, say).
+    pub fn refuse_cdkey_skip(&self, reason: &str) {
+        self.lock().cdkey_refusal = Some(reason.to_owned());
     }
 
     /// The next launch fails with `error`.
@@ -123,6 +131,10 @@ impl DsHost for MockHost {
             (Some(reason), true) => Err(reason.clone()),
             (_, lift) => Ok(lift),
         };
+        let cdkey_skipped = match (&state.cdkey_refusal, request.skip_cdkey_check) {
+            (Some(reason), true) => Err(reason.clone()),
+            (_, skip) => Ok(skip),
+        };
         state.servers.insert(
             pid,
             MockServer {
@@ -144,6 +156,7 @@ impl DsHost for MockHost {
                 script_at_launch: std::fs::read_to_string(request.game_dir.join(START_SCRIPT_FILE))
                     .ok(),
                 coop_lifted,
+                cdkey_skipped,
             },
         );
         Ok(MockProcess {
@@ -228,6 +241,10 @@ impl DsProcess for MockProcess {
 
     fn coop_limit_lifted(&mut self) -> Result<bool, String> {
         self.with(|s| s.coop_lifted.clone())
+    }
+
+    fn cdkey_check_skipped(&mut self) -> Result<bool, String> {
+        self.with(|s| s.cdkey_skipped.clone())
     }
 
     fn udp_ports(&mut self) -> Result<Vec<u16>, HostError> {

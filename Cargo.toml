@@ -24,7 +24,7 @@ default-members = ["crates/hd2sm"]
 # - DirectPlay detection was a false positive, fixed
 version = "0.2.3"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 publish = false
 
