@@ -2,6 +2,60 @@
 //! changing it is `hd2sm setup`'s job ([`crate::setup`]). Off Windows every probe answers "unknown".
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+/// What hd2sm runs on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    /// WINE (`docs/02-plan.md`, Phase 7): its version and, when it says, the host system.
+    Wine {
+        version: String,
+        host: Option<String>,
+    },
+    /// Not Windows: tests and the portable crates on other systems.
+    Other,
+}
+
+impl Platform {
+    pub fn is_wine(&self) -> bool {
+        matches!(self, Self::Wine { .. })
+    }
+
+    /// `Windows`, `WINE 9.0 on Linux 6.8.0`.
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Windows => "Windows".to_owned(),
+            Self::Wine {
+                version,
+                host: Some(host),
+            } => format!("WINE {version} on {host}"),
+            Self::Wine {
+                version,
+                host: None,
+            } => format!("WINE {version}"),
+            Self::Other => "not Windows".to_owned(),
+        }
+    }
+}
+
+/// What hd2sm runs on, found once.
+pub fn platform() -> &'static Platform {
+    static PLATFORM: OnceLock<Platform> = OnceLock::new();
+    PLATFORM.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            match crate::win::system::wine() {
+                Some((version, host)) => Platform::Wine { version, host },
+                None => Platform::Windows,
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Platform::Other
+        }
+    })
+}
 
 /// The Windows session hd2sm runs in. Game servers crash in session 0 (spike S1).
 pub fn session_id() -> Option<u32> {
@@ -15,7 +69,8 @@ pub fn session_id() -> Option<u32> {
     }
 }
 
-/// A `REG_DWORD` under `HKEY_LOCAL_MACHINE`: `Ok(None)` when the key or value does not exist.
+/// A `REG_DWORD` under `HKEY_LOCAL_MACHINE`, in the 32-bit view (the game and DirectPlay are 32-bit):
+/// `Ok(None)` when the key or value does not exist.
 pub fn hklm_dword(key: &str, value: &str) -> Result<Option<u32>, String> {
     #[cfg(windows)]
     {
@@ -28,7 +83,7 @@ pub fn hklm_dword(key: &str, value: &str) -> Result<Option<u32>, String> {
     }
 }
 
-/// Whether a value exists under `HKEY_LOCAL_MACHINE` (its content is not read).
+/// Whether a value exists under `HKEY_LOCAL_MACHINE`, in the 32-bit view (its content is not read).
 pub fn hklm_value_exists(key: &str, value: &str) -> Result<bool, String> {
     #[cfg(windows)]
     {
@@ -87,6 +142,35 @@ fn directplay_state(state: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_platform_is_found() {
+        let platform = platform();
+        if cfg!(windows) {
+            // CI and the development machines are real Windows; under WINE this says so instead.
+            assert!(
+                matches!(platform, Platform::Windows | Platform::Wine { .. }),
+                "{platform:?}"
+            );
+        } else {
+            assert_eq!(platform, &Platform::Other);
+        }
+        assert_eq!(
+            Platform::Wine {
+                version: "9.0".into(),
+                host: Some("Linux 6.8.0".into())
+            }
+            .describe(),
+            "WINE 9.0 on Linux 6.8.0"
+        );
+        assert!(
+            Platform::Wine {
+                version: "9.0".into(),
+                host: None
+            }
+            .is_wine()
+        );
+    }
 
     #[test]
     fn directplay_install_states() {

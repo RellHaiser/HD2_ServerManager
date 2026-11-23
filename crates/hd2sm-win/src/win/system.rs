@@ -1,15 +1,18 @@
 //! Registry reads and the session id, for `probes`; registry writes and the firewall rules' key, for
 //! `setup`.
 
+use std::ffi::{CStr, c_char};
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RRF_RT_ANY, RRF_RT_REG_DWORD, RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegGetValueW,
-    RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6432KEY,
+    RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    RegSetValueExW,
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -27,6 +30,8 @@ fn os_message(code: u32) -> String {
     std::io::Error::from_raw_os_error(code as i32).to_string()
 }
 
+/// A `REG_DWORD` under `HKEY_LOCAL_MACHINE` in the 32-bit view (`WOW6432Node` on 64-bit Windows; the same
+/// key on 32-bit Windows and in a 32-bit WINE prefix).
 pub(crate) fn hklm_dword(key: &str, value: &str) -> Result<Option<u32>, String> {
     let key = wide(key);
     let value = wide(value);
@@ -39,7 +44,7 @@ pub(crate) fn hklm_dword(key: &str, value: &str) -> Result<Option<u32>, String> 
             HKEY_LOCAL_MACHINE,
             key.as_ptr(),
             value.as_ptr(),
-            RRF_RT_REG_DWORD,
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6432KEY,
             ptr::null_mut(),
             (&mut data as *mut u32).cast(),
             &mut size,
@@ -52,6 +57,7 @@ pub(crate) fn hklm_dword(key: &str, value: &str) -> Result<Option<u32>, String> 
     }
 }
 
+/// Whether a value exists under `HKEY_LOCAL_MACHINE`, in the 32-bit view.
 pub(crate) fn hklm_value_exists(key: &str, value: &str) -> Result<bool, String> {
     let key = wide(key);
     let value = wide(value);
@@ -63,7 +69,7 @@ pub(crate) fn hklm_value_exists(key: &str, value: &str) -> Result<bool, String> 
             HKEY_LOCAL_MACHINE,
             key.as_ptr(),
             value.as_ptr(),
-            RRF_RT_ANY,
+            RRF_RT_ANY | RRF_SUBKEY_WOW6432KEY,
             ptr::null_mut(),
             ptr::null_mut(),
             &mut size,
@@ -85,7 +91,8 @@ impl Drop for Key {
     }
 }
 
-/// Sets a `REG_DWORD` under `HKEY_LOCAL_MACHINE`, making the key if needed. Needs an administrator.
+/// Sets a `REG_DWORD` under `HKEY_LOCAL_MACHINE` in the 32-bit view, making the key if needed. Needs an
+/// administrator.
 pub(crate) fn hklm_set_dword(key: &str, value: &str, data: u32) -> Result<(), String> {
     let key = wide(key);
     let value = wide(value);
@@ -99,7 +106,7 @@ pub(crate) fn hklm_set_dword(key: &str, value: &str, data: u32) -> Result<(), St
             0,
             ptr::null(),
             REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
+            KEY_SET_VALUE | KEY_WOW64_32KEY,
             ptr::null(),
             &mut handle,
             ptr::null_mut(),
@@ -202,4 +209,63 @@ pub(crate) fn hklm_strings(key: &str) -> Result<Vec<(String, String)>, String> {
         index += 1;
     }
     Ok(values)
+}
+
+/// A C string from WINE, or `None` for a null pointer.
+///
+/// # Safety
+/// `text` is null or points to a NUL-terminated string that stays valid while it is read.
+unsafe fn wine_text(text: *const c_char) -> Option<String> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: not null, so a NUL-terminated string valid while read (the caller's promise).
+    let text = unsafe { CStr::from_ptr(text) };
+    Some(text.to_string_lossy().into_owned())
+}
+
+/// WINE's version and host system (`Linux 6.8.0`), when this runs under WINE: its `ntdll` exports
+/// `wine_get_version` and `wine_get_host_version`, which Windows' does not.
+pub(crate) fn wine() -> Option<(String, Option<String>)> {
+    let ntdll = wide("ntdll.dll");
+    // SAFETY: the name is NUL-terminated; `ntdll` is loaded in every process and the handle is not freed.
+    let module = unsafe { GetModuleHandleW(ntdll.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: the export name is NUL-terminated ASCII; a missing export gives `None`.
+    let get_version = unsafe { GetProcAddress(module, c"wine_get_version".as_ptr().cast()) }?;
+    // SAFETY: WINE's `const char *wine_get_version(void)` uses the C calling convention, and the
+    // address is that export's.
+    let get_version = unsafe {
+        std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            unsafe extern "C" fn() -> *const c_char,
+        >(get_version)
+    };
+    // SAFETY: a call without arguments; the result is a static string or null.
+    let version = unsafe { wine_text(get_version()) }?;
+    // SAFETY: as above, for `wine_get_host_version`.
+    let host = unsafe { GetProcAddress(module, c"wine_get_host_version".as_ptr().cast()) }
+        .and_then(|get_host| {
+            // SAFETY: WINE's `void wine_get_host_version(const char **sysname, const char **release)`,
+            // C calling convention.
+            let get_host = unsafe {
+                std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "C" fn(*mut *const c_char, *mut *const c_char),
+                >(get_host)
+            };
+            let (mut system, mut release) = (ptr::null(), ptr::null());
+            // SAFETY: both out pointers are valid for writing; WINE fills them with static strings.
+            unsafe { get_host(&mut system, &mut release) };
+            // SAFETY: null or static NUL-terminated strings from WINE.
+            let (system, release) = unsafe { (wine_text(system), wine_text(release)) };
+            match (system, release) {
+                (Some(system), Some(release)) => Some(format!("{system} {release}")),
+                (Some(system), None) => Some(system),
+                _ => None,
+            }
+        });
+    Some((version, host))
 }

@@ -1,13 +1,18 @@
 """Builds the release zip from a release build (docs/02-plan.md, step 6k).
 
-    python tools/release/package.py --target-dir target/release --out dist [--tag v0.1.0]
+    python tools/release/package.py [--arch x64|x86] [--target-dir DIR] --out dist [--tag v0.1.0]
 
-Run from the repository root after `cargo build --release --locked -p hd2sm`. Writes into `--out`:
+Run from the repository root after `cargo build --release --locked -p hd2sm` (for `--arch x86`, with
+`--target i686-pc-windows-msvc`; its programs are in `target/i686-pc-windows-msvc/release`, the default
+`--target-dir` for that arch). Writes into `--out`:
 
-- `hd2sm-<version>-windows-x64.zip` with hd2sm.exe, hd2smw.exe, hd2sm.example.toml, README.md,
-  OPERATOR-GUIDE.md, LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.txt and SHA256SUMS (of the others);
-- `hd2sm-<version>-windows-x64.zip.sha256`;
-- `RELEASE-NOTES.md` for the GitHub release.
+- `hd2sm-<version>-windows-<arch>.zip` with hd2sm.exe, hd2smw.exe, hd2sm.example.toml, README.md,
+  OPERATOR-GUIDE.md, LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-NOTICES.txt, the static maintenance page and
+  SHA256SUMS (of the others);
+- `hd2sm-<version>-windows-<arch>.zip.sha256`;
+- `RELEASE-NOTES.md` for the GitHub release, listing every zip in `--out`.
+
+`x86` is the 32-bit build, for 32-bit WINE prefixes (docs/02-plan.md, Phase 7).
 
 The version is the workspace's (`[workspace.package] version`); with `--tag` the tag must be `v<version>`.
 THIRD-PARTY-NOTICES.txt lists every crate built into hd2sm.exe for Windows (from `cargo metadata`), with
@@ -27,7 +32,7 @@ import tomllib
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-TARGET = "x86_64-pc-windows-msvc"
+TARGETS = {"x64": "x86_64-pc-windows-msvc", "x86": "i686-pc-windows-msvc"}
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|unlicense|authors)", re.IGNORECASE)
 VENDOR = ROOT / "crates" / "hd2sm-web" / "assets" / "vendor"
 
@@ -45,11 +50,11 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
-def shipped_crates() -> list[dict]:
+def shipped_crates(target: str) -> list[dict]:
     """The packages hd2sm.exe is built from on Windows: normal dependencies of the `hd2sm` package,
     transitively, without the workspace's own crates."""
     raw = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", TARGET],
+        ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target],
         cwd=ROOT,
         check=True,
         capture_output=True,
@@ -139,13 +144,25 @@ def notices(crates: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
-def release_notes(version: str, zip_name: str, zip_hash: str) -> str:
+def release_notes(version: str, out: pathlib.Path) -> str:
+    """The notes for every zip packaged into `out` so far."""
+    lines = []
+    for sums in sorted(out.glob("*.zip.sha256")):
+        digest, name = sums.read_text(encoding="utf-8").split()
+        what = (
+            "32-bit, for 32-bit WINE prefixes on Linux (WINE support is still being built)"
+            if "-windows-x86." in name
+            else "64-bit Windows: the one to use on Windows"
+        )
+        lines.append(f"- `{name}`: {what}. SHA-256 `{digest}`")
+    zips = "\n".join(lines)
     return f"""hd2sm {version}: a manager for Hidden & Dangerous 2 dedicated servers on Windows.
 
-Download `{zip_name}`, unpack it into a folder of its own and follow `OPERATOR-GUIDE.md`.
+Download a zip, unpack it into a folder of its own and follow `OPERATOR-GUIDE.md`:
 
-SHA-256 of the zip: `{zip_hash}` (also in `{zip_name}.sha256`; the zip's `SHA256SUMS` covers the files
-inside).
+{zips}
+
+Each SHA-256 is also in the zip's `.sha256` file; the zip's `SHA256SUMS` covers the files inside.
 
 The programs are not code-signed: Windows SmartScreen warns on first start ("Windows protected your PC";
 More info, Run anyway). Check the SHA-256 above first.
@@ -154,7 +171,8 @@ More info, Run anyway). Check the SHA-256 above first.
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--target-dir", default="target/release")
+    parser.add_argument("--arch", choices=sorted(TARGETS), default="x64")
+    parser.add_argument("--target-dir", help="default: target/release, or target/<target>/release for x86")
     parser.add_argument("--out", default="dist")
     parser.add_argument("--tag", help="the git tag being released; must be v<workspace version>")
     args = parser.parse_args()
@@ -163,9 +181,12 @@ def main() -> int:
     if args.tag is not None and args.tag != f"v{version}":
         print(f"tag {args.tag} does not match the workspace version {version} (expected v{version})")
         return 1
-    target = (ROOT / args.target_dir).resolve()
+    target_dir = args.target_dir or (
+        "target/release" if args.arch == "x64" else f"target/{TARGETS[args.arch]}/release"
+    )
+    target = (ROOT / target_dir).resolve()
     out = (ROOT / args.out).resolve()
-    name = f"hd2sm-{version}-windows-x64"
+    name = f"hd2sm-{version}-windows-{args.arch}"
     staging = out / name
     if staging.exists():
         shutil.rmtree(staging)
@@ -188,7 +209,7 @@ def main() -> int:
         dest_path = staging / dest
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, staging / dest)
-    crates = shipped_crates()
+    crates = shipped_crates(TARGETS[args.arch])
     (staging / "THIRD-PARTY-NOTICES.txt").write_text(notices(crates), encoding="utf-8", newline="\n")
 
     names = sorted(
@@ -201,13 +222,11 @@ def main() -> int:
 
     zip_path = out / f"{name}.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for entry in names:
+        for entry in [*names, "SHA256SUMS"]:
             archive.write(staging / entry, f"{name}/{entry}")
     zip_hash = sha256(zip_path)
     (out / f"{name}.zip.sha256").write_text(f"{zip_hash}  {zip_path.name}\n", encoding="utf-8", newline="\n")
-    (out / "RELEASE-NOTES.md").write_text(
-        release_notes(version, zip_path.name, zip_hash), encoding="utf-8", newline="\n"
-    )
+    (out / "RELEASE-NOTES.md").write_text(release_notes(version, out), encoding="utf-8", newline="\n")
     print(f"{zip_path} ({zip_path.stat().st_size // 1024} KiB, {len(crates)} third-party crates)")
     print(f"SHA-256 {zip_hash}")
     return 0

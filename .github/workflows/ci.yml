@@ -22,6 +22,17 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # The 32-bit build (the release's x86 zip, for 32-bit WINE prefixes), with the suite run as 32-bit
+  # programs on 64-bit Windows (docs/02-plan.md, step 7c).
+  test-x86:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+      - run: cargo test --workspace --target i686-pc-windows-msvc
+
   deny:
     runs-on: ubuntu-latest
     steps:

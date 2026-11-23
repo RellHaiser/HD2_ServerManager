@@ -1,7 +1,8 @@
 name: Release
 
-# On a version tag (`v0.1.0`, matching `[workspace.package] version`): test, build, package the zip with
-# tools/release/package.py and attach it to a GitHub release (docs/02-plan.md, step 6k).
+# On a version tag (`v0.1.0`, matching `[workspace.package] version`): test, build the 64-bit and the
+# 32-bit programs, package a zip of each with tools/release/package.py and attach them to a GitHub release
+# (docs/02-plan.md, steps 6k and 7c; the 32-bit zip is for 32-bit WINE prefixes).
 
 on:
   push:
@@ -16,13 +17,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p hd2sm
+      - run: cargo build --release --locked -p hd2sm --target i686-pc-windows-msvc
       - name: Package
         env:
           TAG: ${{ github.ref_name }}
         shell: bash
-        run: python tools/release/package.py --target-dir target/release --out dist --tag "$TAG"
+        run: |
+          python tools/release/package.py --arch x64 --out dist --tag "$TAG"
+          python tools/release/package.py --arch x86 --out dist --tag "$TAG"
       - name: Publish
         env:
           TAG: ${{ github.ref_name }}

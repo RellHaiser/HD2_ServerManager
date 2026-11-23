@@ -22,8 +22,13 @@ use std::path::{Path, PathBuf};
 pub use crate::doctor::GAMESPY_NAMES;
 use crate::doctor::gamespy_mappings;
 
-/// Where DirectPlay looks for its per-program address family (32-bit view).
-pub const DIRECTPLAY_KEY: &str =
+/// Where DirectPlay looks for its per-program address family, under `HKEY_LOCAL_MACHINE` in the 32-bit
+/// registry view (the servers are 32-bit). Read and written through that view, so the same path is right
+/// on 64-bit Windows, 32-bit Windows and in a 32-bit WINE prefix, which has no `WOW6432Node`.
+pub const DIRECTPLAY_KEY: &str = r"SOFTWARE\Microsoft\DirectPlay8\IPAddressFamilySettings";
+
+/// [`DIRECTPLAY_KEY`] as `regedit` shows it on 64-bit Windows, for people setting it by hand.
+pub const DIRECTPLAY_KEY_SHOWN: &str =
     r"SOFTWARE\WOW6432Node\Microsoft\DirectPlay8\IPAddressFamilySettings";
 
 /// The [`DIRECTPLAY_KEY`] value the servers need: IPv4 only. Without it hosting can fail on machines with
@@ -639,12 +644,14 @@ fn directplay_value_step(host: &dyn SetupHost, exe: &str) -> Step {
         Ok(Some(DIRECTPLAY_IPV4)) => State::Done(format!("set ({DIRECTPLAY_IPV4})")),
         Ok(Some(other)) => State::Needed {
             what: format!(
-                "change HKLM\\{DIRECTPLAY_KEY}\\{value} from {other} to {DIRECTPLAY_IPV4}"
+                "change HKLM\\{DIRECTPLAY_KEY_SHOWN}\\{value} from {other} to {DIRECTPLAY_IPV4}"
             ),
             change,
         },
         Ok(None) => State::Needed {
-            what: format!("add the DWORD {value} = {DIRECTPLAY_IPV4} under HKLM\\{DIRECTPLAY_KEY}"),
+            what: format!(
+                "add the DWORD {value} = {DIRECTPLAY_IPV4} under HKLM\\{DIRECTPLAY_KEY_SHOWN}"
+            ),
             change,
         },
         Err(error) => State::Unknown(error),

@@ -11,7 +11,9 @@ use hd2sm_core::host::LAN_PORT;
 use hd2sm_core::instance::{INSTANCE_GAME_DIR, MANIFEST_FILE};
 use hd2sm_core::maplist::parse_mpmaplist;
 use hd2sm_core::model::{ExeKind, ServerId};
-use hd2sm_core::setup::{DIRECTPLAY_IPV4, DIRECTPLAY_KEY, State, Step, directplay_value};
+use hd2sm_core::setup::{
+    DIRECTPLAY_IPV4, DIRECTPLAY_KEY, DIRECTPLAY_KEY_SHOWN, State, Step, directplay_value,
+};
 use hd2sm_core::text::decode_cp1252;
 use hd2sm_store::{ServerRecord, Store};
 use hd2sm_web::tls;
@@ -25,7 +27,9 @@ use crate::config::{AdminTls, Settings};
 /// The fix for whatever `hd2sm setup` takes care of.
 const SETUP_FIX: &str = "hd2sm setup --apply (from an elevated prompt)";
 
-const GAME_KEY: &str = r"SOFTWARE\WOW6432Node\Illusion Softworks\Hidden & Dangerous 2";
+/// The game's key under `HKEY_LOCAL_MACHINE`, in the 32-bit registry view (`WOW6432Node` on 64-bit
+/// Windows; a 32-bit WINE prefix has no such node).
+const GAME_KEY: &str = r"SOFTWARE\Illusion Softworks\Hidden & Dangerous 2";
 
 pub struct HostDoctor {
     settings: Settings,
@@ -52,6 +56,7 @@ impl HostDoctor {
 
     pub async fn checks(&self) -> Vec<Check> {
         let mut checks = Vec::new();
+        checks.push(platform_check());
         checks.push(session_check());
         checks.push(match probes::directplay_installed() {
             Some(true) => Check::new("host", "DirectPlay", Status::Ok, "installed"),
@@ -613,6 +618,36 @@ impl Doctor for HostDoctor {
     }
 }
 
+/// What hd2sm runs on, and as which kind of program. Under WINE the host checks are still Windows' (Phase 7
+/// in `docs/02-plan.md` changes them), so it says so.
+fn platform_check() -> Check {
+    let bits = usize::BITS;
+    match probes::platform() {
+        probes::Platform::Windows => Check::new(
+            "host",
+            "Platform",
+            Status::Ok,
+            format!("Windows, as a {bits}-bit program"),
+        ),
+        platform @ probes::Platform::Wine { .. } => Check::new(
+            "host",
+            "Platform",
+            Status::Warning,
+            format!(
+                "{}, as a {bits}-bit program: support for WINE is being built, and some checks below \
+                 are Windows' and may not apply",
+                platform.describe()
+            ),
+        ),
+        probes::Platform::Other => Check::new(
+            "host",
+            "Platform",
+            Status::Unknown,
+            "not Windows: the game servers cannot run here",
+        ),
+    }
+}
+
 fn session_check() -> Check {
     match probes::session_id() {
         Some(0) => Check::new("host", "Windows session", Status::Problem, "hd2sm runs in session 0 (a service?): the game servers crash there (spike S1)")
@@ -635,7 +670,7 @@ fn directplay_setting(exe: ExeKind) -> Check {
             format!("set to {other}, not 2"),
         )
         .fix(format!(
-            "{SETUP_FIX}, or set HKLM\\{DIRECTPLAY_KEY}\\{name} to the DWORD 2"
+            "{SETUP_FIX}, or set HKLM\\{DIRECTPLAY_KEY_SHOWN}\\{name} to the DWORD 2"
         )),
         Ok(None) => Check::new(
             "host",
@@ -644,7 +679,7 @@ fn directplay_setting(exe: ExeKind) -> Check {
             "missing: hosting may fail on machines with IPv6",
         )
         .fix(format!(
-            "{SETUP_FIX}, or add the DWORD {name} = 2 under HKLM\\{DIRECTPLAY_KEY}"
+            "{SETUP_FIX}, or add the DWORD {name} = 2 under HKLM\\{DIRECTPLAY_KEY_SHOWN}"
         )),
         Err(error) => Check::new("host", &label, Status::Unknown, error),
     }
