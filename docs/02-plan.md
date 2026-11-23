@@ -1165,17 +1165,17 @@ Phases 2 and 4 are independent once Phase 1 is in, and could be developed in par
 
 ### Phase 7 — Running under 32-bit WINE (M–L, planned 2026-11-22)
 
-hd2sm and its servers on a Linux host, in a 32-bit WINE prefix (`WINEARCH=win32`). Asked for by the owner;
-worked on in the branch `wine-support`, merged into `main` only once the acceptance (7h) passes.
+hd2sm and its servers on a Linux host, in a 32-bit WINE prefix (`WINEARCH=win32`). Asked for by the owner
+for the admin of another community's servers, who already hosts them under WINE. Worked on in the branch
+`wine-support`, and merged into `main` only once the acceptance (7h) passes.
 
 What is known before starting:
 - **hd2sm builds as 32-bit with no change.** `cargo build --release --target i686-pc-windows-msvc` builds
   both programs, and the whole suite passes when run as 32-bit programs on 64-bit Windows: 424 passed,
   checked 2026-11-16. A 32-bit prefix cannot run the 64-bit release, so a 32-bit build is the first need.
-- **The game server is the real unknown.** Nobody has checked whether `HD2DS_SabreSquadron.exe` hosts under
-  WINE. WINE's own DirectPlay 8 (`dpnet`) has long been incomplete for hosting. The usual way round it is
-  Microsoft's DirectPlay files installed with winetricks (`directplay`), a download that needs the owner's
-  agreement. If the server cannot host, the phase stops after 7a.
+- **The game server hosts under WINE with Microsoft's DirectPlay**, installed with winetricks (`directplay`),
+  by report (2026-11-23): another community's admin runs his servers that way. The WINE version and
+  distribution he uses are not known yet. WINE's own DirectPlay is not expected to host.
 - **What assumes real Windows**, found by reading the code:
 
 | Area | Now | Under WINE |
@@ -1204,22 +1204,25 @@ Steps:
 
 | Step | Contents | State |
 |---|---|---|
-| 7a Spike W1: the server under WINE (owner, Linux) | Without hd2sm: a 32-bit prefix, the game installed (CD key in the prefix's registry), the server started with a hand-written start script (`-cmd -exec`). Checks: it hosts; it answers the status query; with `/etc/hosts` pointing the GameSpy names at the master, it is listed; a player joins and plays a map; `quit` typed into its window stops it. First with WINE's own DirectPlay, then (with the owner's agreement to the download) with Microsoft's through winetricks. Written up in `05-spikes.md` as W1, with the WINE version, the distribution and which DirectPlay worked. **No go: the phase stops here.** | planned |
-| 7b Spike W2: hd2sm's Windows calls under WINE | The 32-bit test programs (built on Windows: `cargo test --no-run --target i686-pc-windows-msvc`) and a 32-bit fake-ds, copied to the Linux box and run under WINE; then `hd2sm doctor` and `hd2sm run` with fake-ds. For each row of the table above marked "to check": works, fails, or works differently, with the error. The result fixes what 7f has to do. | planned |
+| 7a Spike W1: the server under WINE | **Settled by report** (2026-11-23): the server hosts in a WINE prefix with Microsoft's DirectPlay installed through winetricks, and players join; another community's admin hosts his servers so. Not seen by us; the WINE version and distribution are to be asked for. 7b on a Linux machine also starts the server by hand first, which confirms it, and records `quit` typed into its window. | settled by report |
+| 7b Spike W2: hd2sm's Windows calls under WINE | Needs a Linux machine: the owner's when prepared, or the WINE admin's. Ubuntu or Linux Mint, a 32-bit prefix, Microsoft's DirectPlay through winetricks. First the server alone (as W1), then the 32-bit test programs (built on Windows: `cargo test --no-run --target i686-pc-windows-msvc`) and a 32-bit fake-ds, copied to the Linux box and run under WINE; then `hd2sm doctor` and `hd2sm run` with fake-ds. For each row of the table above marked "to check": works, fails, or works differently, with the error. The result fixes what 7f has to do. | planned |
 | 7c Platform and the 32-bit build | `probes::platform()`: Windows, or WINE with its version and host system (`wine_get_version` and `wine_get_host_version` from `ntdll`, looked up by name). Registry values read and written through the plain `SOFTWARE\…` path with `KEY_WOW64_32KEY`, which is right on 64-bit Windows, 32-bit Windows and WINE alike (the stored `IPAddressFamilySettings` path in doctor and setup follows). The release workflow builds `i686-pc-windows-msvc` as well, and `package.py` makes a second zip, `hd2sm-<version>-windows-x86.zip`. CI builds the 32-bit target and runs the suite as 32-bit on the Windows runner. | planned |
-| 7d Doctor and setup in WINE mode | Under WINE: no session check; a display check (a window can be made and found); DirectPlay is checked by what W1 found to work (the built-in or Microsoft's DLLs in the prefix), never by PowerShell; the GameSpy check reads `Z:\etc\hosts`, and setup prints the `/etc/hosts` lines to add with root, not editing either file; firewall rules are "not on WINE" and doctor lists the ports to open in the Linux firewall; folder permissions are left to Unix modes, and setup prints the `chmod` to run. The base and mod protection falls back to the read-only attribute (the Unix write bit, shared by links) when the deny entry cannot be set. Each step stays one of the `SetupHost` steps, tested with the in-memory host in a WINE variant. | planned |
+| 7d Doctor and setup in WINE mode | Under WINE: no session check; a display check (a window can be made and found); DirectPlay is checked as winetricks leaves it, never by PowerShell: Microsoft's `dpnet.dll` in the prefix's `system32`, and `native` for `dpnet` (and `dplayx`) under `HKCU\Software\Wine\DllOverrides`, with the fix `winetricks directplay`; the GameSpy check reads `Z:\etc\hosts`, and setup prints the `/etc/hosts` lines to add with root, not editing either file; firewall rules are "not on WINE" and doctor lists the ports to open in the Linux firewall; folder permissions are left to Unix modes, and setup prints the `chmod` to run. The base and mod protection falls back to the read-only attribute (the Unix write bit, shared by links) when the deny entry cannot be set. Each step stays one of the `SetupHost` steps, tested with the in-memory host in a WINE variant. | planned |
 | 7e Start with the machine on WINE | `hd2sm autostart install` under WINE writes (or with `--dry-run` prints) a systemd user unit that runs `wine hd2smw.exe --config "…" run` with the prefix and display in its environment, and an Xvfb unit when no display is configured. It says to run `loginctl enable-linger` so the units start without a sign-in. `status` reads `systemctl --user` through `Z:` paths where it can, else says to check it by hand. `hd2sm stop` stays the clean stop. | planned |
 | 7f File handling and the rest from W2 | Whatever W2 found failing, fixed behind the platform check: for example deleting read-only links without the extended disposition flags, hard-link detection when the volume flag is missing, sealing secrets if DPAPI misbehaves, LAN-server detection if the UDP table has no process ids. Each with a test that runs on Windows and, where it can, under WINE. | planned |
 | 7g Operator guide: Linux with WINE | A section of `07-operator-guide.md`: packages (WINE, winetricks if W1 needs it, Xvfb), the prefix, installing the game, DirectPlay, the `/etc/hosts` lines, the firewall ports, Unix permissions and a dedicated user, the systemd units, what differs from Windows and what is not supported. | planned |
 | 7h Acceptance (owner, Linux) | The *done when* list on the owner's Linux machine, from the 32-bit release zip, written up in `04-live-check.md`. The Windows acceptance checks from 6l that touch changed code are run again on Windows. | planned |
 
-Decisions for the owner before 7a:
-- the Linux distribution and WINE version to support (one, to begin with);
-- headless with Xvfb, or a desktop session;
-- whether Microsoft's DirectPlay may be downloaded through winetricks if WINE's own does not host;
-- whether native 32-bit Windows is also a target (7c makes it work on the way);
-- whether CI should also run the suite under WINE (a Linux job running the test programs built by the
-  Windows job), or W2 and 7h on the owner's machine are enough.
+Decided by the owner (2026-11-23):
+- **Distribution:** Ubuntu or Linux Mint (Ubuntu-based) first. The WINE version is open until 7b; the
+  guide names the one tested, and the versions the other admin reports.
+- **Display:** both headless (Xvfb) and a desktop session are supported.
+- **DirectPlay:** Microsoft's, through winetricks, may be downloaded; the guide tells operators to do so.
+- **32-bit Windows:** not a target. 7c's changes are expected to make it work, but it is not tested.
+- **CI:** no WINE job for now. W2 (7b) and the acceptance (7h) run on a Linux machine by hand.
+
+Order: 7c, 7d (except what needs W2), 7e and 7g can be done on Windows before a Linux machine is ready;
+7b, 7f and 7h need one.
 
 ---
 
@@ -1238,7 +1241,7 @@ Decisions for the owner before 7a:
 | Public actions used for griefing | Map cycling, restart spam | Strict gates, cooldowns, per-IP limits, per-server toggles, audit + admin events |
 | Reference code creeping in during implementation | Licence contamination (GPL-3.0) | Reimplementation rules (§3.3); review new modules against them |
 | DirectPlay removed from future Windows | DS stops working | Out of the manager's control; `doctor` reports it clearly |
-| The server does not host under WINE's DirectPlay, or only with Microsoft's DLLs (Phase 7) | No Linux hosting, or a download each operator must agree to | Spike W1 settles it before any code; Phase 7 stops on a no-go |
+| The server hosts under WINE only with Microsoft's DirectPlay DLLs (Phase 7) | Each operator downloads them through winetricks; WINE updates could break hosting | Reported working (W1); the guide says how to install them and names the WINE versions tried; doctor checks they are in the prefix |
 
 ---
 
