@@ -192,19 +192,22 @@ fn prefix_of(drive_c: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Under WINE, the Linux user's home folder (`$HOME`, which WINE passes on from Linux).
+/// Under WINE, the Linux user's home folder. WINE passes Linux's `HOME` on as `WINEHOME` (as it does
+/// `PATH`, `TEMP` and `TMP`); the WINE admin's trial found no `HOME` (7f). `HOME` is tried after it.
 pub fn linux_home() -> Option<String> {
     if !platform().is_wine() {
         return None;
     }
-    std::env::var("HOME")
-        .ok()
-        .filter(|home| home.starts_with('/'))
+    ["WINEHOME", "HOME"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|home| home.starts_with('/'))
 }
 
 /// Under WINE, whether Microsoft's DirectPlay is in the prefix, as `winetricks directplay` leaves it: a
 /// real `dpnet.dll` in `system32` (not WINE's stand-in) and WINE told to use it (`native` for `dpnet`
-/// under `HKCU\Software\Wine\DllOverrides`). WINE's own DirectPlay cannot host the servers (W1).
+/// under `HKCU\Software\Wine\DllOverrides`, which winetricks names `*dpnet`). WINE's own DirectPlay
+/// cannot host the servers (W1).
 fn wine_directplay() -> Option<bool> {
     let dll = windows_dir()?.join(r"system32\dpnet.dll");
     let microsofts = match std::fs::read(&dll) {
@@ -212,14 +215,28 @@ fn wine_directplay() -> Option<bool> {
         Err(_) => false,
     };
     #[cfg(windows)]
-    let overridden = match crate::win::system::hkcu_string(r"Software\Wine\DllOverrides", "dpnet") {
-        Ok(value) => value.as_deref().is_some_and(prefers_native),
-        Err(_) => return None,
+    let overridden = {
+        let mut native = false;
+        for name in DPNET_OVERRIDES {
+            match crate::win::system::hkcu_string(r"Software\Wine\DllOverrides", name) {
+                Ok(Some(value)) => {
+                    native = prefers_native(&value);
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => return None,
+            }
+        }
+        native
     };
     #[cfg(not(windows))]
     let overridden = false;
     Some(microsofts && overridden)
 }
+
+/// The names a `DllOverrides` entry for `dpnet.dll` may have: `*dpnet`, as winetricks writes it, or
+/// `dpnet`, as winecfg does. The first found counts.
+const DPNET_OVERRIDES: [&str; 2] = ["*dpnet", "dpnet"];
 
 /// WINE's own DLLs in a prefix's `system32` are stand-ins that say so.
 fn is_wine_stand_in(bytes: &[u8]) -> bool {
