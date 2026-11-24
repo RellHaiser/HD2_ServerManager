@@ -128,6 +128,29 @@ pub fn unix_path(path: &std::path::Path) -> Option<String> {
     }
 }
 
+/// Under WINE, the prefix (`WINEPREFIX`): the Linux folder above `C:`'s `drive_c`.
+pub fn wine_prefix() -> Option<String> {
+    let drive = unix_path(std::path::Path::new("C:\\"))?;
+    prefix_of(&drive)
+}
+
+fn prefix_of(drive_c: &str) -> Option<String> {
+    drive_c
+        .trim_end_matches('/')
+        .strip_suffix("/drive_c")
+        .map(str::to_owned)
+}
+
+/// Under WINE, the Linux user's home folder (`$HOME`, which WINE passes on from Linux).
+pub fn linux_home() -> Option<String> {
+    if !platform().is_wine() {
+        return None;
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|home| home.starts_with('/'))
+}
+
 /// Under WINE, whether Microsoft's DirectPlay is in the prefix, as `winetricks directplay` leaves it: a
 /// real `dpnet.dll` in `system32` (not WINE's stand-in) and WINE told to use it (`native` for `dpnet`
 /// under `HKCU\Software\Wine\DllOverrides`). WINE's own DirectPlay cannot host the servers (W1).
@@ -200,6 +223,15 @@ fn directplay_state(state: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wine_prefix_from_its_c_drive() {
+        assert_eq!(
+            prefix_of("/home/op/.wine-hd2/drive_c/").as_deref(),
+            Some("/home/op/.wine-hd2")
+        );
+        assert_eq!(prefix_of("/mnt/c"), None);
+    }
 
     #[test]
     fn microsofts_directplay_under_wine() {

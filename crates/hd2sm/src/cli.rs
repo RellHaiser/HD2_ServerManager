@@ -354,9 +354,14 @@ pub enum AutostartCommand {
         /// no password is stored. Another account than your own needs an elevated prompt.
         #[arg(long)]
         user: Option<String>,
-        /// Only show the task definition and whether Task Scheduler accepts it.
+        /// Only show the task definition and whether Task Scheduler accepts it (under WINE: the systemd
+        /// units and the commands to run).
         #[arg(long)]
         dry_run: bool,
+        /// Under WINE on a Linux machine without a desktop: a headless screen (Xvfb) for the servers, in a
+        /// unit of its own, started with the machine.
+        #[arg(long)]
+        xvfb: bool,
     },
     /// Remove the task (a running hd2sm keeps running: `hd2sm stop` stops it).
     Remove,
@@ -544,7 +549,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             cli.command,
-            Command::Autostart(AutostartCommand::Install { user: Some(ref u), dry_run: true }) if u == "hd2sm"
+            Command::Autostart(AutostartCommand::Install { user: Some(ref u), dry_run: true, xvfb: false }) if u == "hd2sm"
         ));
         for sub in ["status", "remove", "start"] {
             assert!(

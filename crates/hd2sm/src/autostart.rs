@@ -1,6 +1,8 @@
 //! `hd2sm autostart status|install|remove|start` (`docs/02-plan.md` §14, step 6i): the Scheduled Task that
 //! starts `hd2sm run` when the account logs on ([`hd2sm_win::autostart`]). `hd2sm stop` ends a running
-//! one cleanly.
+//! one cleanly. Under WINE, systemd user units instead ([`wine`], step 7e).
+
+mod wine;
 
 use std::path::{Path, PathBuf};
 
@@ -37,9 +39,23 @@ async fn blocking<T: Send + 'static>(
 }
 
 pub async fn run(settings: &Settings, command: AutostartCommand) -> anyhow::Result<()> {
+    if hd2sm_win::probes::platform().is_wine() {
+        return wine::run(settings, command).await;
+    }
     match command {
         AutostartCommand::Status => status(settings).await,
-        AutostartCommand::Install { user, dry_run } => install(settings, user, dry_run).await,
+        AutostartCommand::Install {
+            user,
+            dry_run,
+            xvfb,
+        } => {
+            if xvfb {
+                bail!(
+                    "--xvfb is for WINE on Linux: on Windows the servers use the account's desktop"
+                );
+            }
+            install(settings, user, dry_run).await
+        }
         AutostartCommand::Remove => remove(settings).await,
         AutostartCommand::Start => {
             if blocking(autostart::status).await?.is_none() {
@@ -179,6 +195,9 @@ async fn audit(settings: &Settings, action: &str, detail: serde_json::Value) {
 
 /// The doctor check: whether this install starts at logon.
 pub async fn check(settings: &Settings) -> Check {
+    if hd2sm_win::probes::platform().is_wine() {
+        return wine::check(settings).await;
+    }
     let name = "Start at logon";
     let task = blocking(autostart::status).await;
     let here = launcher().map(|launcher| (launcher, config_file(settings)));

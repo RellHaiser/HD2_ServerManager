@@ -248,9 +248,238 @@ pub fn start() -> Result<(), String> {
     task_script(START, None).map(drop)
 }
 
+// ---------------------------------------------------------------------------------------------------
+// Under WINE: systemd user units (`docs/02-plan.md`, step 7e)
+
+/// The unit that runs hd2sm under WINE.
+pub const UNIT: &str = "hd2sm.service";
+
+/// The unit for a headless screen (Xvfb), when there is no desktop session.
+pub const XVFB_UNIT: &str = "hd2sm-xvfb.service";
+
+/// Where the game servers' windows are shown under WINE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Screen {
+    /// The desktop session's display (`:0`): the unit starts when the user signs in.
+    Desktop(String),
+    /// A headless X server of hd2sm's own (`Xvfb :99`), in [`XVFB_UNIT`]; with lingering it starts with the
+    /// machine.
+    Xvfb(u32),
+}
+
+/// What the systemd units run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemdSpec {
+    /// The Linux path of `hd2smw.exe`.
+    pub launcher: String,
+    /// The Linux path of `hd2sm.exe` (for `hd2sm stop`).
+    pub program: String,
+    /// The config file as hd2sm reads it (a Windows path).
+    pub config: String,
+    /// `WINEPREFIX`, when known.
+    pub prefix: Option<String>,
+    pub screen: Screen,
+}
+
+/// One argument as systemd reads `Exec…` and `Environment=` lines: in double quotes, with `\` and `"`
+/// escaped, `%` (specifiers) and `$` (variables) doubled.
+fn systemd_quote(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            '$' => out.push_str("$$"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The unit files, by name.
+pub fn systemd_units(spec: &SystemdSpec) -> Vec<(&'static str, String)> {
+    let display = match &spec.screen {
+        Screen::Desktop(display) => display.clone(),
+        Screen::Xvfb(number) => format!(":{number}"),
+    };
+    let mut environment = Vec::new();
+    if let Some(prefix) = &spec.prefix {
+        environment.push(systemd_quote(&format!("WINEPREFIX={prefix}")));
+    }
+    environment.push(systemd_quote("WINEDEBUG=-all"));
+    environment.push(systemd_quote(&format!("DISPLAY={display}")));
+    let (after, requires) = match &spec.screen {
+        Screen::Xvfb(_) => (
+            format!("After={XVFB_UNIT}\n"),
+            format!("Requires={XVFB_UNIT}\n"),
+        ),
+        Screen::Desktop(_) => (String::new(), String::new()),
+    };
+    let config = systemd_quote(&spec.config);
+    let main = format!(
+        "# Made by `hd2sm autostart install`; `hd2sm autostart remove` says how to take it away.
+[Unit]
+Description=hd2sm, the Hidden & Dangerous 2 server manager, under WINE
+{after}{requires}
+[Service]
+Type=simple
+Environment={environment}
+ExecStart=/usr/bin/env wine {launcher} --config {config} run
+# A clean stop, as `hd2sm stop`: the game servers keep running and the next start takes them over, so
+# only hd2sm's own process is stopped.
+ExecStop=/usr/bin/env wine {program} --config {config} stop
+KillMode=process
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+",
+        environment = environment.join(" "),
+        launcher = systemd_quote(&spec.launcher),
+        program = systemd_quote(&spec.program),
+    );
+    let mut units = vec![(UNIT, main)];
+    if let Screen::Xvfb(number) = spec.screen {
+        units.push((
+            XVFB_UNIT,
+            format!(
+                "# Made by `hd2sm autostart install --xvfb`: a screen for the game servers' windows.
+[Unit]
+Description=A headless screen for hd2sm's game servers (Xvfb :{number})
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/Xvfb :{number} -screen 0 1024x768x16 -nolisten tcp
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+"
+            ),
+        ));
+    }
+    units
+}
+
+/// The commands to run on Linux after the units are written.
+pub fn systemd_next_steps(screen: &Screen) -> Vec<String> {
+    let mut steps = vec![
+        "systemctl --user daemon-reload".to_owned(),
+        format!("systemctl --user enable --now {UNIT}"),
+    ];
+    if let Screen::Xvfb(_) = screen {
+        steps.push(
+            "sudo loginctl enable-linger \"$USER\"   # so the units start with the machine, without a sign-in"
+                .to_owned(),
+        );
+    }
+    steps
+}
+
+/// The commands that take the units away again.
+pub fn systemd_removal(units_dir: &str) -> Vec<String> {
+    vec![
+        format!("systemctl --user disable --now {UNIT} {XVFB_UNIT}"),
+        format!("rm -f '{units_dir}/{UNIT}' '{units_dir}/{XVFB_UNIT}'"),
+        "systemctl --user daemon-reload".to_owned(),
+    ]
+}
+
+/// The user's systemd unit folder, as Linux and as WINE (`Z:`) name it, from `$HOME`.
+pub fn units_dir(home: &str) -> (String, PathBuf) {
+    let unix = format!("{}/.config/systemd/user", home.trim_end_matches('/'));
+    let windows = PathBuf::from(format!("Z:{}", unix.replace('/', "\\")));
+    (unix, windows)
+}
+
+/// Whether a written unit runs this install: this launcher with this config file.
+pub fn unit_runs(unit: &str, spec: &SystemdSpec) -> bool {
+    unit.lines().any(|line| {
+        line.starts_with("ExecStart=")
+            && line.contains(&systemd_quote(&spec.launcher))
+            && line.contains(&systemd_quote(&spec.config))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wine_spec(screen: Screen) -> SystemdSpec {
+        SystemdSpec {
+            launcher: "/home/op/hd2 sm/hd2smw.exe".to_owned(),
+            program: "/home/op/hd2 sm/hd2sm.exe".to_owned(),
+            config: r"C:\hd2sm\100%\hd2sm.toml".to_owned(),
+            prefix: Some("/home/op/.wine-hd2".to_owned()),
+            screen,
+        }
+    }
+
+    #[test]
+    fn systemd_units_under_wine() {
+        let units = systemd_units(&wine_spec(Screen::Desktop(":0".to_owned())));
+        assert_eq!(units.len(), 1, "no Xvfb unit with a desktop");
+        let (name, unit) = &units[0];
+        assert_eq!(*name, UNIT);
+        for expected in [
+            r#"Environment="WINEPREFIX=/home/op/.wine-hd2" "WINEDEBUG=-all" "DISPLAY=:0""#,
+            r#"ExecStart=/usr/bin/env wine "/home/op/hd2 sm/hd2smw.exe" --config "C:\\hd2sm\\100%%\\hd2sm.toml" run"#,
+            r#"ExecStop=/usr/bin/env wine "/home/op/hd2 sm/hd2sm.exe" --config "C:\\hd2sm\\100%%\\hd2sm.toml" stop"#,
+            "KillMode=process",
+            "Restart=on-failure",
+            "WantedBy=default.target",
+        ] {
+            assert!(unit.contains(expected), "{expected} not in\n{unit}");
+        }
+        assert!(!unit.contains("Requires="));
+        assert!(unit_runs(
+            unit,
+            &wine_spec(Screen::Desktop(":0".to_owned()))
+        ));
+        let elsewhere = SystemdSpec {
+            config: r"C:\other\hd2sm.toml".to_owned(),
+            ..wine_spec(Screen::Desktop(":0".to_owned()))
+        };
+        assert!(!unit_runs(unit, &elsewhere));
+
+        let headless = systemd_units(&wine_spec(Screen::Xvfb(99)));
+        assert_eq!(
+            headless.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            [UNIT, XVFB_UNIT]
+        );
+        assert!(headless[0].1.contains("\"DISPLAY=:99\""));
+        assert!(headless[0].1.contains("Requires=hd2sm-xvfb.service"));
+        assert!(
+            headless[1]
+                .1
+                .contains("ExecStart=/usr/bin/Xvfb :99 -screen 0 1024x768x16 -nolisten tcp")
+        );
+        assert_eq!(systemd_quote("a$b\"c"), r#""a$$b\"c""#);
+    }
+
+    #[test]
+    fn systemd_commands_and_folders() {
+        assert_eq!(
+            systemd_next_steps(&Screen::Desktop(":0".to_owned())),
+            [
+                "systemctl --user daemon-reload",
+                "systemctl --user enable --now hd2sm.service"
+            ]
+        );
+        assert!(
+            systemd_next_steps(&Screen::Xvfb(99))[2].starts_with("sudo loginctl enable-linger")
+        );
+        let (unix, windows) = units_dir("/home/op/");
+        assert_eq!(unix, "/home/op/.config/systemd/user");
+        assert_eq!(windows, PathBuf::from(r"Z:\home\op\.config\systemd\user"));
+        assert_eq!(
+            systemd_removal(&unix)[1],
+            "rm -f '/home/op/.config/systemd/user/hd2sm.service' '/home/op/.config/systemd/user/hd2sm-xvfb.service'"
+        );
+    }
 
     fn spec() -> TaskSpec {
         TaskSpec {
