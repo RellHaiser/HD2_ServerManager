@@ -24,12 +24,14 @@ PowerShell window in hd2sm's folder.
 - [14. Troubleshooting](#14-troubleshooting)
 - [15. Security notes](#15-security-notes)
 - [16. What has been tried on a real server](#16-what-has-been-tried-on-a-real-server)
+- [17. Linux with WINE](#17-linux-with-wine)
 
 ---
 
 ## 1. What you need
 
-- **Windows 10 (1809 or later) or Windows Server 2019 or later, 64-bit.**
+- **Windows 10 (1809 or later) or Windows Server 2019 or later, 64-bit.** On Linux, hd2sm and the
+  servers can run in a 32-bit WINE prefix instead; section 17 says how, and what is different.
 - **The game's dedicated server**, `HD2DS_SabreSquadron.exe`, the Sabre Squadron build. hd2sm recognises
   the 2004 build; others run, but without reading players' addresses. Install the game the usual way:
   the server reads the CD key from the registry at start.
@@ -489,4 +491,169 @@ crashes). `hd2sm setup --apply` also wrote the GameSpy hosts entries there.
 - the autostart task at a real sign-in, and an auto-logon session that stays locked;
 - a release built by the release workflow;
 - a real Prometheus;
-- the public or admin site reached from the internet.
+- the public or admin site reached from the internet;
+- anything under WINE on Linux (section 17).
+
+## 17. Linux with WINE
+
+The game server runs on Linux in a 32-bit WINE prefix with Microsoft's DirectPlay, and players can join
+it: an admin of another community hosts his servers this way. hd2sm's 32-bit build runs in the same prefix
+and manages them.
+
+> **Not tried yet.** Everything in this section was written and tested on Windows. Nobody has run hd2sm
+> under WINE yet. It is still to be tried on Ubuntu and Linux Mint, and this section will change with what
+> that finds. Report anything that does not work as written here.
+
+The rest of this guide still applies; this section only covers what is different. Commands in `bash`
+blocks are typed in a Linux terminal, as hd2sm's Linux user unless they start with `sudo`.
+
+### 17.1 What you need
+
+- **Ubuntu or Linux Mint** (others should work but have not been planned for), with systemd.
+- **WINE with 32-bit support, winetricks, and Xvfb** if the computer has no desktop:
+
+  ```bash
+  sudo dpkg --add-architecture i386
+  sudo apt update
+  sudo apt install wine wine32 winetricks xvfb
+  ```
+
+- **`hd2sm-<version>-windows-x86.zip`**, the 32-bit build. The x64 zip needs a 64-bit prefix and is not
+  for WINE.
+- **A Linux user of its own** for hd2sm and the servers, for example `hd2sm`, that is not an
+  administrator (not in the `sudo` group):
+
+  ```bash
+  sudo adduser --disabled-password hd2sm
+  ```
+
+### 17.2 The prefix, the game and DirectPlay
+
+As hd2sm's user, make a 32-bit prefix. Everything below uses `~/.wine-hd2`; any folder works if every
+command uses the same one.
+
+```bash
+export WINEPREFIX=~/.wine-hd2 WINEARCH=win32
+wineboot --init
+winetricks directplay
+```
+
+`winetricks directplay` downloads Microsoft's DirectPlay into the prefix and tells WINE to prefer it.
+WINE's own DirectPlay cannot host the servers. Run it again if a WINE update replaces it: `hd2sm doctor`
+says when it is missing.
+
+Install the game into the prefix the usual way, with its installer (`wine <installer>.exe`). The server
+reads the CD key from the prefix's registry at start, and `hd2sm doctor` checks it.
+
+Unpack hd2sm inside the prefix, for example to `~/.wine-hd2/drive_c/hd2sm`, which WINE calls `C:\hd2sm`.
+Keep the game, hd2sm and its folders on the same Linux file system. Copy `hd2sm.example.toml` to
+`hd2sm.toml` there as in section 2, and give hd2sm's commands the config file in WINE's terms:
+
+```bash
+cd ~/.wine-hd2/drive_c/hd2sm
+wine hd2sm.exe --config 'C:\hd2sm\hd2sm.toml' doctor
+```
+
+The examples below leave out `--config` for short.
+
+### 17.3 `hd2sm setup` under WINE
+
+`hd2sm setup` lists the same steps as on Windows. Under WINE, hd2sm can only make the registry changes,
+which are in the prefix. `--apply` needs no administrator. Two states are new:
+- `by hand`: hd2sm checked it, it is wrong, and only you can put it right;
+- `outside`: WINE cannot check it.
+
+`--apply` does neither, and doctor shows `outside` steps as not checked.
+
+| Step | Under WINE |
+|---|---|
+| DirectPlay | `ok` when Microsoft's DirectPlay is in the prefix, else `by hand`: run `winetricks directplay` |
+| DirectPlay IPv4 setting | set in the prefix's registry by `--apply`, as on Windows |
+| GameSpy names | WINE looks names up through Linux. When `/etc/hosts` lacks them, `by hand` gives the line to add as root (`sudo nano /etc/hosts`). |
+| Firewall rules | `outside`: setup lists each server's UDP ports and the sites' TCP ports, with the `ufw` commands that let them in |
+| Folder permissions | `outside`: WINE does not enforce Windows permissions. Setup gives a `chmod -R go-rwx '…'` for each folder's Linux path, so only hd2sm's user can read the folders. The servers write their join password there. |
+
+The firewall commands look like this, for a server on game port 11001 and an admin site open beyond
+this computer on 8443:
+
+```bash
+sudo ufw allow 11001:11004/udp
+sudo ufw allow 8443/tcp
+```
+
+Run `hd2sm setup` again after adding servers or changing ports, and do what it lists. hd2sm cannot remove
+old `ufw` rules for you.
+
+### 17.4 A screen for the servers
+
+The game servers open windows, so they need an X display. hd2sm's doctor has a Display check in place
+of the Windows session check:
+- **On a desktop**, run hd2sm from a terminal in the desktop session.
+- **Without a desktop**, give the servers a virtual screen with Xvfb. The units in 17.5 can run one,
+  or by hand:
+
+  ```bash
+  xvfb-run -a wine hd2sm.exe run
+  ```
+
+### 17.5 Start with the machine: systemd
+
+Instead of the Scheduled Task, `hd2sm autostart install` writes systemd user units to
+`~/.config/systemd/user`:
+- `hd2sm.service`, which runs `wine hd2smw.exe --config "…" run` with the prefix and the display set;
+- with `--xvfb`, also `hd2sm-xvfb.service`, a virtual screen on display `:99`.
+
+On a desktop, from a terminal in the desktop session:
+
+```bash
+wine hd2sm.exe autostart install
+```
+
+Without a desktop:
+
+```bash
+wine hd2sm.exe autostart install --xvfb
+```
+
+hd2sm cannot run Linux commands from inside WINE. So it prints the commands to run next:
+- `systemctl --user daemon-reload`;
+- `systemctl --user enable --now hd2sm.service`;
+- with `--xvfb`, also `sudo loginctl enable-linger "$USER"`, so the units start at boot without anyone
+  signing in. Run that one from an account in the `sudo` group, with hd2sm's user name in place of
+  `$USER`.
+
+Without a sign-in, hd2sm's user has no session for `systemctl --user`. To run it as that user, once
+lingering is on, use `sudo machinectl shell hd2sm@` (from the `systemd-container` package). `sudo -u`
+does not give one.
+
+Other commands:
+- `autostart install --dry-run` prints the units without writing them;
+- `autostart status` says whether the unit runs this install and config file. Whether it is enabled:
+  `systemctl --user status hd2sm.service`;
+- `autostart remove` and `autostart start` print the `systemctl` commands to run;
+- `systemctl --user stop hd2sm.service` runs `hd2sm stop`. As on Windows, the game servers keep running
+  and the next start takes them over. If hd2sm itself fails, systemd starts it again after 30 s.
+
+On a desktop, the unit starts when hd2sm's user signs in, and uses that session's display.
+
+### 17.6 What is different from Windows
+
+- **Folder permissions and protected base installs** are Linux's, set with `chmod` (17.3). hd2sm still
+  marks base installs and the mod library read-only, which guards against mistakes, not against another
+  user. Use the computer for the game servers only, and keep other Linux users out of hd2sm's folders.
+- **Firewall and hosts file** are Linux's. hd2sm says what to do but cannot do it.
+- **No auto-logon or screen lock.** Lingering and Xvfb do that job.
+- **Paths** in hd2sm's settings, the admin site and its messages are WINE's (`C:\…`, `Z:\home\…`).
+  Setup's `chmod` commands and the units use the Linux paths.
+- **Not supported:**
+  - a 64-bit prefix, and the x64 zip;
+  - Wayland without XWayland;
+  - running hd2sm as a system service, or as root.
+
+**Still to be checked under WINE**, as part of the trial on Linux:
+- hard links for instances;
+- the read-only mod library;
+- the sealed secrets;
+- detecting a LAN server's address.
+
+Whatever fails will be fixed before WINE support is released.
