@@ -133,6 +133,10 @@ impl SetupHost for WinSetupHost {
         }
     }
 
+    fn unix_path(&self, path: &Path) -> Option<String> {
+        probes::unix_path(path)
+    }
+
     fn enable_directplay(&self) -> Result<String, String> {
         let dism = system32()?.join("Dism.exe");
         let output = std::process::Command::new(&dism)
@@ -302,6 +306,7 @@ mod tests {
             folders: vec![root.clone()],
             account: None,
             database: root.join("hd2sm.db"),
+            wine: false,
         };
         let steps = plan(&host, &wanted);
         let step = steps.last().unwrap();

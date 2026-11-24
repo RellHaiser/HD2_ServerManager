@@ -100,8 +100,13 @@ pub fn set_read_only(root: &Path, files: &[FileEntry], read_only: bool) -> io::R
 pub const DENY_CHANGES: &str = "*S-1-1-0:(OI)(CI)(WD,AD,DE,DC)";
 
 /// Adds (or removes) [`DENY_CHANGES`] on `root`; Windows carries it to everything inside. Removing takes
-/// away every deny entry for Everyone on the folder. A no-op off Windows.
+/// away every deny entry for Everyone on the folder. A no-op off Windows, and under WINE, where Windows
+/// permissions are not enforced (the read-only attribute, Linux's write bit, is what protects there).
 pub fn deny_changes(root: &Path, deny: bool) -> io::Result<()> {
+    if crate::probes::platform().is_wine() {
+        let _ = (root, deny);
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         let icacls = crate::shell::system32()
@@ -132,8 +137,11 @@ pub fn deny_changes(root: &Path, deny: bool) -> io::Result<()> {
 }
 
 /// Whether `root` carries an inherited deny entry for Everyone (its DACL read as SDDL); `None` when the
-/// permissions cannot be read (or off Windows).
+/// permissions cannot be read (or off Windows, or under WINE, which has none that count).
 pub fn changes_denied(root: &Path) -> Option<bool> {
+    if crate::probes::platform().is_wine() {
+        return None;
+    }
     use hd2sm_core::setup::SetupHost;
     let security = crate::setup::WinSetupHost.security(root).ok()?;
     Some(has_everyone_deny(&security.dacl))

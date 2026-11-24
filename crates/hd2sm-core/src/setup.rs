@@ -516,6 +516,11 @@ pub trait SetupHost {
     fn security(&self, path: &Path) -> Result<Security, String>;
     /// A DACL as Windows writes it back.
     fn canonical_dacl(&self, sddl: &str) -> Result<String, String>;
+    /// Under WINE, the Linux path of a Windows one (`/srv/hd2sm/data` for `Z:\srv\hd2sm\data`), for
+    /// instructions to run outside WINE.
+    fn unix_path(&self, _path: &Path) -> Option<String> {
+        None
+    }
 
     /// Turns on the DirectPlay feature; what it said (a restart may be needed).
     fn enable_directplay(&self) -> Result<String, String>;
@@ -550,6 +555,10 @@ pub struct Wanted {
     /// The database: when no account is configured and it belongs to another account than the one running
     /// this, folder permissions are left alone (they would lock hd2sm out).
     pub database: PathBuf,
+    /// hd2sm runs under WINE (`docs/02-plan.md`, step 7d): DirectPlay comes from winetricks, the GameSpy
+    /// names go in Linux's `/etc/hosts`, and the firewall and who may read the folders are Linux's, so
+    /// those steps say what to do instead of doing it.
+    pub wine: bool,
 }
 
 /// One change, with what it needs.
@@ -576,7 +585,15 @@ pub enum Change {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Done(String),
-    Needed { what: String, change: Change },
+    Needed {
+        what: String,
+        change: Change,
+    },
+    /// Checked and not right, but not something hd2sm can change (under WINE: Microsoft's DirectPlay,
+    /// `/etc/hosts`): what to do.
+    ByHand(String),
+    /// Out of hd2sm's sight (under WINE: the Linux firewall, Unix permissions): what to set up there.
+    Outside(String),
     Skipped(String),
     Unknown(String),
 }
@@ -586,6 +603,8 @@ impl State {
         match self {
             Self::Done(_) => "ok",
             Self::Needed { .. } => "change",
+            Self::ByHand(_) => "by hand",
+            Self::Outside(_) => "outside",
             Self::Skipped(_) => "skipped",
             Self::Unknown(_) => "unknown",
         }
@@ -593,7 +612,11 @@ impl State {
 
     pub fn detail(&self) -> &str {
         match self {
-            Self::Done(text) | Self::Skipped(text) | Self::Unknown(text) => text,
+            Self::Done(text)
+            | Self::ByHand(text)
+            | Self::Outside(text)
+            | Self::Skipped(text)
+            | Self::Unknown(text) => text,
             Self::Needed { what, .. } => what,
         }
     }
@@ -609,9 +632,9 @@ pub struct Step {
 
 /// Everything, in order: DirectPlay, its settings, the hosts file, the firewall, folder permissions.
 pub fn plan(host: &dyn SetupHost, wanted: &Wanted) -> Vec<Step> {
-    let mut steps = vec![directplay_step(host)];
+    let mut steps = vec![directplay_step(host, wanted.wine)];
     for exe in &wanted.exes {
-        steps.push(directplay_value_step(host, exe));
+        steps.push(directplay_value_step(host, exe, wanted.wine));
     }
     steps.push(hosts_step(host, wanted));
     steps.extend(firewall_plan(host, wanted));
@@ -619,8 +642,14 @@ pub fn plan(host: &dyn SetupHost, wanted: &Wanted) -> Vec<Step> {
     steps
 }
 
-fn directplay_step(host: &dyn SetupHost) -> Step {
+fn directplay_step(host: &dyn SetupHost, wine: bool) -> Step {
     let state = match host.directplay_installed() {
+        Some(true) if wine => State::Done("Microsoft's DirectPlay is in the WINE prefix".to_owned()),
+        Some(false) if wine => State::ByHand(
+            "Microsoft's DirectPlay is not in the WINE prefix, and WINE's own cannot host the servers: run \
+             `winetricks directplay` for this prefix"
+                .to_owned(),
+        ),
         Some(true) => State::Done("installed".to_owned()),
         Some(false) => State::Needed {
             what: "turn on the DirectPlay Windows feature (Legacy Components)".to_owned(),
@@ -635,23 +664,25 @@ fn directplay_step(host: &dyn SetupHost) -> Step {
     }
 }
 
-fn directplay_value_step(host: &dyn SetupHost, exe: &str) -> Step {
+fn directplay_value_step(host: &dyn SetupHost, exe: &str, wine: bool) -> Step {
     let value = directplay_value(exe);
+    // A 32-bit WINE prefix has the key itself; 64-bit Windows shows it under `WOW6432Node`.
+    let shown = if wine {
+        DIRECTPLAY_KEY
+    } else {
+        DIRECTPLAY_KEY_SHOWN
+    };
     let change = Change::SetDirectPlayValue {
         value: value.to_owned(),
     };
     let state = match host.dword(DIRECTPLAY_KEY, value) {
         Ok(Some(DIRECTPLAY_IPV4)) => State::Done(format!("set ({DIRECTPLAY_IPV4})")),
         Ok(Some(other)) => State::Needed {
-            what: format!(
-                "change HKLM\\{DIRECTPLAY_KEY_SHOWN}\\{value} from {other} to {DIRECTPLAY_IPV4}"
-            ),
+            what: format!("change HKLM\\{shown}\\{value} from {other} to {DIRECTPLAY_IPV4}"),
             change,
         },
         Ok(None) => State::Needed {
-            what: format!(
-                "add the DWORD {value} = {DIRECTPLAY_IPV4} under HKLM\\{DIRECTPLAY_KEY_SHOWN}"
-            ),
+            what: format!("add the DWORD {value} = {DIRECTPLAY_IPV4} under HKLM\\{shown}"),
             change,
         },
         Err(error) => State::Unknown(error),
@@ -678,6 +709,16 @@ fn hosts_step(host: &dyn SetupHost, wanted: &Wanted) -> Step {
                 }
                 Some(address) => match hosts_with_gamespy(&bytes, address) {
                     None => State::Done(format!("mapped to {address}")),
+                    // WINE looks names up through Linux; only root may change its `/etc/hosts`.
+                    Some(edit) if wanted.wine => State::ByHand(format!(
+                        "as root, add this line to Linux's /etc/hosts{}: `{address} {}`",
+                        if edit.taken_out > 0 {
+                            ", and take out the other entries for these names"
+                        } else {
+                            ""
+                        },
+                        GAMESPY_NAMES.join(" ")
+                    )),
                     Some(edit) => {
                         let taken = match edit.taken_out {
                             0 => String::new(),
@@ -720,13 +761,71 @@ fn firewall_plan(host: &dyn SetupHost, wanted: &Wanted) -> Vec<Step> {
             "[setup] firewall = false: the firewall is managed outside hd2sm".to_owned(),
         ));
     };
+    if wanted.wine {
+        return single(linux_firewall(rules));
+    }
     match host.firewall_rules() {
         Ok(stored) => firewall_steps(rules, &stored),
         Err(error) => single(State::Unknown(error)),
     }
 }
 
+/// Under WINE: what the Linux firewall must let in (WINE has no firewall of its own).
+fn linux_firewall(rules: &[FirewallRule]) -> State {
+    if rules.is_empty() {
+        return State::Done(
+            "none needed: no servers, and the sites only listen on this computer".to_owned(),
+        );
+    }
+    let ports: Vec<String> = rules
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {} ({})",
+                r.protocol.name(),
+                r.ports_text(),
+                r.display_name
+            )
+        })
+        .collect();
+    let ufw: Vec<String> = rules
+        .iter()
+        .map(|r| {
+            format!(
+                "sudo ufw allow {}/{}",
+                r.ports_text().replace('-', ":"),
+                r.protocol.name().to_lowercase()
+            )
+        })
+        .collect();
+    State::Outside(format!(
+        "WINE has no firewall: let these in through the Linux firewall: {}; with ufw: {}",
+        ports.join(", "),
+        ufw.join("; ")
+    ))
+}
+
 fn folder_steps(host: &dyn SetupHost, wanted: &Wanted) -> Vec<Step> {
+    if wanted.wine {
+        // Windows permissions mean nothing to Linux; WINE can neither check nor set the Unix ones.
+        return wanted
+            .folders
+            .iter()
+            .map(|path| {
+                let shown = host
+                    .unix_path(path)
+                    .unwrap_or_else(|| path.display().to_string());
+                Step {
+                    key: format!("folder:{}", path.display()),
+                    title: format!("Permissions on {}", path.display()),
+                    state: State::Outside(format!(
+                        "WINE cannot check who may read it: let only hd2sm's Linux user in, with \
+                         `chmod -R go-rwx '{shown}'`"
+                    )),
+                }
+            })
+            .collect();
+    }
     let account = host.account(wanted.account.as_deref());
     // With no account configured, the one running setup gets access; if hd2sm runs as another account,
     // that one would be locked out of its own data.
@@ -1056,6 +1155,7 @@ mod tests {
             folders: vec![PathBuf::from("data"), PathBuf::from("instances")],
             account: None,
             database: PathBuf::from("data/hd2sm.db"),
+            wine: false,
         }
     }
 
@@ -1443,6 +1543,78 @@ mod tests {
             ..wanted()
         };
         assert_eq!(plan(&host, &missing)[6].state.label(), "skipped");
+    }
+
+    #[test]
+    fn under_wine_the_host_steps_say_what_to_do() {
+        let host = Fake::fresh();
+        let wanted = Wanted {
+            wine: true,
+            ..wanted()
+        };
+        let steps = plan(&host, &wanted);
+        let labels: Vec<(String, &str)> = summary(&steps);
+        assert_eq!(
+            labels,
+            [
+                ("directplay", "by hand"),
+                ("directplay-ipv4:HD2DS_SabreSquadron", "change"),
+                ("directplay-ipv4:HD2DS", "change"),
+                ("hosts", "by hand"),
+                ("firewall", "outside"),
+                ("folder:data", "outside"),
+                ("folder:instances", "outside"),
+            ]
+            .map(|(k, l)| (k.to_owned(), l))
+        );
+        assert!(steps[0].state.detail().contains("winetricks directplay"));
+        assert_eq!(
+            steps[2].state.detail(),
+            r"add the DWORD HD2DS = 2 under HKLM\SOFTWARE\Microsoft\DirectPlay8\IPAddressFamilySettings",
+            "the prefix has the key itself"
+        );
+        assert_eq!(
+            steps[3].state.detail(),
+            "as root, add this line to Linux's /etc/hosts: `198.51.100.7 hd2.master.gamespy.com \
+             hd2.available.gamespy.com master.gamespy.com`"
+        );
+        assert_eq!(
+            steps[4].state.detail(),
+            "WINE has no firewall: let these in through the Linux firewall: UDP 11001-11004 (hd2sm server \
+             alpha (UDP 11001-11004)), TCP 8443 (hd2sm admin site (TCP 8443)); with ufw: sudo ufw allow \
+             11001:11004/udp; sudo ufw allow 8443/tcp"
+        );
+        assert!(steps[5].state.detail().contains("chmod -R go-rwx 'data'"));
+
+        // Only the registry values are made; the rest is left to the operator.
+        let outcomes = apply(&host, &wanted, &steps);
+        let made: Vec<&str> = outcomes.iter().map(|o| o.key.as_str()).collect();
+        assert_eq!(
+            made,
+            [
+                "directplay-ipv4:HD2DS_SabreSquadron",
+                "directplay-ipv4:HD2DS"
+            ]
+        );
+        assert!(
+            host.files.borrow().get(&wanted.hosts_backup).is_none(),
+            "hosts untouched"
+        );
+        assert!(host.rules.borrow().is_empty(), "no Windows firewall rules");
+
+        // DirectPlay from winetricks and the hosts lines in place: nothing left but the outside steps.
+        host.directplay.set(Some(true));
+        host.files.borrow_mut().insert(
+            hosts(),
+            b"198.51.100.7 hd2.master.gamespy.com hd2.available.gamespy.com master.gamespy.com\n"
+                .to_vec(),
+        );
+        let again = plan(&host, &wanted);
+        assert_eq!(
+            again[0].state,
+            State::Done("Microsoft's DirectPlay is in the WINE prefix".to_owned())
+        );
+        assert_eq!(again[3].state.label(), "ok");
     }
 
     #[test]

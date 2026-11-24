@@ -103,9 +103,64 @@ pub fn windows_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The `hosts` file.
+/// The `hosts` file the server's name lookups use: Windows' own, or under WINE Linux's `/etc/hosts`
+/// (WINE resolves names through Linux), read through `Z:`.
 pub fn hosts_file() -> Option<PathBuf> {
+    if platform().is_wine() {
+        return Some(PathBuf::from(r"Z:\etc\hosts"));
+    }
     windows_dir().map(|dir| dir.join(r"System32\drivers\etc\hosts"))
+}
+
+/// Under WINE, the Linux path of a Windows one (for instructions run outside WINE); `None` elsewhere.
+pub fn unix_path(path: &std::path::Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        if platform().is_wine() {
+            return crate::win::system::wine_unix_path(path);
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Under WINE, whether Microsoft's DirectPlay is in the prefix, as `winetricks directplay` leaves it: a
+/// real `dpnet.dll` in `system32` (not WINE's stand-in) and WINE told to use it (`native` for `dpnet`
+/// under `HKCU\Software\Wine\DllOverrides`). WINE's own DirectPlay cannot host the servers (W1).
+fn wine_directplay() -> Option<bool> {
+    let dll = windows_dir()?.join(r"system32\dpnet.dll");
+    let microsofts = match std::fs::read(&dll) {
+        Ok(bytes) => !is_wine_stand_in(&bytes),
+        Err(_) => false,
+    };
+    #[cfg(windows)]
+    let overridden = match crate::win::system::hkcu_string(r"Software\Wine\DllOverrides", "dpnet") {
+        Ok(value) => value.as_deref().is_some_and(prefers_native),
+        Err(_) => return None,
+    };
+    #[cfg(not(windows))]
+    let overridden = false;
+    Some(microsofts && overridden)
+}
+
+/// WINE's own DLLs in a prefix's `system32` are stand-ins that say so.
+fn is_wine_stand_in(bytes: &[u8]) -> bool {
+    [
+        b"Wine builtin DLL".as_slice(),
+        b"Wine placeholder DLL".as_slice(),
+    ]
+    .iter()
+    .any(|mark| bytes.windows(mark.len()).any(|w| w == *mark))
+}
+
+/// A `DllOverrides` value that has WINE load the DLL from the prefix first (`native`, `native,builtin`,
+/// `n,b`).
+fn prefers_native(value: &str) -> bool {
+    matches!(value.split(',').next().map(str::trim), Some("native" | "n"))
 }
 
 /// Whether the DirectPlay Windows feature is turned on, as Windows reports it (`Win32_OptionalFeature`,
@@ -113,6 +168,9 @@ pub fn hosts_file() -> Option<PathBuf> {
 /// the feature is off (it offers to install the feature when a program loads it), so the file was there
 /// on a fresh Windows Server 2022 whose servers could not run. `None` when Windows cannot say.
 pub fn directplay_installed() -> Option<bool> {
+    if platform().is_wine() {
+        return wine_directplay();
+    }
     #[cfg(windows)]
     {
         let state = crate::shell::powershell(
@@ -142,6 +200,22 @@ fn directplay_state(state: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microsofts_directplay_under_wine() {
+        let stand_in = b"MZ\x90\0........Wine builtin DLL\0....".to_vec();
+        assert!(is_wine_stand_in(&stand_in));
+        assert!(is_wine_stand_in(b"MZ..Wine placeholder DLL.."));
+        assert!(!is_wine_stand_in(
+            b"MZ\x90\0 This program cannot be run in DOS mode."
+        ));
+        for value in ["native", "native,builtin", "n,b", " native "] {
+            assert!(prefers_native(value), "{value}");
+        }
+        for value in ["builtin", "builtin,native", "", "disabled"] {
+            assert!(!prefers_native(value), "{value}");
+        }
+    }
 
     #[test]
     fn the_platform_is_found() {

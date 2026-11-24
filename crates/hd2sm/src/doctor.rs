@@ -27,6 +27,19 @@ use crate::config::{AdminTls, Settings};
 /// The fix for whatever `hd2sm setup` takes care of.
 const SETUP_FIX: &str = "hd2sm setup --apply (from an elevated prompt)";
 
+/// [`SETUP_FIX`], or under WINE (no elevation there) just the command.
+fn setup_fix() -> &'static str {
+    if probes::platform().is_wine() {
+        "hd2sm setup --apply"
+    } else {
+        SETUP_FIX
+    }
+}
+
+/// `winetricks directplay`, for the prefix hd2sm runs in.
+const WINETRICKS_FIX: &str = "install Microsoft's DirectPlay into this WINE prefix: `winetricks directplay` (as hd2sm's Linux user, \
+     with WINEPREFIX set to the prefix)";
+
 /// The game's key under `HKEY_LOCAL_MACHINE`, in the 32-bit registry view (`WOW6432Node` on 64-bit
 /// Windows; a 32-bit WINE prefix has no such node).
 const GAME_KEY: &str = r"SOFTWARE\Illusion Softworks\Hidden & Dangerous 2";
@@ -57,8 +70,26 @@ impl HostDoctor {
     pub async fn checks(&self) -> Vec<Check> {
         let mut checks = Vec::new();
         checks.push(platform_check());
-        checks.push(session_check());
+        if probes::platform().is_wine() {
+            checks.push(display_check());
+        } else {
+            checks.push(session_check());
+        }
+        let wine = probes::platform().is_wine();
         checks.push(match probes::directplay_installed() {
+            Some(true) if wine => Check::new(
+                "host",
+                "DirectPlay",
+                Status::Ok,
+                "Microsoft's DirectPlay is in the WINE prefix",
+            ),
+            Some(false) if wine => Check::new(
+                "host",
+                "DirectPlay",
+                Status::Problem,
+                "Microsoft's DirectPlay is not in the WINE prefix, and WINE's own cannot host the servers",
+            )
+            .fix(WINETRICKS_FIX),
             Some(true) => Check::new("host", "DirectPlay", Status::Ok, "installed"),
             Some(false) => Check::new(
                 "host",
@@ -104,10 +135,17 @@ impl HostDoctor {
             Err(error) => Check::new("game", "CD key", Status::Unknown, error),
         });
         checks.push(match probes::hosts_file().map(std::fs::read) {
-            Some(Ok(bytes)) => hosts_check(
-                &String::from_utf8_lossy(&bytes),
-                self.settings.setup.gamespy_host,
-            ),
+            Some(Ok(bytes)) => {
+                let check = hosts_check(
+                    &String::from_utf8_lossy(&bytes),
+                    self.settings.setup.gamespy_host,
+                );
+                if wine && check.fix.is_some() {
+                    wine_hosts_fix(check, self.settings.setup.gamespy_host)
+                } else {
+                    check
+                }
+            }
             Some(Err(error)) => Check::new(
                 "network",
                 "GameSpy names in the hosts file",
@@ -200,7 +238,15 @@ impl HostDoctor {
                 Ok::<_, std::io::Error>((instances::volume(&from)?, instances::volume(&to)?))
             })
             .await;
-            if base.protected {
+            if base.protected && probes::platform().is_wine() {
+                checks.push(Check::new(
+                    "hd2sm",
+                    &format!("{} protected", base.name),
+                    Status::Ok,
+                    "read-only: under WINE there is no permission entry to deny changes, so the read-only \
+                     attribute (Linux's write bit, shared by every link) is the protection there is",
+                ));
+            } else if base.protected {
                 let folder = base.path.clone();
                 let denied =
                     tokio::task::spawn_blocking(move || hd2sm_win::files::changes_denied(&folder))
@@ -282,7 +328,17 @@ impl HostDoctor {
                 );
             }
         }
-        if !versions.is_empty() {
+        if !versions.is_empty() && probes::platform().is_wine() {
+            checks.push(Check::new(
+                "hd2sm",
+                "Mod library protected",
+                Status::Ok,
+                format!(
+                    "{} versions, read-only: under WINE the read-only attribute is the protection there is",
+                    versions.len()
+                ),
+            ));
+        } else if !versions.is_empty() {
             let total = versions.len();
             let open = tokio::task::spawn_blocking(move || {
                 versions
@@ -648,6 +704,47 @@ fn platform_check() -> Check {
     }
 }
 
+/// Under WINE: the servers need a screen for the windows hd2sm types into (an X display, Xvfb or a
+/// Wayland session). Without one WINE falls back to its null driver, which is not tried yet (7b).
+fn display_check() -> Check {
+    let display = ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().find_map(|name| {
+        std::env::var(name)
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(|v| (name, v))
+    });
+    match display {
+        Some((name, value)) => Check::new(
+            "host",
+            "Display",
+            Status::Ok,
+            format!("{name}={value}: the servers' windows have a screen"),
+        ),
+        None => Check::new(
+            "host",
+            "Display",
+            Status::Warning,
+            "no DISPLAY: the servers' windows have no screen (WINE's null driver is not tried with hd2sm)",
+        )
+        .fix("run hd2sm in a desktop session, or under Xvfb (`xvfb-run -a wine hd2sm.exe run`)"),
+    }
+}
+
+/// The hosts check's fix under WINE: Linux's `/etc/hosts`, which only root may change.
+fn wine_hosts_fix(check: Check, wanted: Option<std::net::Ipv4Addr>) -> Check {
+    let names = hd2sm_core::doctor::GAMESPY_NAMES.join(" ");
+    let fix = match wanted {
+        Some(address) => format!(
+            "as root, add `{address} {names}` to Linux's /etc/hosts (WINE looks names up through Linux)"
+        ),
+        None => format!(
+            "set [setup] gamespy_host in hd2sm.toml to the community master's address, then as root add \
+             `<that address> {names}` to Linux's /etc/hosts"
+        ),
+    };
+    check.fix(fix)
+}
+
 fn session_check() -> Check {
     match probes::session_id() {
         Some(0) => Check::new("host", "Windows session", Status::Problem, "hd2sm runs in session 0 (a service?): the game servers crash there (spike S1)")
@@ -660,6 +757,11 @@ fn session_check() -> Check {
 fn directplay_setting(exe: ExeKind) -> Check {
     let file = exe.exe_file_name();
     let name = directplay_value(file);
+    let (setup_fix, shown) = if probes::platform().is_wine() {
+        (setup_fix(), DIRECTPLAY_KEY)
+    } else {
+        (SETUP_FIX, DIRECTPLAY_KEY_SHOWN)
+    };
     let label = format!("DirectPlay IPv4 setting for {file}");
     match probes::hklm_dword(DIRECTPLAY_KEY, name) {
         Ok(Some(DIRECTPLAY_IPV4)) => Check::new("host", &label, Status::Ok, "set (2)"),
@@ -670,7 +772,7 @@ fn directplay_setting(exe: ExeKind) -> Check {
             format!("set to {other}, not 2"),
         )
         .fix(format!(
-            "{SETUP_FIX}, or set HKLM\\{DIRECTPLAY_KEY_SHOWN}\\{name} to the DWORD 2"
+            "{setup_fix}, or set HKLM\\{shown}\\{name} to the DWORD 2"
         )),
         Ok(None) => Check::new(
             "host",
@@ -679,7 +781,7 @@ fn directplay_setting(exe: ExeKind) -> Check {
             "missing: hosting may fail on machines with IPv6",
         )
         .fix(format!(
-            "{SETUP_FIX}, or add the DWORD {name} = 2 under HKLM\\{DIRECTPLAY_KEY_SHOWN}"
+            "{setup_fix}, or add the DWORD {name} = 2 under HKLM\\{shown}"
         )),
         Err(error) => Check::new("host", &label, Status::Unknown, error),
     }
@@ -700,11 +802,11 @@ fn setup_checks(steps: &[Step]) -> Vec<Check> {
         .collect();
     let unknown = firewall
         .iter()
-        .find(|s| matches!(s.state, State::Unknown(_)));
+        .find(|s| matches!(s.state, State::Unknown(_) | State::Outside(_)));
     checks.push(if let Some(step) = unknown {
         Check::new("network", name, Status::Unknown, step.state.detail())
     } else if !needed.is_empty() {
-        Check::new("network", name, Status::Warning, needed.join("; ")).fix(SETUP_FIX)
+        Check::new("network", name, Status::Warning, needed.join("; ")).fix(setup_fix())
     } else if let Some(step) = firewall
         .iter()
         .find(|s| matches!(s.state, State::Skipped(_)))
@@ -737,10 +839,11 @@ fn setup_checks(steps: &[Step]) -> Vec<Check> {
                      write; setup would {what}"
                 ),
             )
-            .fix(SETUP_FIX),
-            State::Skipped(why) => {
-                Check::new("hd2sm", &step.title, Status::Warning, why).fix(SETUP_FIX)
+            .fix(setup_fix()),
+            State::Skipped(why) | State::ByHand(why) => {
+                Check::new("hd2sm", &step.title, Status::Warning, why).fix(setup_fix())
             }
+            State::Outside(what) => Check::new("hd2sm", &step.title, Status::Unknown, what),
             State::Unknown(why) => Check::new("hd2sm", &step.title, Status::Unknown, why),
         });
     }
@@ -834,6 +937,22 @@ mod tests {
         );
         let none = setup_checks(&[]);
         assert_eq!(none[0].status, Status::Ok);
+        let outside = setup_checks(&[
+            step(
+                "firewall",
+                State::Outside("let these in: UDP 11001-11004".to_owned()),
+            ),
+            step(
+                "folder:data",
+                State::Outside("chmod -R go-rwx '/srv/hd2sm/data'".to_owned()),
+            ),
+        ]);
+        assert_eq!(
+            (outside[0].status, outside[0].detail.as_str()),
+            (Status::Unknown, "let these in: UDP 11001-11004")
+        );
+        assert_eq!(outside[1].status, Status::Unknown);
+        assert!(outside[1].detail.contains("chmod"));
         let unknown = setup_checks(&[step("firewall", State::Unknown("no registry".to_owned()))]);
         assert_eq!(unknown[0].status, Status::Unknown);
     }

@@ -8,11 +8,12 @@ use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, REG_DWORD,
-    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_SUBKEY_WOW6432KEY,
-    RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-    RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY,
+    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RRF_SUBKEY_WOW6432KEY, RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegGetValueW,
+    RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
 };
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
@@ -268,4 +269,83 @@ pub(crate) fn wine() -> Option<(String, Option<String>)> {
             }
         });
     Some((version, host))
+}
+
+/// A `REG_SZ` under `HKEY_CURRENT_USER`: `Ok(None)` when the key or value does not exist. (WINE keeps its
+/// DLL overrides there.)
+pub(crate) fn hkcu_string(key: &str, value: &str) -> Result<Option<String>, String> {
+    let key = wide(key);
+    let value = wide(value);
+    let mut size = 0u32;
+    // SAFETY: the names are NUL-terminated; with a null buffer the call only reports the size in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut size,
+        )
+    };
+    match status {
+        ERROR_SUCCESS => {}
+        ERROR_FILE_NOT_FOUND => return Ok(None),
+        code => return Err(os_message(code)),
+    }
+    let mut buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: `buffer` is writable for `size` bytes; the names are NUL-terminated.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    match status {
+        ERROR_SUCCESS => {
+            let units = &buffer[..(size as usize / 2).min(buffer.len())];
+            let text = units.split(|&u| u == 0).next().unwrap_or_default();
+            Ok(Some(String::from_utf16_lossy(text)))
+        }
+        ERROR_FILE_NOT_FOUND => Ok(None),
+        code => Err(os_message(code)),
+    }
+}
+
+/// Under WINE, the Linux path of a Windows one, from `kernel32`'s `wine_get_unix_file_name`; `None`
+/// elsewhere or when WINE cannot map it.
+pub(crate) fn wine_unix_path(path: &std::path::Path) -> Option<String> {
+    let kernel32 = wide("kernel32.dll");
+    // SAFETY: the name is NUL-terminated; `kernel32` is loaded in every process and not freed here.
+    let module = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: the export name is NUL-terminated ASCII; a missing export (real Windows) gives `None`.
+    let export = unsafe { GetProcAddress(module, c"wine_get_unix_file_name".as_ptr().cast()) }?;
+    // SAFETY: WINE's `char *wine_get_unix_file_name(const WCHAR *dos)` uses the C calling convention,
+    // and the address is that export's.
+    let to_unix = unsafe {
+        std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            unsafe extern "C" fn(*const u16) -> *mut c_char,
+        >(export)
+    };
+    let dos = wide(path);
+    // SAFETY: `dos` is NUL-terminated and outlives the call.
+    let unix = unsafe { to_unix(dos.as_ptr()) };
+    // SAFETY: null, or a NUL-terminated string WINE allocated on the process heap.
+    let text = unsafe { wine_text(unix) };
+    if !unix.is_null() {
+        // SAFETY: WINE allocated it with HeapAlloc on the process heap; it is freed once, after reading.
+        unsafe { HeapFree(GetProcessHeap(), 0, unix.cast()) };
+    }
+    text
 }

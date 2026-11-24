@@ -84,6 +84,7 @@ pub fn wanted(
         folders,
         account: settings.setup.account.clone(),
         database: settings.database(),
+        wine: probes::platform().is_wine(),
     }
 }
 
@@ -138,18 +139,37 @@ pub async fn run(settings: Settings, make_changes: bool) -> anyhow::Result<()> {
         .iter()
         .filter(|s| matches!(s.state, State::Needed { .. }))
         .count();
+    let by_hand = steps
+        .iter()
+        .filter(|s| matches!(s.state, State::ByHand(_) | State::Outside(_)))
+        .count();
+    if by_hand > 0 {
+        println!(
+            "\n{by_hand} thing(s) for you to do outside hd2sm (`by hand`, `outside` above); hd2sm cannot \
+             make them from here."
+        );
+    }
+    let wine = wanted.wine;
     if needed == 0 {
-        println!("\nNothing to change.");
+        println!("\nNothing for hd2sm to change.");
         return Ok(());
     }
     if !make_changes {
-        println!(
-            "\n{needed} change(s). Run `hd2sm setup --apply` from an elevated prompt (Run as administrator) \
-             to make them; each is checked again afterwards."
-        );
+        if wine {
+            println!(
+                "\n{needed} change(s). Run `hd2sm setup --apply` to make them; each is checked again \
+                 afterwards."
+            );
+        } else {
+            println!(
+                "\n{needed} change(s). Run `hd2sm setup --apply` from an elevated prompt (Run as \
+                 administrator) to make them; each is checked again afterwards."
+            );
+        }
         return Ok(());
     }
-    if is_elevated() != Some(true) {
+    // WINE has no UAC: the prefix's registry is the user's.
+    if !wine && is_elevated() != Some(true) {
         bail!(
             "hd2sm setup --apply changes system settings: run it from an elevated prompt (Run as administrator)"
         );
