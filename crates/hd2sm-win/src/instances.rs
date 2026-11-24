@@ -205,11 +205,18 @@ fn place(source: &Path, target: &Path, placement: Placement) -> io::Result<bool>
 
 /// Errors that mean "this volume cannot link here", for which a copy is the answer.
 fn cannot_link(error: &io::Error) -> bool {
+    cannot_link_on(error, crate::probes::platform().is_wine())
+}
+
+fn cannot_link_on(error: &io::Error, wine: bool) -> bool {
     // ERROR_INVALID_FUNCTION, ERROR_NOT_SAME_DEVICE, ERROR_NOT_SUPPORTED (Windows); EXDEV, EPERM (Unix).
+    // Under WINE, Linux refusing the link (EPERM, as with `fs.protected_hardlinks` for a file of another
+    // user) arrives as ERROR_ACCESS_DENIED, and an errno WINE has no status for as ERROR_GEN_FAILURE.
     let os = error.raw_os_error();
     error.kind() == io::ErrorKind::CrossesDevices
         || error.kind() == io::ErrorKind::Unsupported
         || (cfg!(windows) && matches!(os, Some(1 | 17 | 50)))
+        || (cfg!(windows) && wine && matches!(os, Some(5 | 31)))
         || (cfg!(unix) && matches!(os, Some(1 | 18)))
 }
 
@@ -372,6 +379,21 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refused_links_under_wine_are_copied() {
+        let denied = io::Error::from_raw_os_error(5);
+        let failed = io::Error::from_raw_os_error(31);
+        if cfg!(windows) {
+            assert!(cannot_link_on(&denied, true));
+            assert!(cannot_link_on(&failed, true));
+            assert!(
+                !cannot_link_on(&denied, false),
+                "on Windows, access denied is an error"
+            );
+            assert!(cannot_link_on(&io::Error::from_raw_os_error(17), false));
+        }
+    }
     use crate::files::{scan, set_read_only};
 
     fn base(dir: &Path) -> Vec<FileEntry> {

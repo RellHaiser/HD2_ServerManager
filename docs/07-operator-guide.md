@@ -497,26 +497,41 @@ crashes). `hd2sm setup --apply` also wrote the GameSpy hosts entries there.
 ## 17. Linux with WINE
 
 The game server runs on Linux in a 32-bit WINE prefix with Microsoft's DirectPlay, and players can join
-it: an admin of another community hosts his servers this way. hd2sm's 32-bit build runs in the same prefix
-and manages them.
+it: an admin of another community hosts his servers this way, on Debian 12 with WINE 11. hd2sm's 32-bit
+build runs in the same prefix and manages them.
 
-> **Not tried yet.** Everything in this section was written and tested on Windows. Nobody has run hd2sm
-> under WINE yet. It is still to be tried on Ubuntu and Linux Mint, and this section will change with what
-> that finds. Report anything that does not work as written here.
+hd2sm needs **WINE 9.0 or later**. With older versions it does not start at all, with an error that
+`bcryptprimitives.dll` is missing. Debian 12's own WINE is 8.0: use WineHQ's packages there.
+
+> **Barely tried yet.** This section was written and tested on Windows. One admin has run hd2sm under WINE
+> so far, and the problems he found are fixed here, but the fixes have not been tried under WINE yet. This
+> section will change with what further trials find. Report anything that does not work as written here.
 
 The rest of this guide still applies; this section only covers what is different. Commands in `bash`
 blocks are typed in a Linux terminal, as hd2sm's Linux user unless they start with `sudo`.
 
 ### 17.1 What you need
 
-- **Ubuntu or Linux Mint** (others should work but have not been planned for), with systemd.
-- **WINE with 32-bit support, winetricks, and Xvfb** if the computer has no desktop:
+- **Debian 12, Ubuntu 24.04 or Linux Mint 22**, or later; others should work but have not been planned
+  for. systemd is needed to start hd2sm with the machine.
+- **WINE 9.0 or later with 32-bit support, winetricks, and Xvfb** if the computer has no desktop.
+  - On Ubuntu 24.04 and Mint 22, the distribution's WINE is new enough:
 
-  ```bash
-  sudo dpkg --add-architecture i386
-  sudo apt update
-  sudo apt install wine wine32 winetricks xvfb
-  ```
+    ```bash
+    sudo dpkg --add-architecture i386
+    sudo apt update
+    sudo apt install wine wine32 winetricks xvfb
+    ```
+
+  - On Debian 12, install `winehq-stable` from WineHQ's repository, following WineHQ's instructions for
+    Debian (https://gitlab.winehq.org/wine/wine/-/wikis/Debian-Ubuntu). winetricks is in Debian's
+    `contrib` section, which has to be turned on in apt's sources. Then:
+
+    ```bash
+    sudo apt install winetricks xvfb
+    ```
+
+  `wine --version` says which WINE you have.
 
 - **`hd2sm-<version>-windows-x86.zip`**, the 32-bit build. The x64 zip needs a 64-bit prefix and is not
   for WINE.
@@ -555,6 +570,20 @@ wine hd2sm.exe --config 'C:\hd2sm\hd2sm.toml' doctor
 ```
 
 The examples below leave out `--config` for short.
+
+**Paths in a Linux shell.** An unquoted `\` means something else to bash: `C:\HD2` reaches hd2sm as
+`C:HD2`, which hd2sm refuses. Put Windows paths in single quotes, or give the Linux path, which hd2sm
+turns into WINE's name for it:
+
+```bash
+wine hd2sm.exe base add gog_hd2 'C:\HD2'
+wine hd2sm.exe base add gog_hd2 /home/hd2sm/.wine-hd2/drive_c/HD2
+```
+
+`hd2sm.toml` takes Linux paths too.
+
+**WINE's messages.** WINE prints notes such as `fixme:file:NtLockFile …` among hd2sm's output. They are
+about WINE, not hd2sm, and can be hidden with `export WINEDEBUG=-all`. The systemd units in 17.5 set it.
 
 ### 17.3 `hd2sm setup` under WINE
 
@@ -650,8 +679,13 @@ On a desktop, the unit starts when hd2sm's user signs in, and uses that session'
   - Wayland without XWayland;
   - running hd2sm as a system service, or as root.
 
+- **Instances** are made of hard links, as on Windows, when the base install and the instances folder
+  are on the same Linux file system. WINE does not say whether a drive can link, so hd2sm tries, and copies
+  any file Linux refuses to link. Linux lets a user link files they own, so install the game as hd2sm's
+  user. A server's Instance tab shows how many files were linked and how many copied.
+
 **Still to be checked under WINE**, as part of the trial on Linux:
-- hard links for instances;
+- hard links for instances, since the fix above;
 - the read-only mod library;
 - the sealed secrets;
 - detecting a LAN server's address.

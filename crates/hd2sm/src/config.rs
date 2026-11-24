@@ -64,6 +64,28 @@ use anyhow::{Context, bail};
 use ipnet::IpNet;
 use serde::Deserialize;
 
+/// The paths in `hd2sm.toml` as [`hd2sm_win::probes::host_path`] takes them: under WINE, Linux paths too.
+fn host_paths(file: &mut File) -> anyhow::Result<()> {
+    let paths = [
+        ("paths.data", &mut file.paths.data),
+        ("paths.exe_profiles", &mut file.paths.exe_profiles),
+        ("paths.instances", &mut file.paths.instances),
+        ("paths.mods", &mut file.paths.mods),
+        ("admin.cert", &mut file.admin.cert),
+        ("admin.key", &mut file.admin.key),
+        ("public.cert", &mut file.public.cert),
+        ("public.key", &mut file.public.key),
+    ];
+    for (name, path) in paths {
+        if let Some(text) = path.as_deref().and_then(Path::to_str) {
+            *path = Some(
+                hd2sm_win::probes::host_path(text).map_err(|e| anyhow::anyhow!("{name}: {e}"))?,
+            );
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 struct File {
@@ -390,7 +412,8 @@ impl Settings {
         Self::resolve(toml::from_str(text)?, config)
     }
 
-    fn resolve(file: File, config: &Path) -> anyhow::Result<Self> {
+    fn resolve(mut file: File, config: &Path) -> anyhow::Result<Self> {
+        host_paths(&mut file)?;
         if !file.api.bind.ip().is_loopback() {
             bail!(
                 "api.bind must be a loopback address (127.0.0.1 or ::1): the control API has no accounts. \

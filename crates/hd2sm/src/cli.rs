@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use hd2sm_win::probes::host_path;
+
 use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
@@ -13,7 +15,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 pub struct Cli {
     /// Bootstrap config file (data folder, listeners, log level) [default: hd2sm.toml in the current
     /// folder if there is one, else next to hd2sm.exe].
-    #[arg(long, global = true)]
+    #[arg(long, global = true, value_parser = host_path)]
     pub config: Option<PathBuf>,
 
     #[command(subcommand)]
@@ -70,12 +72,13 @@ pub enum Command {
         #[command(subcommand)]
         command: Option<BackupCommand>,
         /// File to write (default: `backups\manual-<date>-<time>.zip` in the data folder).
-        #[arg(long)]
+        #[arg(long, value_parser = host_path)]
         out: Option<PathBuf>,
     },
     /// Put a backup's database back (with `hd2sm run` stopped); what it replaces is backed up first.
     Restore {
         /// The backup (`.zip`).
+        #[arg(value_parser = host_path)]
         file: PathBuf,
         /// Also restore `hd2sm.toml` and the exe profiles file from the backup.
         #[arg(long)]
@@ -122,6 +125,7 @@ pub enum ModCommand {
         slug: String,
         version: String,
         /// A folder or a .zip.
+        #[arg(value_parser = host_path)]
         source: PathBuf,
         /// What players need: `none`, `server` (the same files), a .zip of their own, or an https:// link.
         #[arg(long)]
@@ -188,6 +192,7 @@ pub enum BaseCommand {
     /// Register a game folder: every file is listed and hashed, and set read-only.
     Add {
         name: String,
+        #[arg(value_parser = host_path)]
         folder: PathBuf,
         /// Leave the files' read-only attribute as it is.
         #[arg(long)]
@@ -239,7 +244,7 @@ pub enum ServerCommand {
         )]
         base: Option<String>,
         /// The game folder holding the server exe.
-        #[arg(long)]
+        #[arg(long, value_parser = host_path)]
         game_dir: Option<PathBuf>,
         #[arg(long, value_enum, default_value = "sabre")]
         exe: ExeArg,
@@ -266,6 +271,7 @@ pub enum ProfileCommand {
     /// Create or update a server's profile from a TOML file (matched by its `name`).
     Set {
         slug: String,
+        #[arg(value_parser = host_path)]
         file: PathBuf,
         /// Also make it the profile the server runs (always for a server's first profile).
         #[arg(long)]
@@ -411,6 +417,7 @@ pub enum ImportCommand {
     /// Import a ServerManager `config.txt` (Windows-1252).
     #[command(name = "servermanager")]
     ServerManager {
+        #[arg(value_parser = host_path)]
         path: PathBuf,
         /// Show what would be created without writing anything.
         #[arg(long)]
@@ -418,6 +425,7 @@ pub enum ImportCommand {
     },
     /// Import a spectre `hd2_server_config.json`.
     Spectre {
+        #[arg(value_parser = host_path)]
         path: PathBuf,
         /// Show what would be created without writing anything.
         #[arg(long)]

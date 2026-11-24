@@ -349,3 +349,40 @@ pub(crate) fn wine_unix_path(path: &std::path::Path) -> Option<String> {
     }
     text
 }
+
+/// WINE's `kernel32!wine_get_dos_file_name`: the Windows path of a Linux one (`C:\…` inside the prefix,
+/// else `Z:\…`). `None` on Windows, or when WINE has no name for it.
+pub(crate) fn wine_dos_path(unix: &str) -> Option<std::path::PathBuf> {
+    let kernel32 = wide("kernel32.dll");
+    // SAFETY: the name is NUL-terminated; `kernel32` is loaded in every process and not freed here.
+    let module = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: the export name is NUL-terminated ASCII; a missing export (real Windows) gives `None`.
+    let export = unsafe { GetProcAddress(module, c"wine_get_dos_file_name".as_ptr().cast()) }?;
+    // SAFETY: WINE's `WCHAR *wine_get_dos_file_name(const char *unix)` uses the C calling convention, and
+    // the address is that export's.
+    let to_dos = unsafe {
+        std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            unsafe extern "C" fn(*const c_char) -> *mut u16,
+        >(export)
+    };
+    let unix = std::ffi::CString::new(unix).ok()?;
+    // SAFETY: `unix` is NUL-terminated and outlives the call.
+    let dos = unsafe { to_dos(unix.as_ptr()) };
+    if dos.is_null() {
+        return None;
+    }
+    let mut len = 0;
+    // SAFETY: WINE returns a NUL-terminated wide string; reading stops at the NUL.
+    while unsafe { *dos.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: `len` units were just read from the string.
+    let text = String::from_utf16(unsafe { std::slice::from_raw_parts(dos, len) }).ok();
+    // SAFETY: WINE allocated it with HeapAlloc on the process heap; it is freed once, after reading.
+    unsafe { HeapFree(GetProcessHeap(), 0, dos.cast()) };
+    text.map(std::path::PathBuf::from)
+}

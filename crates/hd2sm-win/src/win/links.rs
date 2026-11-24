@@ -129,7 +129,9 @@ pub fn volume(path: &Path) -> io::Result<Volume> {
     };
     Ok(Volume {
         id: format!("{}#{serial:08X}", text(&root).to_lowercase()),
-        hard_links: flags & SUPPORTS_HARD_LINKS != 0,
+        // WINE never sets the flag (8.0 to 11), though Linux file systems link: there the link is tried
+        // and a refused one copied (`instances::place`, 7f).
+        hard_links: flags & SUPPORTS_HARD_LINKS != 0 || crate::probes::platform().is_wine(),
         file_system: Some(text(&fs_name)),
     })
 }

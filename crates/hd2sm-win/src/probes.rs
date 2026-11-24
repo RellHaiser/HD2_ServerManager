@@ -112,6 +112,57 @@ pub fn hosts_file() -> Option<PathBuf> {
     windows_dir().map(|dir| dir.join(r"System32\drivers\etc\hosts"))
 }
 
+/// A path as the operator gave it, to a command or in `hd2sm.toml`.
+///
+/// A drive with no `\` after it (`C:HD2`) is refused: Windows reads it as a folder inside the current one
+/// on that drive, and it is what a Linux shell leaves of an unquoted `C:\HD2` (found under WINE, 7f).
+/// Under WINE a Linux path (`/home/op/HD2`) is taken too, as WINE names it (`C:\…` inside the prefix,
+/// else `Z:\…`).
+pub fn host_path(text: &str) -> Result<PathBuf, String> {
+    let wine = platform().is_wine();
+    if drive_relative(text) {
+        let drive = &text[..2];
+        let quoted = if wine {
+            format!(
+                " In a Linux shell, put Windows paths in single quotes ('{drive}\\…'), or give the Linux path."
+            )
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "`{text}` has no `\\` after `{drive}`, so Windows would read it as a folder inside the current \
+             one on that drive: give the full path ({drive}\\…).{quoted}"
+        ));
+    }
+    if wine && linux_absolute(text) {
+        #[cfg(windows)]
+        if let Some(dos) = crate::win::system::wine_dos_path(text) {
+            return Ok(dos);
+        }
+        return Ok(z_drive(text));
+    }
+    Ok(PathBuf::from(text))
+}
+
+/// `C:` or `C:name`: a path relative to that drive's current folder.
+fn drive_relative(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() >= 2
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && !matches!(bytes.get(2), Some(b'\\' | b'/'))
+}
+
+/// `/home/op`, not `//server/share`.
+fn linux_absolute(text: &str) -> bool {
+    text.starts_with('/') && !text.starts_with("//")
+}
+
+/// WINE's `Z:` drive is Linux's `/`.
+fn z_drive(text: &str) -> PathBuf {
+    PathBuf::from(format!("Z:{}", text.replace('/', "\\")))
+}
+
 /// Under WINE, the Linux path of a Windows one (for instructions run outside WINE); `None` elsewhere.
 pub fn unix_path(path: &std::path::Path) -> Option<String> {
     #[cfg(windows)]
@@ -223,6 +274,26 @@ fn directplay_state(state: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_as_given() {
+        assert!(drive_relative("C:HD2"));
+        assert!(drive_relative("c:"));
+        assert!(!drive_relative(r"C:\HD2"));
+        assert!(!drive_relative("C:/HD2"));
+        assert!(!drive_relative("HD2"));
+        assert!(!drive_relative(r"\\server\share"));
+        let refused = host_path("C:HD2").unwrap_err();
+        assert!(refused.contains(r"C:\…"), "{refused}");
+        assert_eq!(host_path(r"C:\HD2").unwrap(), PathBuf::from(r"C:\HD2"));
+        assert_eq!(host_path("data").unwrap(), PathBuf::from("data"));
+        assert!(linux_absolute("/home/op/HD2"));
+        assert!(!linux_absolute("//server/share"));
+        assert_eq!(z_drive("/home/op/HD2"), PathBuf::from(r"Z:\home\op\HD2"));
+        if !platform().is_wine() {
+            assert_eq!(host_path("/home/op").unwrap(), PathBuf::from("/home/op"));
+        }
+    }
 
     #[test]
     fn the_wine_prefix_from_its_c_drive() {
