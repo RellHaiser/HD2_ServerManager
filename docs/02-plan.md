@@ -423,7 +423,8 @@ these specifics:
   > 43 chars split into several `asay` lines; optional placeholders `{server} {map} {next_map} {players}`.
 - Optional welcome message on join (cheap once join events exist). *As built (6d):* placeholders
   `{server} {map} {next_map} {players} {max_players}`, and a welcome message with `{name}` once a player is
-  in the game.
+  in the game. `{br}` (added after 0.2.3, a tester's request) starts a new chat line even when
+  the text would fit in one.
 
 ### 6.4 Enforcement loop (every 2 s per running server)
 
