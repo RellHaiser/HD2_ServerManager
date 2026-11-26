@@ -37,6 +37,7 @@ tls = "self-signed"
 # Reverse proxies whose X-Forwarded-For is believed.
 # trusted_proxies = ["127.0.0.1"]
 require_totp_for_admins = true      # installation admins must set up two-step sign-in
+min_password_length = 12            # shortest password accepted (8 at the lowest: less counts as 8)
 # extra_origins = ["https://admin.example.org"]   # behind a proxy that changes the Host header
 
 # The public site (servers, players, rotation, self-service restart and next map). Off without `bind`.

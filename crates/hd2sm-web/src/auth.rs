@@ -14,15 +14,17 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 use totp_rs::{Builder, Totp};
 
-/// Shortest password accepted.
+/// Shortest password accepted unless `[admin] min_password_length` says otherwise.
 pub const PASSWORD_MIN: usize = 12;
+/// The minimum can never be set below this.
+pub const PASSWORD_FLOOR: usize = 8;
 /// Longest password accepted (Argon2 takes any length; this bounds the work per request).
 pub const PASSWORD_MAX: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PasswordError {
-    #[error("a password needs at least {PASSWORD_MIN} characters")]
-    TooShort,
+    #[error("a password needs at least {0} characters")]
+    TooShort(usize),
     #[error("a password can have at most {PASSWORD_MAX} characters")]
     TooLong,
     #[error("the password must not be the username")]
@@ -31,11 +33,19 @@ pub enum PasswordError {
     Hashing(String),
 }
 
-/// The password policy: length only (as NIST SP 800-63B advises), and not the username itself.
-pub fn check_password(password: &str, username: &str) -> Result<(), PasswordError> {
+/// The minimum length in force for a configured one: at least [`PASSWORD_FLOOR`], at most
+/// [`PASSWORD_MAX`].
+pub fn password_min(configured: usize) -> usize {
+    configured.clamp(PASSWORD_FLOOR, PASSWORD_MAX)
+}
+
+/// The password policy: length only (as NIST SP 800-63B advises), and not the username itself. `min`
+/// is the configured minimum, never taken below [`PASSWORD_FLOOR`].
+pub fn check_password(password: &str, username: &str, min: usize) -> Result<(), PasswordError> {
+    let min = password_min(min);
     let length = password.chars().count();
-    if length < PASSWORD_MIN {
-        return Err(PasswordError::TooShort);
+    if length < min {
+        return Err(PasswordError::TooShort(min));
     }
     if length > PASSWORD_MAX {
         return Err(PasswordError::TooLong);
@@ -267,18 +277,34 @@ mod tests {
     #[test]
     fn password_policy_and_hashing() {
         assert_eq!(
-            check_password("short", "alice"),
-            Err(PasswordError::TooShort)
+            check_password("short", "alice", PASSWORD_MIN),
+            Err(PasswordError::TooShort(12))
         );
         assert_eq!(
-            check_password(&"x".repeat(129), "alice"),
+            check_password(&"x".repeat(129), "alice", PASSWORD_MIN),
             Err(PasswordError::TooLong)
         );
         assert_eq!(
-            check_password("AliceAliceAl", "alicealiceal"),
+            check_password("AliceAliceAl", "alicealiceal", PASSWORD_MIN),
             Err(PasswordError::IsUsername)
         );
-        assert_eq!(check_password("correct horse battery", "alice"), Ok(()));
+        assert_eq!(
+            check_password("correct horse battery", "alice", PASSWORD_MIN),
+            Ok(())
+        );
+        // A configured minimum: 8 at the lowest, whatever is asked.
+        assert_eq!(check_password("eightchr", "alice", 8), Ok(()));
+        assert_eq!(
+            check_password("sevench", "alice", 4),
+            Err(PasswordError::TooShort(8))
+        );
+        assert_eq!(
+            check_password("fifteen-chars-x", "alice", 16),
+            Err(PasswordError::TooShort(16))
+        );
+        assert_eq!(password_min(0), 8);
+        assert_eq!(password_min(20), 20);
+        assert_eq!(password_min(1000), PASSWORD_MAX);
 
         let hash = hash_password("correct horse battery").unwrap();
         assert!(
