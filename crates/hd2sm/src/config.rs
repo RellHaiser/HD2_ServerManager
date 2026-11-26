@@ -25,6 +25,7 @@
 //! allow_ips = []                     # if set, only these addresses or ranges may use the admin site
 //! trusted_proxies = []               # reverse proxies whose X-Forwarded-For is believed
 //! require_totp_for_admins = true     # installation admins must set up TOTP before anything else
+//! min_password_length = 12           # shortest password accepted; never below 8, a lower value counts as 8
 //! extra_origins = []                 # e.g. ["https://admin.example.org"] behind a proxy that changes Host
 //!
 //! [public]                         # the public site (servers, players, rotation); off without `bind`
@@ -300,6 +301,7 @@ struct AdminSection {
     allow_ips: Vec<String>,
     trusted_proxies: Vec<String>,
     require_totp_for_admins: bool,
+    min_password_length: usize,
     extra_origins: Vec<String>,
 }
 
@@ -315,6 +317,7 @@ impl Default for AdminSection {
             allow_ips: Vec::new(),
             trusted_proxies: Vec::new(),
             require_totp_for_admins: true,
+            min_password_length: 12,
             extra_origins: Vec::new(),
         }
     }
@@ -357,6 +360,8 @@ pub struct AdminSettings {
     pub allow_ips: Vec<IpNet>,
     pub trusted_proxies: Vec<IpNet>,
     pub require_totp: bool,
+    /// As written in the file; the admin site never goes below 8 (`hd2sm run` warns when it says less).
+    pub min_password_length: usize,
     pub extra_origins: Vec<String>,
 }
 
@@ -556,6 +561,7 @@ impl Settings {
             allow_ips: nets("allow_ips", &section.allow_ips)?,
             trusted_proxies: nets("trusted_proxies", &section.trusted_proxies)?,
             require_totp: section.require_totp_for_admins,
+            min_password_length: section.min_password_length,
             extra_origins: section.extra_origins,
         })
     }
@@ -719,6 +725,12 @@ mod tests {
             ["127.0.0.1/32".parse::<IpNet>().unwrap()]
         );
         assert!(!admin.require_totp);
+        assert_eq!(admin.min_password_length, 12, "the default");
+        let short = parse("[admin]\nmin_password_length = 4").unwrap();
+        assert_eq!(
+            short.admin.min_password_length, 4,
+            "kept as written; raised to 8 where used"
+        );
         assert_eq!(admin.extra_origins, ["https://admin.example.org"]);
         assert_eq!(settings.admin_url(), "https://localhost:9443");
 

@@ -192,12 +192,20 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         profiles,
         Some(daemon.clone()),
     );
+    if settings.admin.min_password_length < hd2sm_web::auth::PASSWORD_FLOOR {
+        tracing::warn!(
+            "admin.min_password_length = {} is below the lowest allowed: passwords need at least {} characters",
+            settings.admin.min_password_length,
+            hd2sm_web::auth::PASSWORD_FLOOR
+        );
+    }
     let admin = Admin::with_doctor(
         daemon.clone(),
         AdminConfig {
             extra_origins: settings.admin.extra_origins.clone(),
             hsts: settings.admin.hsts,
             require_totp_for_admins: settings.admin.require_totp,
+            min_password_length: settings.admin.min_password_length,
             setup_token_file: Some(settings.setup_token_file()),
             allow_ips: settings.admin.allow_ips.clone(),
             trusted_proxies: settings.admin.trusted_proxies.clone(),

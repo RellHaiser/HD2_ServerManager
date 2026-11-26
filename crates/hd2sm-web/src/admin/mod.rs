@@ -95,6 +95,8 @@ pub struct AdminConfig {
     pub hsts: bool,
     /// Installation admins must set up TOTP before they can do anything else.
     pub require_totp_for_admins: bool,
+    /// The shortest password accepted (`[admin] min_password_length`); never below 8.
+    pub min_password_length: usize,
     /// The name authenticator apps show for the account.
     pub totp_issuer: String,
     /// Where `hd2sm run` wrote the first-run setup token; deleted once setup is done.
@@ -119,6 +121,7 @@ impl Default for AdminConfig {
             extra_origins: Vec::new(),
             hsts: false,
             require_totp_for_admins: true,
+            min_password_length: crate::auth::PASSWORD_MIN,
             totp_issuer: "hd2sm".into(),
             setup_token_file: None,
             allow_ips: Vec::new(),
@@ -234,6 +237,11 @@ impl Admin {
 
     pub fn now(&self) -> Timestamp {
         self.backend.now()
+    }
+
+    /// The shortest password accepted, as in force (never below 8).
+    pub fn password_min(&self) -> usize {
+        crate::auth::password_min(self.config.min_password_length)
     }
 
     pub fn config(&self) -> &AdminConfig {
