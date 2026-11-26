@@ -4,21 +4,29 @@
 //! is not known (no status reply yet, a map outside the rotation) is left out; the spaces around it are
 //! joined when the text is split into `asay` lines. Admins' texts are checked for unknown placeholders
 //! when saved, so `{mpa}` is refused rather than shown in game.
+//!
+//! `{br}` starts a new chat message there, even when the text would fit in one line: it is filled with
+//! [`BREAK`], where [`split_asay`](crate::console::split_asay) breaks the text.
 
 use crate::console::MapName;
 
+/// What `{br}` is filled with: a character no value can carry (it is taken out of values), where
+/// [`split_asay`](crate::console::split_asay) starts a new line.
+pub const BREAK: char = '\u{1e}';
+
 /// Placeholders announcements may use.
-pub const ANNOUNCEMENT_PLACEHOLDERS: [&str; 5] =
-    ["server", "map", "next_map", "players", "max_players"];
+pub const ANNOUNCEMENT_PLACEHOLDERS: [&str; 6] =
+    ["server", "map", "next_map", "players", "max_players", "br"];
 
 /// Placeholders the welcome message may use.
-pub const WELCOME_PLACEHOLDERS: [&str; 6] = [
+pub const WELCOME_PLACEHOLDERS: [&str; 7] = [
     "server",
     "map",
     "next_map",
     "players",
     "max_players",
     "name",
+    "br",
 ];
 
 /// What the placeholders stand for right now.
@@ -35,15 +43,19 @@ pub struct Values {
 
 impl Values {
     fn get(&self, key: &str) -> Option<String> {
-        Some(match key {
-            "server" => self.server.clone(),
-            "map" => self.map.clone(),
-            "next_map" => self.next_map.clone(),
-            "players" => self.players.map(|n| n.to_string()).unwrap_or_default(),
-            "max_players" => self.max_players.map(|n| n.to_string()).unwrap_or_default(),
-            "name" => self.name.clone(),
-            _ => return None,
-        })
+        Some(
+            match key {
+                "server" => self.server.clone(),
+                "map" => self.map.clone(),
+                "next_map" => self.next_map.clone(),
+                "players" => self.players.map(|n| n.to_string()).unwrap_or_default(),
+                "max_players" => self.max_players.map(|n| n.to_string()).unwrap_or_default(),
+                "name" => self.name.clone(),
+                "br" => return Some(BREAK.to_string()),
+                _ => return None,
+            }
+            .replace(BREAK, ""),
+        )
     }
 }
 
@@ -176,6 +188,42 @@ mod tests {
                 .iter()
                 .all(|l| l.as_str().len() <= crate::console::ASAY_MAX_LEN)
         );
+    }
+
+    #[test]
+    fn br_starts_a_new_line() {
+        let lines: Vec<String> = split_asay(&fill(
+            "Welcome {name}!{br}Have fun on {map}.",
+            &Values {
+                name: "Bob".into(),
+                ..values()
+            },
+        ))
+        .into_iter()
+        .map(|l| l.as_str().to_owned())
+        .collect();
+        assert_eq!(lines, ["Welcome Bob!", "Have fun on Alps3."]);
+        // Spaces around it do not matter; empty parts make no empty lines.
+        let lines = split_asay(&fill("{br}One {br} {br}Two{br}", &values()));
+        assert_eq!(
+            lines.iter().map(|l| l.as_str()).collect::<Vec<_>>(),
+            ["One", "Two"]
+        );
+        // A long part still wraps at 43 characters.
+        let long = split_asay(&fill(
+            &format!("Short{{br}}{}", "word ".repeat(12)),
+            &values(),
+        ));
+        assert_eq!(long[0].as_str(), "Short");
+        assert!(long.len() > 2);
+        // A player cannot bring a break in with their name.
+        let sneaky = Values {
+            name: format!("Bob{BREAK}Admin"),
+            ..values()
+        };
+        assert_eq!(split_asay(&fill("Hi {name}", &sneaky)).len(), 1);
+        assert!(unknown("a{br}b", &ANNOUNCEMENT_PLACEHOLDERS).is_empty());
+        assert!(unknown("a{br}b", &WELCOME_PLACEHOLDERS).is_empty());
     }
 
     #[test]
