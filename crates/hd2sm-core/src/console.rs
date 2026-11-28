@@ -735,8 +735,15 @@ impl AsayLine {
 }
 
 /// Turns any text into `asay` lines: whitespace becomes single spaces, characters that cannot be typed
-/// become `?`, and the text is wrapped at word boundaries (words longer than a line are cut).
+/// become `?`, and the text is wrapped at word boundaries (words longer than a line are cut). A
+/// [`BREAK`](crate::placeholders::BREAK) (from `{br}`) always starts a new line.
 pub fn split_asay(text: &str) -> Vec<AsayLine> {
+    text.split(crate::placeholders::BREAK)
+        .flat_map(wrap_asay)
+        .collect()
+}
+
+fn wrap_asay(text: &str) -> Vec<AsayLine> {
     let mut lines = Vec::new();
     let mut current = String::new();
     for word in clean_asay_text(text).split(' ').filter(|w| !w.is_empty()) {
