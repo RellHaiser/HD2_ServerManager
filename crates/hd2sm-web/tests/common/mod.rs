@@ -208,6 +208,7 @@ impl Rig {
         let rig = Self::relaxed().await;
         let config = AdminConfig {
             require_totp_for_admins: false,
+            min_password_length: hd2sm_web::auth::PASSWORD_MIN,
             ..AdminConfig::default()
         };
         Self::with_doctor(
@@ -241,6 +242,7 @@ impl Rig {
     pub async fn relaxed() -> Self {
         Self::new(AdminConfig {
             require_totp_for_admins: false,
+            min_password_length: hd2sm_web::auth::PASSWORD_MIN,
             ..AdminConfig::default()
         })
         .await
