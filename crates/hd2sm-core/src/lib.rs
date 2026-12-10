@@ -12,6 +12,7 @@
 //! - [`diff`] — hot-apply vs restart-required profile changes (§6.2).
 //! - [`doctor`] — `doctor` check results and the hosts-file check (§14).
 //! - [`maplist`] — `mpmaplist.txt` reader for the per-instance map catalogue (§8.2).
+//! - [`maplist_check`] — checking an edited `mpmaplist.txt` by the game's own reading rules (§8.5).
 //! - [`metrics`] — metric points, recent history and minute / quarter-hour rollups (§5.5).
 //! - [`bans`] — global and per-server bans by name and/or IP with expiry, the matcher, kick messages,
 //!   legacy ban list entries (§7).
@@ -45,6 +46,7 @@ pub mod host;
 pub mod instance;
 pub mod legacy;
 pub mod maplist;
+pub mod maplist_check;
 pub mod metrics;
 pub mod model;
 pub mod mods;

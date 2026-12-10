@@ -189,6 +189,7 @@ line limit). Map names are typed bare, so they also may not contain spaces or st
 | `base_installs`, `exe_profiles` | registered pristine installs; known exe hashes → addresses |
 | `mods`, `mod_versions` | metadata, server overlay zip, client package (file or https URL), hashes, sizes |
 | `instances`, `instance_mods`, `map_catalog` | per-server game folder, mod order, parsed `mpmaplist.txt`. As built (4b, 4d): `instances`, `instance_plans` + `plan_mods` (what to build from) and `instance_mods` (what was built); no `map_catalog` table, the instance's `mpmaplist.txt` is read when needed |
+| `server_map_lists` | a server's own `mpmaplist.txt` (§8.5) |
 | `player_sessions` | server, name, IP, slot, joined/left, kick reason (retention configurable). As built (3a): also the name's ban-style key, how the visit ended (`left`, `kicked`, `server_stopped`, `unknown`) and the ban it was kicked for; kept 90 days (a constant for now) |
 | `events` | per-server event log (state changes, crashes, kicks, map changes …) |
 | `audit_log` | who (user / public / system), from where, action, target, before/after JSON |
@@ -621,6 +622,27 @@ and 31568. It answers no status query on any port, neither hd2sm's request nor G
 
 `check_profile` warns about all this.
 
+### 8.5 A server's own map list
+
+Keeping `mpmaplist.txt` up to date is a server admin's job, but the file comes from the base install or a mod,
+which only installation admins change. So a server may have its own (`server.config`; Map list tab,
+`GET/PUT/DELETE …/servers/{slug}/map-list`):
+
+- **Stored** in `server_map_lists` (schema 14): the text, who saved it, and the SHA-256 of the list it stands
+  in for. It is applied after the mods in every build (manifest source `"server"`).
+- **In the game folder** it is always a file of its own. Saving replaces the built instance's file at once
+  (`hd2sm_win::instances::replace_file`): the old link is removed and the new file moved in, never written
+  through the link, and `instance.json` is updated so `verify` still passes. Refused while a rebuild or check
+  runs, and for a server that does not run from an instance. If the write fails after the list is stored,
+  the tab says the file is not in place; saving again or a rebuild fixes it.
+- **Checked** by `hd2sm_core::maplist_check`, from the game's loader in the HD2 source port (the client's
+  code; both dedicated server programs hold the same element names, so they are taken to share it). The game ignores a file that is not well formed, and stops
+  without a word at the first element or game style it does not know (names compare with their case). It uses
+  map names as a printf format and copies text into a fixed buffer, so `%` in names and long text are refused:
+  a server admin must not be able to corrupt the server's memory through this file.
+- **Going stale:** when the list it stands in for no longer has the stored hash, the tab says so and shows the
+  maps that differ, per style. Nothing is merged.
+
 ---
 
 ## 9. Users, roles and permissions
@@ -832,6 +854,8 @@ Step 2f added the event stream, metrics and doctor routes; step 3a the player hi
 
 Since 6e the site creates servers (from a base install), changes a stopped server's port and deletes
 servers; the exe and a server's own game folder stay with the CLI.
+
+`GET/PUT/DELETE …/servers/{slug}/map-list` (`server.config`) is a server's own map list (§8.5).
 
 The sketch:
 

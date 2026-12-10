@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% import "macros.html" as m %}
+{% block content %}
+<h1>{{ name }}</h1>
+{% call m::server_tabs(slug, "map-list", tabs) %}{% endcall %}
+
+<section class="panel">
+  <h2>Map list</h2>
+  <p>The maps this server knows, and the equipment and objectives of each: its <span class="mono">mpmaplist.txt</span>.
+  {% if list.own %}<strong>This server has its own list</strong>, {{ saved }}.{% if !inherited_from.is_empty() %} It is used instead of the one from {{ inherited_from }}.{% endif %}
+  {% else if !inherited_from.is_empty() %}It comes from {{ inherited_from }}. Saving a change here gives this server its own list; other servers keep theirs.{% endif %}</p>
+  <p class="detail">{% for s in list.maps %}{% if !loop.first %} · {% endif %}{{ s.style }}: {{ s.count }}{% endfor %}</p>
+  {% if let Some(why) = list.locked %}<p class="notice warn">It cannot be changed here: {{ why }}.</p>{% endif %}
+  {% if !list.in_place %}<p class="notice warn">The saved list is not in the game folder yet. Save it again, or rebuild the instance.</p>{% endif %}
+  {% if list.inherited_changed && !inherited_from.is_empty() %}<p class="notice warn">The list from {{ inherited_from }} is not the one this was made from: it has changed, or the server's mods have. Look at the differences below; saving your list again marks it as checked.</p>{% endif %}
+  {% for w in list.map_warnings %}<p class="notice warn">{{ w }}</p>{% endfor %}
+</section>
+
+{% if !list.changes.is_empty() %}
+<section class="panel">
+  <h2>Compared with {{ inherited_from }}</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Style</th><th>Only in this server's list</th><th>Left out of it</th></tr></thead>
+    <tbody>
+    {% for c in list.changes %}<tr><td>{{ c.style }}</td><td>{{ c.only_here.join(", ") }}</td><td>{{ c.only_there.join(", ") }}</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
+
+<form class="stack panel" hx-put="/admin/api/servers/{{ slug }}/map-list" hx-swap="none" data-then="maplist reload">
+  <h2>Edit</h2>
+  <label>Load a file into the editor <input type="file" accept=".txt,.xml,text/plain" data-load-into="#map-list-text"{% if list.locked.is_some() %} disabled{% endif %}>
+    <span class="hint">It is only used once you save.</span></label>
+  <label>mpmaplist.txt <textarea id="map-list-text" name="text" class="mono code" rows="28" wrap="off" spellcheck="false" autocomplete="off" required{% if list.locked.is_some() %} readonly{% endif %}>
+{{ list.text }}</textarea></label>
+  <p class="hint">Saving checks the list the way the game reads it and says what is wrong and where. The server reads its list when it starts: <strong>restart it to use a change</strong>. Adding a map here does not install it; its files must come from the base install or a mod.</p>
+  <div class="actions">
+    <button class="primary"{% if list.locked.is_some() %} disabled{% endif %}>Save</button>
+    {% if list.own && list.locked.is_none() && !inherited_from.is_empty() %}
+    <button type="button" class="danger" hx-delete="/admin/api/servers/{{ slug }}/map-list" hx-swap="none" hx-params="none" hx-confirm="Drop {{ name }}'s own map list and use the one from {{ inherited_from }} again? This cannot be undone." data-done="The server uses the list from {{ inherited_from }} again. Restart it to apply." data-then="reload">Use the list from {{ inherited_from }}</button>
+    {% endif %}
+  </div>
+</form>
+{% endblock %}

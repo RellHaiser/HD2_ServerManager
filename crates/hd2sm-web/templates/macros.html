@@ -70,6 +70,7 @@
   <a href="/admin/servers/{{ slug }}"{% if current == "overview" %} class="current" aria-current="page"{% endif %}>Overview</a>
   {% if tabs.config %}
   <a href="/admin/servers/{{ slug }}/profiles"{% if current == "profiles" %} class="current" aria-current="page"{% endif %}>Profiles</a>
+  <a href="/admin/servers/{{ slug }}/map-list"{% if current == "map-list" %} class="current" aria-current="page"{% endif %}>Map list</a>
   <a href="/admin/servers/{{ slug }}/settings"{% if current == "settings" %} class="current" aria-current="page"{% endif %}>Settings</a>
   {% endif %}
   {% if tabs.instance %}
