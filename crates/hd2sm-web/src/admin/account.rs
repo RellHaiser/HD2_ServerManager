@@ -167,8 +167,8 @@ async fn password_matches(
 }
 
 /// Checks the policy and hashes on the blocking pool.
-async fn new_password_hash(password: String, username: &str) -> ApiResult<String> {
-    check_password(&password, username).map_err(ApiError::bad_request)?;
+async fn new_password_hash(admin: &Admin, password: String, username: &str) -> ApiResult<String> {
+    check_password(&password, username, admin.password_min()).map_err(ApiError::bad_request)?;
     let _turn = ARGON2_TURNS.acquire().await.map_err(ApiError::internal)?;
     tokio::task::spawn_blocking(move || hash_password(&password))
         .await
@@ -465,7 +465,7 @@ pub async fn change_password(
     Json(body): Json<PasswordChange>,
 ) -> ApiResult<Response> {
     confirm_password(&admin, &me, body.current).await?;
-    let hash = new_password_hash(body.new, &me.user.username).await?;
+    let hash = new_password_hash(&admin, body.new, &me.user.username).await?;
     let now = admin.now();
     admin
         .store()
@@ -774,7 +774,7 @@ pub async fn setup(
         return Err(bad_token());
     }
     check_username(&body.username)?;
-    let password_hash = new_password_hash(body.password, &body.username).await?;
+    let password_hash = new_password_hash(&admin, body.password, &body.username).await?;
     if admin
         .store()
         .check_token(hash, TokenPurpose::Setup, now, true)
@@ -881,7 +881,7 @@ pub async fn set_password(
 ) -> ApiResult<StatusCode> {
     admin.throttled(&[&client.throttle_key()])?;
     let (_, user) = link_user(&admin, &client, &body.token, false).await?;
-    let hash = new_password_hash(body.password, &user.username).await?;
+    let hash = new_password_hash(&admin, body.password, &user.username).await?;
     let (_, user) = link_user(&admin, &client, &body.token, true).await?;
     let now = admin.now();
     admin

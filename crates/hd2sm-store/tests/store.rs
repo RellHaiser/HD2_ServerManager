@@ -67,11 +67,11 @@ async fn opens_migrates_and_reopens() {
     let path = dir.path().join("hd2sm.sqlite");
     {
         let store = Store::open(&path, sealer()).await.unwrap();
-        assert_eq!(store.schema_version().await.unwrap(), 13);
+        assert_eq!(store.schema_version().await.unwrap(), 14);
         store.create_server(server("alpha", 11001)).await.unwrap();
     }
     let store = Store::open(&path, sealer()).await.unwrap();
-    assert_eq!(store.schema_version().await.unwrap(), 13);
+    assert_eq!(store.schema_version().await.unwrap(), 14);
     assert_eq!(store.servers().await.unwrap().len(), 1);
 
     let future = dir.path().join("future.sqlite");
@@ -85,7 +85,7 @@ async fn opens_migrates_and_reopens() {
         Store::open(&future, sealer()).await,
         Err(StoreError::TooNew {
             found: 99,
-            known: 13
+            known: 14
         })
     ));
 }
@@ -1937,4 +1937,30 @@ async fn rotation_positions_and_map_trouble() {
 
     store.delete_server(alpha.id).await.unwrap();
     assert_eq!(store.rotation_position(alpha.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn map_lists_are_kept_per_server() {
+    let store = memory().await;
+    let alpha = store.create_server(server("alpha", 11001)).await.unwrap();
+    let list = |text: &str, at| hd2sm_store::ServerMapList {
+        text: text.into(),
+        stands_for: Some("abc".into()),
+        updated_by: "op".into(),
+        updated_at: t(at),
+    };
+    assert_eq!(store.map_list(alpha.id).await.unwrap(), None);
+    for (text, at) in [("one", 1), ("two", 2)] {
+        store
+            .set_map_list(alpha.id, Some(list(text, at)))
+            .await
+            .unwrap();
+        assert_eq!(
+            store.map_list(alpha.id).await.unwrap(),
+            Some(list(text, at))
+        );
+    }
+    store.set_map_list(alpha.id, None).await.unwrap();
+    assert_eq!(store.map_list(alpha.id).await.unwrap(), None);
+    assert!(store.set_map_list(ServerId(99), None).await.is_err());
 }

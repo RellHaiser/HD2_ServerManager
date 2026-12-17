@@ -300,6 +300,16 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL
     ) STRICT;
     "#,
+    // 14: servers' own map lists (mpmaplist.txt), used instead of the base install's or a mod's.
+    r#"
+    CREATE TABLE server_map_lists (
+        server_id  INTEGER PRIMARY KEY REFERENCES servers (id) ON DELETE CASCADE,
+        text       TEXT NOT NULL,
+        stands_for TEXT,
+        updated_by TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    ) STRICT;
+    "#,
 ];
 
 pub(crate) fn migrate(connection: &mut Connection) -> Result<(), StoreError> {

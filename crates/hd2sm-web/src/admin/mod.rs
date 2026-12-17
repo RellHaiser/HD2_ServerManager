@@ -33,6 +33,7 @@
 //! | `GET/POST …/servers/{slug}/profiles` · `GET/PUT/DELETE …/profiles/{id}` · `POST …/activate` · `…/duplicate` | `server.config` |
 //! | `GET/POST …/servers/{slug}/whitelist` · `DELETE …/whitelist/{id}` (entries; enforcing it and clan mode are profile settings) | `server.config` (entry IPs: `players.view_ip`) |
 //! | `GET …/maps` · `GET …/settings` · `PATCH /admin/api/servers/{slug}` · `PUT …/announcements` · `PUT …/watchdog` · `POST/DELETE …/schedules` | `server.config` |
+//! | `GET/PUT/DELETE …/servers/{slug}/map-list` (the server's own `mpmaplist.txt`; see `map_list`) | `server.config` |
 //! | `GET /admin/api/users[/{id}]` | `install.users` |
 //! | `POST /admin/api/users` · `PUT …/{id}/roles` · `POST …/{id}/disable` · `enable` · `link` · `reset-totp` · `sign-out` · `DELETE …/{id}` | `install.users` + sudo |
 //! | `GET /admin/api/audit` | `install.audit` |
@@ -57,6 +58,7 @@ pub(crate) mod config;
 pub(crate) mod instance;
 pub(crate) mod lifecycle;
 pub(crate) mod maintenance;
+pub mod map_list;
 pub(crate) mod mods;
 mod monitor;
 pub mod players;
@@ -95,6 +97,8 @@ pub struct AdminConfig {
     pub hsts: bool,
     /// Installation admins must set up TOTP before they can do anything else.
     pub require_totp_for_admins: bool,
+    /// The shortest password accepted (`[admin] min_password_length`); never below 8.
+    pub min_password_length: usize,
     /// The name authenticator apps show for the account.
     pub totp_issuer: String,
     /// Where `hd2sm run` wrote the first-run setup token; deleted once setup is done.
@@ -119,6 +123,7 @@ impl Default for AdminConfig {
             extra_origins: Vec::new(),
             hsts: false,
             require_totp_for_admins: true,
+            min_password_length: crate::auth::PASSWORD_MIN,
             totp_issuer: "hd2sm".into(),
             setup_token_file: None,
             allow_ips: Vec::new(),
@@ -234,6 +239,11 @@ impl Admin {
 
     pub fn now(&self) -> Timestamp {
         self.backend.now()
+    }
+
+    /// The shortest password accepted, as in force (never below 8).
+    pub fn password_min(&self) -> usize {
+        crate::auth::password_min(self.config.min_password_length)
     }
 
     pub fn config(&self) -> &AdminConfig {
@@ -353,6 +363,13 @@ pub fn router(admin: Arc<Admin>) -> Router {
             post(config::duplicate_profile),
         )
         .route("/admin/api/servers/{slug}/maps", get(config::maps))
+        .route(
+            "/admin/api/servers/{slug}/map-list",
+            get(map_list::show)
+                .put(map_list::save)
+                .delete(map_list::reset)
+                .layer(DefaultBodyLimit::max(map_list::BODY_MAX)),
+        )
         .route(
             "/admin/api/servers/{slug}/whitelist",
             get(access::list).post(access::add),

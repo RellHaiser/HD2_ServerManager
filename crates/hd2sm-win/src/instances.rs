@@ -310,6 +310,28 @@ fn is_reparse_point(_path: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Puts `bytes` at `relative` in a game folder as a file of its own. A hard link there is taken away
+/// first, never written through: the base install or mod it shares the file with stays as it is. The new
+/// file is written beside `game` and moved in, so the server never sees half of it.
+pub fn replace_file(instance: &Path, game: &Path, relative: &str, bytes: &[u8]) -> io::Result<()> {
+    let target = join(game, relative);
+    let temporary = instance.join("replacing.tmp");
+    if temporary.exists() {
+        remove_file(&temporary)?;
+    }
+    fs::write(&temporary, bytes)?;
+    let placed = match fs::symlink_metadata(&target) {
+        Ok(_) => remove_file(&target),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+    .and_then(|()| fs::rename(&temporary, &target));
+    if placed.is_err() {
+        let _ = remove_file(&temporary);
+    }
+    placed
+}
+
 /// Deletes one file (or link) without touching its attributes.
 pub fn remove_file(path: &Path) -> io::Result<()> {
     os::remove_file(path)

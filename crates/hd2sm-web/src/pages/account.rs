@@ -13,7 +13,7 @@ use serde::Deserialize;
 use super::format::{assignment, qr_svg, when};
 use super::{AccountViewer, PageMeta, error_page, render};
 use crate::admin::{Admin, Pending, session};
-use crate::auth::{PASSWORD_MIN, TotpKey, secret_to_base32, token_hash};
+use crate::auth::{TotpKey, secret_to_base32, token_hash};
 use crate::error::ApiError;
 
 #[derive(Debug, Default, Deserialize)]
@@ -100,7 +100,7 @@ pub(crate) async fn setup(
         page: PageMeta::public("First-run setup"),
         token: query.token.unwrap_or_default().trim().to_owned(),
         open,
-        min: PASSWORD_MIN,
+        min: admin.password_min(),
     })
 }
 
@@ -148,7 +148,7 @@ pub(crate) async fn set_password(
         page: PageMeta::public("Set your password"),
         token,
         username,
-        min: PASSWORD_MIN,
+        min: admin.password_min(),
     })
 }
 
@@ -229,7 +229,7 @@ pub(crate) async fn account(
                 agent: s.user_agent.unwrap_or_default(),
             })
             .collect(),
-        min: PASSWORD_MIN,
+        min: admin.password_min(),
     })
 }
 

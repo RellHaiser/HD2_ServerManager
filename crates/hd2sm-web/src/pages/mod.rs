@@ -19,6 +19,7 @@ pub(crate) mod config;
 pub(crate) mod format;
 mod instance;
 mod manage;
+mod map_list;
 mod mods;
 mod players;
 mod public;
@@ -70,6 +71,10 @@ pub(crate) fn routes() -> Router<Arc<Admin>> {
         .route("/admin/base-installs", get(base::base_installs))
         .route("/admin/mods", get(mods::mods_page))
         .route("/admin/servers/{slug}/public", get(public::public_page))
+        .route(
+            "/admin/servers/{slug}/map-list",
+            get(map_list::map_list_page),
+        )
         .route(
             "/admin/servers/{slug}/instance",
             get(instance::instance_page),

@@ -66,6 +66,8 @@ pub enum FileSource {
     Base,
     /// A mod version's `files` folder, same path.
     Mod(ModRef),
+    /// The server itself: its own map list, kept in hd2sm's database.
+    Server,
 }
 
 impl FileSource {
@@ -73,6 +75,7 @@ impl FileSource {
         match self {
             Self::Base => "the base install".into(),
             Self::Mod(m) => m.to_string(),
+            Self::Server => "the server's own settings".into(),
         }
     }
 }
@@ -142,7 +145,7 @@ pub fn plan_files(base: &[FileEntry], mods: &[(ModRef, Vec<FileEntry>)]) -> File
                 .iter()
                 .filter_map(|s| match s {
                     FileSource::Mod(m) => Some(m.clone()),
-                    FileSource::Base => None,
+                    FileSource::Base | FileSource::Server => None,
                 })
                 .collect();
             if !mods.is_empty() {
@@ -156,6 +159,16 @@ pub fn plan_files(base: &[FileEntry], mods: &[(ModRef, Vec<FileEntry>)]) -> File
         plan.files.push(planned);
     }
     plan
+}
+
+impl FilePlan {
+    /// Takes a path out of the plan, because the server has its own file for it.
+    pub fn leave_out(&mut self, path: &str) {
+        self.files
+            .retain(|f| !f.file.path.eq_ignore_ascii_case(path));
+        self.conflicts
+            .retain(|c| !c.path.eq_ignore_ascii_case(path));
+    }
 }
 
 /// One file of an instance.
@@ -204,6 +217,16 @@ impl Manifest {
 
     pub fn entries(&self) -> Vec<FileEntry> {
         self.files.iter().map(|f| f.file.clone()).collect()
+    }
+
+    /// Records a file put in place of (or beside) the built ones, keeping the order by path.
+    pub fn set_file(&mut self, file: InstanceFile) {
+        let key = file.file.path.to_lowercase();
+        self.files.retain(|f| f.file.path.to_lowercase() != key);
+        let at = self
+            .files
+            .partition_point(|f| f.file.path.to_lowercase() < key);
+        self.files.insert(at, file);
     }
 
     /// How the game folder's files (as found) differ from the manifest, leaving out the files the server
