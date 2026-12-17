@@ -260,6 +260,24 @@ server's Events tab says why. Raising a running server above 6 takes effect at i
 - **What players need:** `--client` says what to download: nothing, the same files, a zip of their own,
   or a link. The public site offers it.
 
+**The map list.** `mpmaplist.txt` says which maps a server knows, with their equipment and objectives. A
+server gets it from its base install, or from the last of its mods that has one. A server's
+admins (the server admin role) can give it a list of its own on its **Map list** tab; no installation
+rights are needed.
+
+- **Editing:** change the text, or load a file into the editor, then save. hd2sm checks the list the way
+  the game reads it and refuses one the game would stop reading half-way, naming the line. It also warns
+  about profiles whose rotation has a map the list lacks.
+- **Using it:** the server reads the list when it starts, so restart it after a change.
+- **What it applies to:** only this server. The base install, the mods and other servers stay as they are,
+  and rebuilding the instance keeps the list. It is in hd2sm's database, so backups have it.
+- **New maps:** listing a map does not install it. Its files must come from the base install or a mod,
+  which an installation admin adds.
+- **When the base or a mod brings a newer list,** the server keeps its own. The tab says so and shows which
+  maps differ; saving again, or going back to the other list, settles it.
+- **Servers without an instance** (imported ones that run from their old game folder) need one first:
+  hd2sm does not change folders it did not build.
+
 ## 7. The public site
 
 The public site shows your servers, their players and map rotation, mod downloads, and two buttons
@@ -464,6 +482,9 @@ In short:
   players' addresses for bans.
 
 ## 16. What has been tried on a real server
+
+**Not tried on a real server yet:** a server's own map list (section 6). The checks follow the game's own
+reading code, and 28 of 29 real lists at hand pass them (the other is only part of a list).
 
 **Tried** on the development computer, with the 2004 Sabre Squadron server and a real game client:
 - running, watching and restarting servers: crashes, hangs, the crash-loop limit;

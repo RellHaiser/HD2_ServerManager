@@ -12,7 +12,8 @@
 //     data-then="…"   on success, space-separated: reload | go:<url> ({id} is the answer's id) |
 //                      refresh:<selector> | reset | login (to the TOTP step or the dashboard) |
 //                      link:<selector> (show a set-password link) | effect (show what a profile change
-//                      did to the running server, and its warnings)
+//                      did to the running server, and its warnings) | maplist (what saving a map
+//                      list gave)
 //     data-done="…"   a message to show on success
 //   Messages survive a reload or go that follows them. Failures show the API's error, or go where the
 //   error code says (signed out, sudo, TOTP enrolment).
@@ -26,6 +27,8 @@
 // - form[data-upload="<url>"] (the Mods page): each chosen file of its input[type=file][data-upload-field]
 //   is first sent to that URL as the request body (with a progress bar), the answer's upload id goes into
 //   the hidden field of that name, and then htmx sends the form (hx-trigger="uploaded").
+// - input[type=file][data-load-into="selector"] (the Map list tab): puts the chosen text file into that
+//   textarea, read as Windows-1252 like the game does (UTF-8 when it starts with that mark).
 (function () {
   "use strict";
 
@@ -239,6 +242,16 @@
     }
   }
 
+  // What saving a server's map list gave (the Map list tab).
+  function mapListSaved(body) {
+    if (!body) return;
+    var warnings = body.warnings || [];
+    var text = body.own
+      ? "Saved: " + body.maps + (body.maps === 1 ? " map" : " maps") + ". Restart the server to use it."
+      : "That is the list the server has without one of its own, so it uses that one.";
+    flash([text].concat(warnings).join("\n"), warnings.length ? "warn" : "ok");
+  }
+
   // What a profile save or activation did, and its warnings.
   function effect(body) {
     if (!body) return;
@@ -278,6 +291,9 @@
           break;
         case "effect":
           effect(body);
+          break;
+        case "maplist":
+          mapListSaved(body);
           break;
         case "link":
           var box = document.querySelector(arg);
@@ -339,6 +355,31 @@
         flash("Copied.", "ok");
       });
     }
+  });
+
+  document.addEventListener("change", function (evt) {
+    var input = evt.target;
+    if (!input.matches || !input.matches("input[type=file][data-load-into]")) return;
+    var area = document.querySelector(input.getAttribute("data-load-into"));
+    var file = input.files && input.files[0];
+    if (!area || !file) return;
+    if (file.size > 1024 * 1024) {
+      flash("That file is larger than the 1 MB the game reads.", "error");
+      input.value = "";
+      return;
+    }
+    file.arrayBuffer().then(
+      function (buffer) {
+        var head = new Uint8Array(buffer, 0, Math.min(3, buffer.byteLength));
+        var utf8 = head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf;
+        area.value = new TextDecoder(utf8 ? "utf-8" : "windows-1252").decode(buffer);
+        input.value = "";
+        flash("Loaded " + file.name + " into the editor. Save to use it.", "ok");
+      },
+      function () {
+        flash("That file could not be read.", "error");
+      }
+    );
   });
 
   // Map rotation editor. The rotation is a list of <li> holding a hidden data-array input named

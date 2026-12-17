@@ -14,6 +14,8 @@ use hd2sm_core::model::UserId;
 use hd2sm_core::rbac::{self, Assignment, On, Permission as P, Role, Scope};
 use serde_json::{Value, json};
 
+const MAP_LIST: &str = r#"<MAP_LIST><GAMESTYLE type="hd2multiplayer"><MAP name="Alps3" dir="Alps3_mp"></MAP></GAMESTYLE></MAP_LIST>"#;
+
 #[derive(Debug, Clone, Copy)]
 enum Target {
     Installation,
@@ -69,7 +71,7 @@ fn assign(role: Role, scope: Scope) -> Assignment {
 
 struct World {
     rig: Rig,
-    /// Holds the instances folder the rebuild and check jobs use (they fail: nothing is on disk).
+    /// Holds the instances folder the rebuild and check jobs use (they fail: the game is not on disk).
     _dir: hd2sm_win::testing::Scratch,
     personas: Vec<(&'static str, Vec<Assignment>, Session)>,
     victim: UserId,
@@ -113,7 +115,30 @@ async fn world() -> World {
         )
         .await
         .unwrap();
+    // Both servers have a map list of their own, and just enough on disk to change it or go back.
+    std::fs::create_dir_all(dir.path().join("base")).unwrap();
+    std::fs::write(dir.path().join("base").join("mpmaplist.txt"), MAP_LIST).unwrap();
     for (server, slug) in [(rig.alpha, "alpha"), (rig.bravo, "bravo")] {
+        let instance = dir.path().join("instances").join(slug);
+        std::fs::create_dir_all(instance.join("game")).unwrap();
+        let manifest = json!({
+            "format": hd2sm_core::instance::MANIFEST_FORMAT,
+            "server": slug,
+            "base": {
+                "id": base.id, "name": "Vanilla", "path": dir.path().join("base"),
+                "scanned_at": rig.now()
+            },
+            "built_at": rig.now(),
+            "files": []
+        });
+        std::fs::write(instance.join("instance.json"), manifest.to_string()).unwrap();
+        let own = hd2sm_store::ServerMapList {
+            text: MAP_LIST.replace("Alps3", "Brest"),
+            stands_for: None,
+            updated_by: "test".into(),
+            updated_at: rig.now(),
+        };
+        rig.store().set_map_list(server, Some(own)).await.unwrap();
         rig.store()
             .set_instance_plan(server, base.id, vec![], rig.now())
             .await
@@ -549,6 +574,13 @@ fn cases(w: &World) -> Vec<Case> {
             ),
             config("DELETE", format!("{profiles}/{spare}"), None),
             config("GET", format!("{server}/maps"), None),
+            config("GET", format!("{server}/map-list"), None),
+            config(
+                "PUT",
+                format!("{server}/map-list"),
+                Some(json!({ "text": MAP_LIST.replace("Alps3", "Desert1") })),
+            ),
+            config("DELETE", format!("{server}/map-list"), None),
             config("GET", format!("{server}/whitelist"), None),
             config(
                 "POST",

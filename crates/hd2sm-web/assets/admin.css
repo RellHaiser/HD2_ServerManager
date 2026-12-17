@@ -205,6 +205,7 @@ details[open] > summary { margin-bottom: 0.5rem; }
 
 h3 { font-size: 1rem; margin: 0 0 0.5rem; }
 textarea { width: 100%; resize: vertical; }
+textarea.code { font-weight: normal; white-space: pre; overflow: auto; tab-size: 4; font-size: 0.8rem; line-height: 1.4; }
 
 .tabs { display: flex; gap: 0.25rem; margin: -0.5rem 0 1rem; border-bottom: 1px solid var(--line); }
 .tabs a {

@@ -14,15 +14,18 @@
 use std::path::{Path, PathBuf};
 
 use hd2sm_core::instance::{
-    BaseInstall, Drift, FileSource, INSTANCE_GAME_DIR, InstanceFile, MANIFEST_FILE,
-    MANIFEST_FORMAT, Manifest, ManifestBase, ModRef, plan_files, total_bytes,
+    BaseInstall, Drift, FileEntry, FileSource, INSTANCE_GAME_DIR, INSTANCE_NEW_DIR, InstanceFile,
+    MANIFEST_FILE, MANIFEST_FORMAT, Manifest, ManifestBase, ModRef, plan_files, total_bytes,
 };
 use hd2sm_core::maplist::parse_mpmaplist;
+use hd2sm_core::maplist_check::MAP_LIST_FILE;
 use hd2sm_core::mods::MOD_FILES_DIR;
-use hd2sm_core::text::decode_cp1252;
+use hd2sm_core::text::{decode_cp1252, encode_cp1252};
 use hd2sm_store::{InstanceRecord, NewInstance, ServerRecord, Store, StoreError};
+use hd2sm_win::exe_profile::to_hex;
 use hd2sm_win::instances::{self as builder, BuildError, Placement, Source, join};
 use jiff::Timestamp;
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, thiserror::Error)]
 pub enum InstanceError {
@@ -158,7 +161,14 @@ impl Builder {
                 store.mod_files(used.version_id).await?,
             ));
         }
-        let files = plan_files(&base_files, &mods);
+        let mut files = plan_files(&base_files, &mods);
+        let own_list = store.map_list(server.id).await?;
+        if own_list.is_some() {
+            files.leave_out(MAP_LIST_FILE);
+            notes.push(format!(
+                "{MAP_LIST_FILE} is the server's own (its Map list tab)"
+            ));
+        }
         let sources: Vec<Source> = files
             .files
             .iter()
@@ -173,6 +183,8 @@ impl Builder {
                             .join(MOD_FILES_DIR),
                         &planned.file.path,
                     ),
+                    // plan_files takes nothing from the server itself.
+                    FileSource::Server => PathBuf::new(),
                 },
                 file: planned.file.clone(),
                 label: planned.source.label(),
@@ -186,7 +198,7 @@ impl Builder {
                 .map_err(|e| InstanceError::Invalid(format!("the build stopped: {e}")))??
         };
         let now = Timestamp::now();
-        let manifest = Manifest {
+        let mut manifest = Manifest {
             format: MANIFEST_FORMAT,
             server: slug.clone(),
             base: ManifestBase {
@@ -209,6 +221,12 @@ impl Builder {
                 })
                 .collect(),
         };
+        if let Some(own) = own_list {
+            let bytes = encode_cp1252(&own.text);
+            let path = dir.join(INSTANCE_NEW_DIR).join(MAP_LIST_FILE);
+            std::fs::write(&path, &bytes).map_err(at(&path))?;
+            manifest.set_file(list_entry(&bytes, FileSource::Server));
+        }
         {
             let (target, manifest) = (dir.clone(), manifest.clone());
             tokio::task::spawn_blocking(move || -> std::io::Result<()> {
@@ -300,6 +318,86 @@ impl Builder {
         }
     }
 
+    /// The map list the server's instance has without one of its own: the last mod's that provides one,
+    /// else the base install's. `None` when none does.
+    pub async fn inherited_map_list(
+        &self,
+        store: &Store,
+        instance: &InstanceRecord,
+    ) -> Result<Option<InheritedList>, InstanceError> {
+        let base = store.base_install(instance.base_name.clone()).await?;
+        let mut places: Vec<(PathBuf, FileSource)> = instance
+            .mods
+            .iter()
+            .rev()
+            .map(|m| {
+                (
+                    self.mods_dir
+                        .join(&m.slug)
+                        .join(&m.version)
+                        .join(MOD_FILES_DIR),
+                    FileSource::Mod(ModRef {
+                        slug: m.slug.clone(),
+                        version: m.version.clone(),
+                    }),
+                )
+            })
+            .collect();
+        places.push((base.path, FileSource::Base));
+        tokio::task::spawn_blocking(move || {
+            for (folder, source) in places {
+                let path = folder.join(MAP_LIST_FILE);
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        return Ok(Some(InheritedList {
+                            sha256: to_hex(&Sha256::digest(&bytes).into()),
+                            bytes,
+                            source,
+                        }));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(at(&path)(error)),
+                }
+            }
+            Ok(None)
+        })
+        .await
+        .map_err(|e| InstanceError::Invalid(format!("stopped: {e}")))?
+    }
+
+    /// Puts a map list into the server's built game folder as a file of its own and records that in
+    /// `instance.json`. The server may run: it reads the list only when it starts.
+    pub async fn place_map_list(
+        &self,
+        store: &Store,
+        instance: &InstanceRecord,
+        bytes: Vec<u8>,
+        source: FileSource,
+    ) -> Result<(), InstanceError> {
+        let folder = instance.path.clone();
+        let manifest = tokio::task::spawn_blocking(move || -> Result<Manifest, InstanceError> {
+            let mut manifest = read_manifest(&folder)?;
+            let game = folder.join(INSTANCE_GAME_DIR);
+            builder::replace_file(&folder, &game, MAP_LIST_FILE, &bytes)
+                .map_err(at(&game.join(MAP_LIST_FILE)))?;
+            manifest.set_file(list_entry(&bytes, source));
+            write_manifest(&folder, &manifest).map_err(at(&folder.join(MANIFEST_FILE)))?;
+            Ok(manifest)
+        })
+        .await
+        .map_err(|e| InstanceError::Invalid(format!("stopped: {e}")))??;
+        let entries = manifest.entries();
+        store
+            .set_instance_counts(
+                instance.server,
+                entries.len() as u64,
+                total_bytes(&entries),
+                manifest.linked() as u64,
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Re-reads every file of the server's instance and compares it with `instance.json`.
     pub async fn verify(
         &self,
@@ -328,6 +426,27 @@ impl Builder {
         }
         let drift = manifest.drift(&scan.files);
         Ok((manifest, drift))
+    }
+}
+
+/// The map list an instance gets from its mods or base install.
+#[derive(Debug, Clone)]
+pub struct InheritedList {
+    pub bytes: Vec<u8>,
+    pub sha256: String,
+    pub source: FileSource,
+}
+
+/// The manifest's entry for a map list written as a file of its own.
+fn list_entry(bytes: &[u8], source: FileSource) -> InstanceFile {
+    InstanceFile {
+        file: FileEntry {
+            path: MAP_LIST_FILE.to_owned(),
+            size: bytes.len() as u64,
+            sha256: to_hex(&Sha256::digest(bytes).into()),
+        },
+        source,
+        linked: false,
     }
 }
 

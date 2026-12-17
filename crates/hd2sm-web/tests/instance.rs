@@ -476,3 +476,210 @@ async fn a_rebuild_can_wait_for_the_server_to_empty() {
         .await;
     assert_eq!(reply.status, 403);
 }
+
+const OWN_LIST: &str = "<MAP_LIST>\n<GAMESTYLE type=\"hd2multiplayer\">\n<MAP name=\"Alps3\" dir=\"Alps3_mp\"></MAP>\n<MAP name=\"Brest\" dir=\"Brest_mp\"></MAP>\n</GAMESTYLE>\n</MAP_LIST>\n";
+
+/// A server's admin (no installation rights) changes its map list: the base install's file stays as it
+/// is although the instance hard-links it, the list survives a rebuild, and it can be dropped again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_admin_edits_its_own_map_list() {
+    const PATH: &str = "/admin/api/servers/alpha/map-list";
+    let dir = hd2sm_win::testing::scratch();
+    let (rig, admin) = setup(dir.path()).await;
+    let owner = rig
+        .user(
+            "owner",
+            vec![Assignment::new(Role::ServerAdmin, Scope::Server(rig.alpha)).unwrap()],
+        )
+        .await;
+    let owner = rig.session(owner, false).await;
+    let body = || Some(json!({ "text": OWN_LIST }));
+
+    // No instance yet: nothing hd2sm may write to.
+    let reply = rig.call("PUT", PATH, Some(&owner), body()).await;
+    assert_eq!(reply.status, 409, "{}", reply.json);
+    let reply = rig.call("GET", PATH, Some(&owner), None).await;
+    assert!(
+        reply.json["locked"]
+            .as_str()
+            .unwrap()
+            .contains("no instance"),
+        "{}",
+        reply.json
+    );
+
+    let base_list = dir.path().join("base").join("mpmaplist.txt");
+    let read_only = |on: bool| {
+        let mut permissions = std::fs::metadata(&base_list).unwrap().permissions();
+        permissions.set_readonly(on);
+        std::fs::set_permissions(&base_list, permissions).unwrap();
+    };
+    read_only(true);
+    let rebuild = async || {
+        let reply = rig
+            .call(
+                "POST",
+                "/admin/api/servers/alpha/instance/rebuild",
+                Some(&admin),
+                None,
+            )
+            .await;
+        assert_eq!(reply.status, 202, "{}", reply.json);
+        let done = until_done(&rig, &admin).await;
+        assert_eq!(done["job"]["state"], "done", "{done}");
+        done
+    };
+    let check = async || {
+        let reply = rig
+            .call(
+                "POST",
+                "/admin/api/servers/alpha/instance/verify",
+                Some(&admin),
+                None,
+            )
+            .await;
+        assert_eq!(reply.status, 202, "{}", reply.json);
+        let done = until_done(&rig, &admin).await;
+        assert_eq!(done["job"]["state"], "done", "{done}");
+    };
+    let reply = rig
+        .call(
+            "PUT",
+            "/admin/api/servers/alpha/instance/plan",
+            Some(&admin),
+            Some(json!({ "base": "Vanilla", "mods": ["cmp@1"] })),
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.json);
+    let built = rebuild().await;
+    let linked = built["built"]["linked"].as_u64().unwrap();
+    assert_eq!(
+        linked, 2,
+        "the read-only list and the mod's file are hard links: {built}"
+    );
+    let placed = dir
+        .path()
+        .join("instances")
+        .join("alpha")
+        .join("game")
+        .join("mpmaplist.txt");
+
+    let before = rig.call("GET", PATH, Some(&owner), None).await.json;
+    assert_eq!(before["own"], false);
+    assert_eq!(before["text"], MAPLIST);
+    assert_eq!(before["locked"], Value::Null);
+
+    // What the game cannot read is refused, and nothing changes.
+    let reply = rig
+        .call(
+            "PUT",
+            PATH,
+            Some(&owner),
+            Some(json!({ "text": OWN_LIST.replace("hd2multiplayer", "Objectives") })),
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.json);
+    assert_eq!(reply.json["code"], "bad_map_list");
+    assert!(reply.json["error"].as_str().unwrap().contains("line 2"));
+    assert_eq!(std::fs::read_to_string(&placed).unwrap(), MAPLIST);
+
+    // Refused while a job works in the folder.
+    let job = Job::new(
+        JobKind::Rebuild,
+        JobState::Building,
+        "someone".into(),
+        rig.now(),
+    );
+    rig.admin.jobs().begin(rig.alpha, job).unwrap();
+    let reply = rig.call("PUT", PATH, Some(&owner), body()).await;
+    assert_eq!(reply.status, 409, "{}", reply.json);
+    rig.admin
+        .jobs()
+        .finish(rig.alpha, true, String::new(), Vec::new(), rig.now());
+
+    let reply = rig.call("PUT", PATH, Some(&owner), body()).await;
+    assert_eq!(reply.status, 200, "{}", reply.json);
+    assert_eq!(reply.json["maps"], 2);
+    let windows_ends = OWN_LIST.replace('\n', "\r\n");
+    assert_eq!(std::fs::read_to_string(&placed).unwrap(), windows_ends);
+    assert_eq!(
+        std::fs::read_to_string(&base_list).unwrap(),
+        MAPLIST,
+        "never written through the link"
+    );
+    assert!(
+        std::fs::metadata(&base_list)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    check().await;
+
+    // It outlives a rebuild, which counts the same files.
+    let rebuilt = rebuild().await;
+    assert_eq!(rebuilt["built"]["files"], built["built"]["files"]);
+    assert_eq!(rebuilt["built"]["linked"], 1);
+    assert_eq!(std::fs::read_to_string(&placed).unwrap(), windows_ends);
+    check().await;
+
+    let own = rig.call("GET", PATH, Some(&owner), None).await.json;
+    assert_eq!(own["own"], true);
+    assert_eq!(own["updated_by"], "owner");
+    assert_eq!(own["in_place"], true);
+    assert_eq!(own["inherited_changed"], false);
+    assert_eq!(own["changes"][0]["only_here"], json!(["Brest"]));
+
+    // The base's list changes later: the page says so.
+    read_only(false);
+    std::fs::write(&base_list, MAPLIST.replace("Alps3", "Alps4")).unwrap();
+    let own = rig.call("GET", PATH, Some(&owner), None).await.json;
+    assert_eq!(own["inherited_changed"], true);
+    let (status, html) = rig
+        .raw("GET", "/admin/servers/alpha/map-list", Some(&owner))
+        .await;
+    assert_eq!(status, 200);
+    for needle in [
+        "This server has its own list",
+        "is not the one this was made from",
+        "Alps4",
+        "class=\"current\" aria-current=\"page\">Map list</a>",
+    ] {
+        assert!(html.contains(needle), "{needle} missing");
+    }
+    std::fs::write(&base_list, MAPLIST).unwrap();
+
+    // Back to the base's.
+    let reply = rig.call("DELETE", PATH, Some(&owner), None).await;
+    assert_eq!(reply.status, 200, "{}", reply.json);
+    assert_eq!(reply.json["own"], false);
+    assert_eq!(std::fs::read_to_string(&placed).unwrap(), MAPLIST);
+    check().await;
+    let reply = rig.call("DELETE", PATH, Some(&owner), None).await;
+    assert_eq!(reply.status, 409, "nothing left to drop");
+    let actions = rig.audit_actions().await;
+    for action in ["server.map_list", "server.map_list_reset"] {
+        assert!(actions.iter().any(|a| a == action), "{action}: {actions:?}");
+    }
+
+    // A list near the game's limit gets past the body limit.
+    let big = OWN_LIST.replacen(
+        "<GAMESTYLE",
+        &format!("<!--{}-->\n<GAMESTYLE", "\n".repeat(400_000)),
+        1,
+    );
+    let reply = rig
+        .call("PUT", PATH, Some(&owner), Some(json!({ "text": big })))
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.json);
+
+    // Other servers are not theirs.
+    let reply = rig
+        .call(
+            "PUT",
+            "/admin/api/servers/bravo/map-list",
+            Some(&owner),
+            body(),
+        )
+        .await;
+    assert_eq!(reply.status, 404, "{}", reply.json);
+}
