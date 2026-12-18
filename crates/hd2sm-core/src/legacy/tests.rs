@@ -2,7 +2,7 @@
 //! (`tests/fixtures/legacy`; every value invented, IPs from RFC 5737).
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::access::Side;
@@ -325,4 +325,18 @@ fn the_spectre_fixture_reads_and_plans() {
     assert_eq!(plan.global_bans.len(), 2, "both entries, the bare IP too");
     assert_eq!(coop.whitelist.len(), 1);
     assert!(plan.users.is_empty());
+}
+
+#[test]
+fn exe_paths_are_windows_paths_on_every_system() {
+    let split = |text: &str| folder_and_file(Path::new(text));
+    let both = |folder: &str, file: &str| (Some(PathBuf::from(folder)), Some(file.to_owned()));
+    assert_eq!(
+        split(r"C:\Games\HD2\HD2DS.exe"),
+        both(r"C:\Games\HD2", "HD2DS.exe")
+    );
+    assert_eq!(split("D:/HD2/HD2DS.exe"), both("D:/HD2", "HD2DS.exe"));
+    assert_eq!(split(r"C:\HD2DS.exe"), both(r"C:\", "HD2DS.exe"));
+    assert_eq!(split("HD2DS.exe"), both("", "HD2DS.exe"), "no folder");
+    assert_eq!(split(""), (None, None));
 }

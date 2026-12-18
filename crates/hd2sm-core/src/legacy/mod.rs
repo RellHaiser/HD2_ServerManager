@@ -25,7 +25,7 @@ pub mod servermanager;
 pub mod spectre;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::access::{ClanMode, Side, WhitelistDraft};
@@ -638,6 +638,37 @@ fn whitelist(entries: &[String], n: &mut Notes<'_>) -> Vec<WhitelistDraft> {
     drafts
 }
 
+/// An exe path's folder and file name. The old managers ran on Windows, so their files hold Windows
+/// paths: where `Path` splits only on `/` (Unix), `\` separates too.
+fn folder_and_file(exe: &Path) -> (Option<PathBuf>, Option<String>) {
+    #[cfg(windows)]
+    {
+        (
+            exe.parent().map(PathBuf::from),
+            exe.file_name().map(|f| f.to_string_lossy().into_owned()),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let text = exe.to_string_lossy();
+        let text = text.trim_end_matches(['\\', '/']);
+        match text.rfind(['\\', '/']) {
+            Some(at) => {
+                // A root (`C:\`, `\`) keeps its separator, as `Path::parent` keeps it on Windows.
+                let folder = &text[..at];
+                let folder = if folder.is_empty() || folder.ends_with(':') {
+                    &text[..=at]
+                } else {
+                    folder
+                };
+                (Some(PathBuf::from(folder)), Some(text[at + 1..].to_owned()))
+            }
+            None if text.is_empty() => (None, None),
+            None => (Some(PathBuf::new()), Some(text.to_owned())),
+        }
+    }
+}
+
 /// Turns an old configuration into what hd2sm would create. `existing_slugs` and `existing_ports` (game
 /// port blocks) are the servers hd2sm already has; an import never changes them. `file` names the source
 /// in ban reasons.
@@ -722,11 +753,11 @@ pub fn plan(
             continue;
         }
         let exe_path = old.exe_path.clone().or_else(|| config.exe_path.clone());
-        let game_dir = exe_path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(PathBuf::from)
-            .filter(|d| !d.as_os_str().is_empty());
+        let (game_dir, exe_file) = match &exe_path {
+            Some(path) => folder_and_file(path),
+            None => (None, None),
+        };
+        let game_dir = game_dir.filter(|d| !d.as_os_str().is_empty());
         let Some(game_dir) = game_dir else {
             n.add(
                 NoteLevel::Skipped,
@@ -735,11 +766,7 @@ pub fn plan(
             index_of_old.push(None);
             continue;
         };
-        let exe = match exe_path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|f| f.to_string_lossy().to_ascii_lowercase())
-        {
+        let exe = match exe_file.map(|f| f.to_ascii_lowercase()) {
             Some(file) if file == "hd2ds.exe" => ExeKind::Hd2,
             _ => ExeKind::SabreSquadron,
         };

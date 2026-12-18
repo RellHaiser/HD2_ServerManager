@@ -17,11 +17,11 @@ use hd2sm_core::schedule::{RestartSchedule, ScheduleRule};
 use hd2sm_core::script::START_SCRIPT_FILE;
 use hd2sm_query::{QueryError, QueryPlayer, QueryResult, ServerStatus};
 use hd2sm_supervisor::{
-    AnnounceMode, Announcements, Clock, Command, CpuRunaway, EventKind, PlannedRestart,
-    RestartReason, ServerHandle, ServerSpec, ServerState, StatusProbe, Supervisor, TokioClock,
-    TroubleCause, WatchPolicy,
+    AnnounceMode, Announcements, Clock, Command, CpuRunaway, EventKind, LegacyBackend,
+    PlannedRestart, RestartReason, ServerHandle, ServerSpec, ServerState, StatusProbe, Supervisor,
+    TokioClock, TroubleCause, WatchPolicy,
 };
-use hd2sm_win::mock::MockHost;
+use hd2sm_win::mock::{MockHost, MockProcess};
 use jiff::SignedDuration;
 use jiff::tz::TimeZone;
 use tokio::sync::broadcast;
@@ -147,16 +147,17 @@ impl Rig {
         }
     }
 
-    fn probe(&self) -> TestProbe {
-        TestProbe {
+    /// The legacy backend, with the stand-in status query.
+    fn backend(&self) -> LegacyBackend<MockProcess, TestProbe> {
+        LegacyBackend::new(TestProbe {
             host: self.host.clone(),
             world: self.world.clone(),
-        }
+        })
     }
 
     async fn add(&mut self, spec: ServerSpec) {
-        let probe = self.probe();
-        self.supervisor.add(spec, probe, None).unwrap();
+        let backend = self.backend();
+        self.supervisor.add(spec, backend, None).unwrap();
         settle().await;
     }
 
@@ -957,9 +958,9 @@ async fn adopts_a_server_started_before_a_restart() {
         "Test",
     );
     let record = rig.host.launch(&request).unwrap().record().clone();
-    let probe = rig.probe();
+    let backend = rig.backend();
     rig.supervisor
-        .add(rig.spec(), probe, Some(record.clone()))
+        .add(rig.spec(), backend, Some(record.clone()))
         .unwrap();
     settle().await;
     assert_eq!(rig.launches(), 1, "no second process");
@@ -1090,9 +1091,9 @@ async fn a_server_set_to_stop_is_stopped_when_taken_over() {
     let record = rig.host.launch(&request).unwrap().record().clone();
     let mut spec = rig.spec();
     spec.desired = DesiredState::Stopped;
-    let probe = rig.probe();
+    let backend = rig.backend();
     rig.supervisor
-        .add(spec, probe, Some(record.clone()))
+        .add(spec, backend, Some(record.clone()))
         .unwrap();
     run_for(2).await;
     assert_eq!(rig.state(), ServerState::Stopped);

@@ -653,30 +653,36 @@ mod tests {
 
     #[test]
     fn paths_and_listeners() {
-        let text = r#"
+        // Absolute paths on this system (`C:\...` is a relative file name on Unix).
+        let (instances, key) = if cfg!(windows) {
+            (r"H:\hd2sm\instances", r"C:\certs\admin.key")
+        } else {
+            ("/srv/hd2sm/instances", "/etc/hd2sm/admin.key")
+        };
+        let text = format!(
+            r#"
             [paths]
             data = "state"
             exe_profiles = "profiles.toml"
-            instances = 'H:\hd2sm\instances'
+            instances = '{instances}'
             [api]
             bind = "[::1]:9000"
             [admin]
             bind = "0.0.0.0:9443"
             tls = "files"
             cert = "tls/admin.crt"
-            key = 'C:\certs\admin.key'
+            key = '{key}'
             allow_ips = ["192.0.2.0/24", "198.51.100.7", "2001:db8::/32"]
             trusted_proxies = ["127.0.0.1"]
             require_totp_for_admins = false
             extra_origins = ["https://admin.example.org"]
             [log]
             level = "debug"
-        "#;
-        let settings = parse(text).unwrap();
+        "#
+        );
+        let settings = parse(&text).unwrap();
         assert_eq!(settings.data_dir, Path::new("conf").join("state"));
-        if cfg!(windows) {
-            assert_eq!(settings.instances_dir, Path::new(r"H:\hd2sm\instances"));
-        }
+        assert_eq!(settings.instances_dir, Path::new(instances));
         assert_eq!(
             settings.exe_profiles,
             Some(Path::new("conf").join("state").join("profiles.toml"))
@@ -688,7 +694,7 @@ mod tests {
             admin.tls,
             AdminTls::Files {
                 cert: Path::new("conf").join("state").join("tls/admin.crt"),
-                key: PathBuf::from(r"C:\certs\admin.key"),
+                key: PathBuf::from(key),
             }
         );
         assert!(admin.hsts);

@@ -32,7 +32,7 @@ use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use hd2sm_core::host::SlotPlayer;
+use hd2sm_core::host::{Build, SlotPlayer};
 use hd2sm_core::model::ExeKind;
 use hd2sm_core::text::decode_cp1252;
 use serde::{Deserialize, Serialize};
@@ -278,10 +278,19 @@ pub struct ExeProfiles {
     pub profiles: Vec<ExeProfile>,
 }
 
+/// A built-in build: its name, kind, SHA-256, co-op limit patch and CD-key check patch.
+type BuiltinExe = (
+    &'static str,
+    ExeKind,
+    &'static str,
+    &'static [CodePatch],
+    &'static [CodePatch],
+);
+
 /// The builds examined in spike S4: the dedicated servers dated 2004-10-18 (PE timestamps), the same in the
 /// GOG release and every mod install checked, plus a copy of the Sabre Squadron server with only the
 /// large-address-aware flag set (one header byte differs, so the code and addresses are the same).
-const BUILTIN: [(&str, ExeKind, &str, &[CodePatch], &[CodePatch]); 3] = [
+const BUILTIN: [BuiltinExe; 3] = [
     (
         "HD2DS_SabreSquadron.exe (2004-10-18)",
         ExeKind::SabreSquadron,
@@ -365,6 +374,15 @@ impl ExeProfiles {
             }
         }
         Ok(())
+    }
+
+    /// Whether `exe` is one of the builds profiled here. A file that cannot be read counts as official:
+    /// nothing is known that says otherwise, and that is how every server was treated before.
+    pub fn build_of(&self, exe: &Path) -> Build {
+        match sha256_file(exe) {
+            Ok(hash) if self.identify(&hash).is_none() => Build::Unknown(to_hex(&hash)),
+            _ => Build::Official,
+        }
     }
 
     pub fn identify(&self, sha256: &Sha256Hash) -> Option<&ExeProfile> {
@@ -633,8 +651,9 @@ mod tests {
             // The `original` bytes of each patch really sit at its address in the shipped exe.
             let bytes = std::fs::read(&path).unwrap();
             for patch in profile.coop_patch.iter().chain(&profile.cdkey_patch) {
-                let offset = va_to_file_offset(&bytes, patch.address)
-                    .unwrap_or_else(|| panic!("{file}: address {:#x} not in any section", patch.address));
+                let offset = va_to_file_offset(&bytes, patch.address).unwrap_or_else(|| {
+                    panic!("{file}: address {:#x} not in any section", patch.address)
+                });
                 assert_eq!(
                     &bytes[offset..offset + patch.original.len()],
                     patch.original,

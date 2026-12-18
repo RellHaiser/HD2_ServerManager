@@ -88,6 +88,7 @@ pub enum Command {
     Doctor,
     /// What this computer needs for the game servers: DirectPlay, its IPv4 setting, the GameSpy hosts
     /// entries (setup.gamespy_host in hd2sm.toml), firewall rules, folder permissions. Shows the changes.
+    /// On Linux and FreeBSD: a systemd unit or rc.d script for starting with the system, and directions.
     Setup {
         /// Make the changes and check each again. Needs an elevated prompt (Run as administrator).
         #[arg(long)]
@@ -557,12 +558,16 @@ mod tests {
 
     #[test]
     fn the_config_file_by_default() {
-        let exe = Path::new(r"C:\hd2sm\hd2sm.exe");
+        // An absolute folder on this system (`C:\hd2sm` is a relative file name on Unix).
+        let dir = Path::new(if cfg!(windows) {
+            r"C:\hd2sm"
+        } else {
+            "/opt/hd2sm"
+        });
+        let exe = dir.join("hd2sm.exe");
+        let exe = exe.as_path();
         assert_eq!(default_config(true, Some(exe)), PathBuf::from("hd2sm.toml"));
-        assert_eq!(
-            default_config(false, Some(exe)),
-            PathBuf::from(r"C:\hd2sm\hd2sm.toml")
-        );
+        assert_eq!(default_config(false, Some(exe)), dir.join("hd2sm.toml"));
         assert_eq!(default_config(false, None), PathBuf::from("hd2sm.toml"));
         let given = Cli::try_parse_from(["hd2sm", "--config", "x.toml", "doctor"]).unwrap();
         assert_eq!(given.config_file(), PathBuf::from("x.toml"));

@@ -17,9 +17,14 @@
 //! (still loading: kicks are ignored, as on the real server, until `fake_spawn <name>`), `fake_leave
 //! <name>`, `fake_crash` (exit code 3), `fake_hang` (stops answering queries and window messages). Every line goes to `fake-ds.log` in the
 //! working directory.
+//!
+//! With `-rpc <ip>:<port> -rpctokenfile <file>` it also is a server that can be managed: it speaks the
+//! management protocol (`docs/10-management-protocol.md`) there, acting on the same fake server.
 
 #[cfg(windows)]
 mod fake;
+#[cfg(windows)]
+mod rpc;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {

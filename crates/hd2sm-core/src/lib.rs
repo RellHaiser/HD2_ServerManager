@@ -23,6 +23,8 @@
 //! - [`schedule`] — restart schedules, the restart countdown, maintenance windows (§6.3).
 //! - [`host`] — the [`host::DsHost`] / [`host::DsProcess`] traits that `hd2sm-win` implements, so the
 //!   supervisor never depends on Win32 directly (§3.1).
+//! - [`management`] — the wire types of the management protocol a rewritten server speaks
+//!   (`docs/10-management-protocol.md`).
 //! - [`config`] — [`config::ServerSpec`], watch policy and announcements: what the store saves and the
 //!   supervisor runs (§6).
 //! - [`secrets`] — the [`secrets::Sealer`] trait for passwords at rest (§4.2).
@@ -45,6 +47,7 @@ pub mod doctor;
 pub mod host;
 pub mod instance;
 pub mod legacy;
+pub mod management;
 pub mod maplist;
 pub mod maplist_check;
 pub mod metrics;

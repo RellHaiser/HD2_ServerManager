@@ -16,6 +16,7 @@ PowerShell window in hd2sm's folder.
 - [6. Game files: base installs, servers, instances and mods](#6-game-files-base-installs-servers-instances-and-mods)
 - [7. The public site](#7-the-public-site)
 - [8. Start with Windows: autostart and auto-logon](#8-start-with-windows-autostart-and-auto-logon)
+  - [Linux and FreeBSD: a system service](#linux-and-freebsd-a-system-service)
 - [9. Backups and restore](#9-backups-and-restore)
 - [10. Upgrades](#10-upgrades)
 - [11. Privacy and retention](#11-privacy-and-retention)
@@ -355,6 +356,44 @@ plain text and is not recommended. hd2sm never stores this password.
 **3. Lock the screen** after signing in (Win+L), or let the screen lock by itself: the session, hd2sm and
 the servers keep running. Do not sign out: that ends them. If you use Remote Desktop into that account,
 disconnect instead of signing out.
+
+### Linux and FreeBSD: a system service
+
+hd2sm does not manage game servers on Linux or FreeBSD yet: `hd2sm run` refuses to start there, and
+`hd2sm doctor` says so. The port's dedicated server runs on both systems and uses stdin and stdout for its
+console, so no desktop session is needed there: hd2sm will run as a system service, from boot, as an
+account of its own. `hd2sm setup` already prepares that; it changes nothing on the system itself.
+
+```bash
+hd2sm setup
+```
+
+It writes the service file into the data folder's `setup` folder and prints the steps, to run as root:
+
+1. **An account** for hd2sm, not root: `hd2sm` unless `[setup] account` names another.
+2. **Its folders** (data, instances, mods), owned by that account and closed to others (mode 700). The
+   servers write their join passwords there.
+3. **The service file**, installed and enabled:
+   - Linux: a systemd unit, `/etc/systemd/system/hd2sm.service`, then `systemctl daemon-reload` and
+     `systemctl enable --now hd2sm`.
+   - FreeBSD: an rc.d script, `/usr/local/etc/rc.d/hd2sm`, then `sysrc hd2sm_enable=YES` and
+     `service hd2sm start`. `hd2sm_user` and `hd2sm_config` in `/etc/rc.conf` change the account and
+     the config file.
+4. **The firewall**: each server's four UDP ports and the sites' TCP ports when they listen beyond this
+   computer, with an example for ufw or pf.
+5. **The GameSpy names** for `/etc/hosts`, when `[setup] gamespy_host` is set.
+
+How the service behaves:
+- it runs `hd2sm --config <file> run` with the paths of the hd2sm that wrote it, so run `hd2sm setup`
+  from the installed copy. Paths with spaces are refused;
+- it is started again 10 s after a failure (systemd's `Restart=on-failure`, FreeBSD's `daemon -r`);
+- stopping it stops hd2sm only: the game servers keep running, and the next start takes them over
+  (systemd's `KillMode=process`);
+- files are made private to the account (umask 077).
+
+`hd2sm doctor` checks that the service file is installed, runs this hd2sm and is enabled. It also checks
+the data folder, the admin site's certificate and the GameSpy names in `/etc/hosts`. The firewall is not
+checked there. `hd2sm autostart` is for Windows only.
 
 ## 9. Backups and restore
 

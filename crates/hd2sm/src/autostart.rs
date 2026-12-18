@@ -37,6 +37,12 @@ async fn blocking<T: Send + 'static>(
 }
 
 pub async fn run(settings: &Settings, command: AutostartCommand) -> anyhow::Result<()> {
+    if !cfg!(windows) {
+        bail!(
+            "hd2sm autostart makes a Windows Scheduled Task. On Linux and FreeBSD, hd2sm setup writes a \
+             systemd unit or an rc.d script and says how to install it"
+        );
+    }
     match command {
         AutostartCommand::Status => status(settings).await,
         AutostartCommand::Install { user, dry_run } => install(settings, user, dry_run).await,

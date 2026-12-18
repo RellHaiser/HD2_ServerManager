@@ -1,18 +1,19 @@
 //! One server's actor (`docs/02-plan.md` §3.2, §6): it owns the server process and is the only thing that
-//! talks to it. Blocking host calls run on tokio's blocking pool; console lines go through one writer task
-//! per server, so they never interleave. Everything else reads the published [`ServerSnapshot`].
+//! talks to it. The process itself (launch, takeover, exit, samples, ending it) goes through the host;
+//! the game server (status, players, commands) through its [`ServerBackend`] (`docs/09-server-backends.md`).
+//! Blocking host calls run on tokio's blocking pool. Everything else reads the published
+//! [`ServerSnapshot`].
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use hd2sm_core::bans::{Ban, BanMatcher};
-use hd2sm_core::console::{ConsoleCmd, ConsoleLine, KickName, split_asay};
+use hd2sm_core::console::ConsoleLine;
 use hd2sm_core::diff::diff_profiles;
 use hd2sm_core::host::{
-    COOP_PLAYERS, COOP_PLAYERS_LIFTED, ConsoleSink, DsHost, DsProcess, ExitInfo, LAN_PORT,
-    LaunchRequest, PlayerTable, ProcessRecord, is_plausible, matches_query, wants_cdkey_skipped,
-    wants_coop_lifted,
+    COOP_PLAYERS, COOP_PLAYERS_LIFTED, DsHost, DsProcess, ExitInfo, LaunchRequest, ProcessRecord,
+    wants_cdkey_skipped, wants_coop_lifted,
 };
 use hd2sm_core::model::{DesiredState, Domain, Profile, ProfileField, ServerId};
 use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
@@ -27,10 +28,10 @@ use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::MissedTickBehavior;
 
 use crate::announcer::Announcer;
+use crate::backend::{BackendEvent, SendError, ServerBackend, ServerCommand, Target};
 use crate::clock::{Clock, after, before, since};
 use crate::config::{Announcements, ServerSpec, WatchPolicy};
-use crate::enforcement::{Action, Observed, PlayerTracker};
-use crate::probe::StatusProbe;
+use crate::enforcement::{Action, PlayerTracker};
 use crate::state::{Event, EventKind, RestartReason, ServerSnapshot, ServerState, TroubleCause};
 use crate::watchdog::{Backoff, CpuWatch, CrashLoop};
 
@@ -159,12 +160,12 @@ impl ServerHandle {
     }
 }
 
-/// Starts an actor for `spec`. With `adopt`, it first tries to take over a process started before hd2sm
-/// restarted.
-pub fn spawn_server<H: DsHost, Q: StatusProbe>(
+/// Starts an actor for `spec`, reaching its game server through `backend`. With `adopt`, it first tries to
+/// take over a process started before hd2sm restarted.
+pub fn spawn_server<H: DsHost, B: ServerBackend<H::Process>>(
     spec: ServerSpec,
     env: Environment<H>,
-    probe: Q,
+    backend: B,
     bans: Arc<[Ban]>,
     adopt: Option<ProcessRecord>,
 ) -> ServerHandle {
@@ -183,11 +184,10 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         cpu: CpuWatch::new(policy.cpu_runaway),
         spec,
         env,
-        probe,
+        backend,
         snapshot,
         view,
         process: None,
-        console: None,
         attempt_started: None,
         last_query_ok: None,
         next_query: now,
@@ -204,13 +204,11 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
         pending: None,
         maintenance_until: None,
         start_after_maintenance: false,
-        implausible_reported: false,
         rotation_at,
         start_index: None,
         coop_lifted: None,
         cdkey_skipped: None,
         previous_port: None,
-        foreign_reply_reported: false,
     };
     actor.tracker.set_access(actor.spec.access());
     let task = tokio::spawn(actor.run(receiver, adopt));
@@ -222,38 +220,15 @@ pub fn spawn_server<H: DsHost, Q: StatusProbe>(
     }
 }
 
-/// Types lines one after another on the blocking pool. Ends (dropping queued lines) when typing fails;
-/// the actor then finds the window again.
-fn spawn_writer<C: ConsoleSink>(console: C) -> mpsc::UnboundedSender<ConsoleLine> {
-    let (sender, mut lines) = mpsc::unbounded_channel::<ConsoleLine>();
-    let console = Arc::new(Mutex::new(console));
-    tokio::spawn(async move {
-        while let Some(line) = lines.recv().await {
-            let console = console.clone();
-            let typed = spawn_blocking(move || {
-                console
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .type_line(&line)
-            })
-            .await;
-            if !matches!(typed, Ok(Ok(()))) {
-                break;
-            }
-        }
-    });
-    sender
-}
-
-struct Actor<H: DsHost, Q> {
+struct Actor<H: DsHost, B> {
     spec: ServerSpec,
     env: Environment<H>,
-    probe: Q,
+    /// The way to the game server: status, players, commands.
+    backend: B,
     snapshot: watch::Sender<ServerSnapshot>,
     /// The snapshot being worked on; published after every tick and command.
     view: ServerSnapshot,
     process: Option<Arc<Mutex<H::Process>>>,
-    console: Option<mpsc::UnboundedSender<ConsoleLine>>,
     attempt_started: Option<Timestamp>,
     last_query_ok: Option<Timestamp>,
     next_query: Timestamp,
@@ -280,7 +255,6 @@ struct Actor<H: DsHost, Q> {
     maintenance_until: Option<Timestamp>,
     /// It stopped during maintenance while meant to run: start it when the maintenance ends.
     start_after_maintenance: bool,
-    implausible_reported: bool,
     /// The map the server is on (or was last on) and its place in the rotation.
     rotation_at: Option<RotationPosition>,
     /// Where in the rotation the last start began, until the server hosts.
@@ -292,30 +266,9 @@ struct Actor<H: DsHost, Q> {
     /// The port the running process was started with, when the spec's port changed since: its
     /// `XDServer_<port>.txt` is deleted after it exits too.
     previous_port: Option<u16>,
-    /// A reply from another server's query port was reported (once per process).
-    foreign_reply_reported: bool,
 }
 
-/// Why a status query gave nothing usable.
-#[derive(Debug)]
-enum QueryProblem {
-    NoReply(hd2sm_query::QueryError),
-    /// The reply names this game port: it belongs to another server.
-    ForeignReply(u16),
-}
-
-impl std::fmt::Display for QueryProblem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoReply(error) => write!(f, "{error}"),
-            Self::ForeignReply(port) => {
-                write!(f, "the reply came from the server on game port {port}")
-            }
-        }
-    }
-}
-
-impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
+impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
     async fn run(
         mut self,
         mut commands: mpsc::UnboundedReceiver<Command>,
@@ -400,27 +353,18 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         }
     }
 
-    /// Queues a line for the console writer, finding the window first if needed.
-    async fn type_line(&mut self, line: ConsoleLine) -> bool {
-        for _ in 0..2 {
-            if self.console.is_none() {
-                match self.call(|p| p.console()).await {
-                    Some(Ok(console)) => self.console = Some(spawn_writer(console)),
-                    _ => return false,
-                }
-            }
-            if let Some(console) = &self.console {
-                if console.send(line.clone()).is_ok() {
-                    return true;
-                }
-                self.console = None;
-            }
-        }
-        false
+    /// Sends a command to the game server, reporting any warning the backend raised.
+    async fn send(&mut self, command: ServerCommand) -> Result<(), SendError> {
+        let result = self.backend.send(command).await;
+        self.backend_warnings();
+        result
     }
 
-    async fn send_command(&mut self, command: ConsoleCmd) -> bool {
-        self.type_line(command.to_line()).await
+    /// Reports the backend's warnings as the actor's own.
+    fn backend_warnings(&mut self) {
+        for warning in self.backend.take_warnings() {
+            self.warn(warning);
+        }
     }
 
     /// What the placeholders stand for now (`name`: the player being welcomed).
@@ -441,9 +385,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
     }
 
     async fn say(&mut self, text: &str) {
-        for line in split_asay(text) {
-            self.send_command(ConsoleCmd::Asay(line)).await;
-        }
+        let _ = self.send(ServerCommand::Say(text.to_owned())).await;
     }
 
     /// Deletes the start script (it holds the passwords). Awaited: a deletion left running in the
@@ -497,10 +439,11 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.view.settings_need_restart = false;
         self.coop_lifted = None;
         self.cdkey_skipped = None;
-        self.process = Some(Arc::new(Mutex::new(process)));
-        self.console = None;
+        let process = Arc::new(Mutex::new(process));
+        self.backend
+            .attach(process.clone(), &self.spec.game_dir, self.target());
+        self.process = Some(process);
         self.last_query_ok = None;
-        self.foreign_reply_reported = false;
         self.window_hung_since = None;
         self.killed_for = None;
         self.stop_deadline = None;
@@ -574,6 +517,14 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         );
         request.lift_coop_limit = wants_coop_lifted(&profile);
         request.skip_cdkey_check = wants_cdkey_skipped(&profile);
+        let prepared = self
+            .backend
+            .prepare_launch(self.target(), &mut request)
+            .await;
+        self.backend_warnings();
+        if let Err(error) = prepared {
+            return self.give_up(format!("cannot start: {error}")).await;
+        }
         let host = self.env.host.clone();
         match spawn_blocking(move || host.launch(&request)).await {
             Ok(Ok(process)) => {
@@ -645,7 +596,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             let _ = self.call(|p| p.terminate()).await;
         }
         self.process = None;
-        self.console = None;
+        self.backend.detach();
         self.view.pid = None;
         self.view.hosting_since = None;
         self.remove_script().await;
@@ -788,7 +739,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.start_after_stop = start_after;
         self.set_state(ServerState::Stopping);
         self.stop_deadline = Some(after(now, self.spec.policy.stop_grace));
-        if !self.send_command(ConsoleCmd::Quit).await {
+        if self.send(ServerCommand::Quit).await.is_err() {
             // No window to type into: do not wait for a quit that cannot arrive.
             self.stop_deadline = Some(now);
         }
@@ -821,7 +772,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             );
         }
         self.process = None;
-        self.console = None;
+        self.backend.detach();
         self.view.pid = None;
         self.view.hosting_since = None;
         self.view.status = None;
@@ -937,55 +888,20 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.view.crashes_recent = self.crash_loop.count(self.now());
     }
 
-    /// Queries the server. A reply that names another game port (`hostport`) belongs to another server and
-    /// counts as no reply: a server whose ports were taken moves its query port, so port + 3 can be someone
-    /// else's (spike S5).
-    async fn query(&mut self) -> Result<QueryResult, QueryProblem> {
-        let expected = self.spec.port.get();
-        let result = self
-            .probe
-            .query(self.spec.port)
-            .await
-            .map_err(QueryProblem::NoReply)?;
-        match result.status.host_port() {
-            Some(port) if port != expected => {
-                if !self.foreign_reply_reported {
-                    self.foreign_reply_reported = true;
-                    self.warn(format!(
-                        "the reply on query port {} comes from the server on game port {port}, not \
-                         {expected}: another program holds this server's ports",
-                        self.spec.port.query_port()
-                    ));
-                }
-                Err(QueryProblem::ForeignReply(port))
-            }
-            _ => Ok(result),
+    /// Where the game server is, by the settings as they are now.
+    fn target(&self) -> Target {
+        Target {
+            port: self.spec.port,
+            lan: self.spec.profile.domain == Domain::Local,
         }
     }
 
-    /// A LAN (`domain local`) server: it answers no status query, so it is watched through its port.
-    fn lan(&self) -> bool {
-        self.spec.profile.domain == Domain::Local
-    }
-
-    /// Whether a LAN server's process has its hosting port open.
-    async fn lan_port_open(&mut self) -> bool {
-        matches!(self.call(|p| p.udp_ports()).await, Some(Ok(ports)) if ports.contains(&LAN_PORT))
-    }
-
-    /// The server's status: the query's reply, or for a LAN server `None` when its port is open.
+    /// The server's status from the backend: the query's reply, or `None` for a server that is up but
+    /// gives no status (a LAN server).
     async fn check_alive(&mut self) -> Result<Option<QueryResult>, String> {
-        if self.lan() {
-            if self.lan_port_open().await {
-                Ok(None)
-            } else {
-                Err(format!(
-                    "UDP {LAN_PORT} is not open (a LAN server answers no status query)"
-                ))
-            }
-        } else {
-            self.query().await.map(Some).map_err(|e| e.to_string())
-        }
+        let result = self.backend.status(self.target()).await;
+        self.backend_warnings();
+        result
     }
 
     async fn tick_starting(&mut self, now: Timestamp, attempt: u32) {
@@ -1069,6 +985,14 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         let policy = self.spec.policy.clone();
         // During maintenance the watchdog only watches.
         let watching = policy.watchdog && self.maintenance_until.is_none();
+
+        // What the server pushed: look now rather than at the next poll.
+        for event in self.backend.take_events() {
+            match event {
+                BackendEvent::PlayersChanged => self.next_players = now,
+                BackendEvent::StatusChanged => self.next_query = now,
+            }
+        }
 
         if now >= self.next_query {
             self.next_query = after(now, policy.query_every);
@@ -1162,71 +1086,19 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
     }
 
     async fn poll_players(&mut self, now: Timestamp) {
-        let table = self.call(|p| p.players()).await;
-        let query_names: Vec<String> = self
-            .view
-            .status
-            .iter()
-            .flat_map(|s| &s.players)
-            .map(|p| p.name.clone())
-            .collect();
-        let query_names: Vec<&str> = query_names.iter().map(String::as_str).collect();
-        let observed: Vec<Observed> = match table {
-            Some(Ok(PlayerTable::Slots(slots)))
-                if is_plausible(&slots) || matches_query(&slots, &query_names) =>
-            {
-                self.implausible_reported = false;
+        let read = self.backend.players(self.view.status.as_ref()).await;
+        self.backend_warnings();
+        let observed = read.players;
+        match read.slots {
+            Ok(slots) => {
                 self.view.slots_unavailable = None;
-                let teams: std::collections::HashMap<&str, i32> = self
-                    .view
-                    .status
-                    .iter()
-                    .flat_map(|s| &s.players)
-                    .map(|p| (p.name.as_str(), p.team))
-                    .collect();
-                let observed = slots
-                    .iter()
-                    .map(|s| Observed {
-                        slot: Some(s.slot),
-                        name: s.name.clone(),
-                        ip: s.ip,
-                        in_game: s.in_game,
-                        team: teams.get(s.name.as_str()).copied(),
-                    })
-                    .collect();
                 self.view.slots = Some(slots);
-                observed
             }
-            other => {
-                let reason = match other {
-                    Some(Ok(PlayerTable::Unavailable(reason))) => reason,
-                    Some(Ok(PlayerTable::Slots(_))) => {
-                        if !self.implausible_reported {
-                            self.implausible_reported = true;
-                            self.warn("the player table does not look like player data; using names from the status query");
-                        }
-                        "the player table read looks wrong".to_owned()
-                    }
-                    Some(Err(error)) => error.to_string(),
-                    None => "the process is gone".to_owned(),
-                };
+            Err(reason) => {
                 self.view.slots = None;
                 self.view.slots_unavailable = Some(reason);
-                self.view
-                    .status
-                    .iter()
-                    .flat_map(|s| &s.players)
-                    .map(|p| Observed {
-                        slot: None,
-                        name: p.name.clone(),
-                        ip: None,
-                        // The status query cannot tell a loading player apart.
-                        in_game: true,
-                        team: Some(p.team),
-                    })
-                    .collect()
             }
-        };
+        }
         let actions = self.tracker.update(
             now,
             self.spec.id,
@@ -1269,7 +1141,9 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 messages,
             } => {
                 for line in messages {
-                    self.send_command(ConsoleCmd::Asay(line)).await;
+                    let _ = self
+                        .send(ServerCommand::Say(line.as_str().to_owned()))
+                        .await;
                 }
                 self.emit(EventKind::ClanWarned {
                     name: player.name,
@@ -1283,35 +1157,29 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 attempt,
             } => {
                 for line in messages {
-                    self.send_command(ConsoleCmd::Asay(line)).await;
+                    let _ = self
+                        .send(ServerCommand::Say(line.as_str().to_owned()))
+                        .await;
                 }
-                let kick = match player.slot {
-                    Some(slot) => Some(ConsoleCmd::KickSlot(slot)),
-                    None => KickName::new(player.name.clone())
-                        .ok()
-                        .map(ConsoleCmd::KickName),
+                let kick = ServerCommand::Kick {
+                    slot: player.slot,
+                    name: player.name.clone(),
                 };
-                match kick {
-                    Some(kick) => {
-                        if self.send_command(kick).await {
-                            self.emit(EventKind::PlayerKicked {
-                                name: player.name,
-                                ip: player.ip,
-                                rule: cause.rule(),
-                                ban: cause.ban_id(),
-                                attempt,
-                            });
-                        } else {
-                            self.warn(format!(
-                                "could not reach the console to kick {}",
-                                player.name
-                            ));
-                        }
-                    }
-                    None => self.warn(format!(
-                        "cannot kick {:?}: the name cannot be typed and the slot is unknown",
+                match self.send(kick).await {
+                    Ok(()) => self.emit(EventKind::PlayerKicked {
+                        name: player.name,
+                        ip: player.ip,
+                        rule: cause.rule(),
+                        ban: cause.ban_id(),
+                        attempt,
+                    }),
+                    Err(SendError::Unreachable) => self.warn(format!(
+                        "could not reach the console to kick {}",
                         player.name
                     )),
+                    Err(SendError::Refused(reason)) => {
+                        self.warn(format!("cannot kick {:?}: {reason}", player.name));
+                    }
                 }
             }
             Action::KickFailed { player, cause } => self.emit(EventKind::KickFailed {
@@ -1472,7 +1340,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         self.tracker.set_access(self.spec.access());
         if self.view.state.is_up() {
             for (_, command) in &diff.hot {
-                self.send_command(command.clone()).await;
+                let _ = self.send(ServerCommand::Setting(command.clone())).await;
             }
             for field in &diff.restart_required {
                 if !self.view.restart_required.contains(field) {
@@ -1492,10 +1360,10 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
         }
     }
 
-    async fn admin_line(&mut self, command: ConsoleCmd) {
-        let line = command.to_line();
-        let text = line.redacted().into_owned();
-        if self.view.state.is_up() && self.type_line(line).await {
+    /// A command an admin gave, logged as sent or warned about as not sent.
+    async fn admin_command(&mut self, command: ServerCommand) {
+        let text = command.log_text();
+        if self.view.state.is_up() && self.send(command).await.is_ok() {
             self.emit(EventKind::ConsoleSent { line: text });
         } else {
             self.warn(format!("not sent ({text}): the server is not running"));
@@ -1633,14 +1501,7 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
             Command::PlanRestart(plan) => self.plan_restart(plan),
             Command::CancelRestart => self.cancel_restart(now).await,
             Command::SetBans(bans) => self.bans = BanMatcher::new(bans.iter().cloned(), now),
-            Command::Console(line) => {
-                let text = line.redacted().into_owned();
-                if self.view.state.is_up() && self.type_line(line).await {
-                    self.emit(EventKind::ConsoleSent { line: text });
-                } else {
-                    self.warn(format!("not sent ({text}): the server is not running"));
-                }
-            }
+            Command::Console(line) => self.admin_command(ServerCommand::Console(line)).await,
             Command::Chat(text) => {
                 if self.view.state.is_up() {
                     self.say(&text).await;
@@ -1657,14 +1518,21 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                 // slot the last player read showed in use; records are never removed, so it stays valid.
                 // Nor while that player is still loading: the kick does nothing then and crashed the
                 // client in the live check.
-                let occupant = self
-                    .view
-                    .slots
-                    .as_ref()
-                    .map(|slots| slots.iter().find(|p| p.slot == slot).map(|p| p.in_game));
+                let occupant = self.view.slots.as_ref().map(|slots| {
+                    slots
+                        .iter()
+                        .find(|p| p.slot == slot)
+                        .map(|p| (p.in_game, p.name.clone()))
+                });
                 match occupant {
-                    Some(Some(true)) => self.admin_line(ConsoleCmd::KickSlot(slot)).await,
-                    Some(Some(false)) => self.warn(format!(
+                    Some(Some((true, name))) => {
+                        self.admin_command(ServerCommand::Kick {
+                            slot: Some(slot),
+                            name,
+                        })
+                        .await;
+                    }
+                    Some(Some((false, _))) => self.warn(format!(
                         "not sent (kickplayer {slot}): the player in slot {slot} is still loading; a \
                          kick now does nothing and can crash their game, so try again once they are in"
                     )),
@@ -1677,8 +1545,8 @@ impl<H: DsHost, Q: StatusProbe> Actor<H, Q> {
                     )),
                 }
             }
-            Command::NextMap => self.admin_line(ConsoleCmd::NextMap).await,
-            Command::RestartRound => self.admin_line(ConsoleCmd::RestartRound).await,
+            Command::NextMap => self.admin_command(ServerCommand::NextMap).await,
+            Command::RestartRound => self.admin_command(ServerCommand::RestartRound).await,
             Command::Detach => {}
         }
     }
