@@ -196,7 +196,9 @@ pub async fn run(settings: Settings, make_changes: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+/// Windows Firewall rules only: on Unix `/` is the separator and there is no such firewall to name a
+/// program to.
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

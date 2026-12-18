@@ -12,6 +12,7 @@ mod commands;
 mod config;
 mod daemon;
 mod doctor;
+mod host;
 mod import;
 mod instance_commands;
 mod mod_commands;

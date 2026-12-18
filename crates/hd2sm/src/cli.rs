@@ -558,12 +558,16 @@ mod tests {
 
     #[test]
     fn the_config_file_by_default() {
-        let exe = Path::new(r"C:\hd2sm\hd2sm.exe");
+        // An absolute folder on this system (`C:\hd2sm` is a relative file name on Unix).
+        let dir = Path::new(if cfg!(windows) {
+            r"C:\hd2sm"
+        } else {
+            "/opt/hd2sm"
+        });
+        let exe = dir.join("hd2sm.exe");
+        let exe = exe.as_path();
         assert_eq!(default_config(true, Some(exe)), PathBuf::from("hd2sm.toml"));
-        assert_eq!(
-            default_config(false, Some(exe)),
-            PathBuf::from(r"C:\hd2sm\hd2sm.toml")
-        );
+        assert_eq!(default_config(false, Some(exe)), dir.join("hd2sm.toml"));
         assert_eq!(default_config(false, None), PathBuf::from("hd2sm.toml"));
         let given = Cli::try_parse_from(["hd2sm", "--config", "x.toml", "doctor"]).unwrap();
         assert_eq!(given.config_file(), PathBuf::from("x.toml"));
