@@ -28,7 +28,7 @@ use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::MissedTickBehavior;
 
 use crate::announcer::Announcer;
-use crate::backend::{SendError, ServerBackend, ServerCommand, Target};
+use crate::backend::{BackendEvent, SendError, ServerBackend, ServerCommand, Target};
 use crate::clock::{Clock, after, before, since};
 use crate::config::{Announcements, ServerSpec, WatchPolicy};
 use crate::enforcement::{Action, PlayerTracker};
@@ -436,7 +436,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
         self.view.settings_need_restart = false;
         self.coop_lifted = None;
         let process = Arc::new(Mutex::new(process));
-        self.backend.attach(process.clone());
+        self.backend.attach(process.clone(), &self.spec.game_dir);
         self.process = Some(process);
         self.last_query_ok = None;
         self.window_hung_since = None;
@@ -510,6 +510,14 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
             &self.spec.name,
         );
         request.lift_coop_limit = wants_coop_lifted(&profile);
+        let prepared = self
+            .backend
+            .prepare_launch(self.target(), &mut request)
+            .await;
+        self.backend_warnings();
+        if let Err(error) = prepared {
+            return self.give_up(format!("cannot start: {error}")).await;
+        }
         let host = self.env.host.clone();
         match spawn_blocking(move || host.launch(&request)).await {
             Ok(Ok(process)) => {
@@ -947,6 +955,14 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
         let policy = self.spec.policy.clone();
         // During maintenance the watchdog only watches.
         let watching = policy.watchdog && self.maintenance_until.is_none();
+
+        // What the server pushed: look now rather than at the next poll.
+        for event in self.backend.take_events() {
+            match event {
+                BackendEvent::PlayersChanged => self.next_players = now,
+                BackendEvent::StatusChanged => self.next_query = now,
+            }
+        }
 
         if now >= self.next_query {
             self.next_query = after(now, policy.query_every);

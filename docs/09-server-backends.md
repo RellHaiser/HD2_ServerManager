@@ -1,14 +1,15 @@
 # Server backends
 
-_Started 2026-12-17. Step 1 of the server-backend plan: the existing code moved behind a backend trait,
-with no change in what hd2sm does._
+_Started 2026-12-17. The existing code moved behind a backend trait, with no change in what hd2sm does
+for the official server; then a second backend for servers that speak the management protocol._
 
 hd2sm manages the official `HD2DS*.exe`, which has no management interface: hd2sm types into its console
 window, reads its player table from memory and asks its UDP status port. A rewritten server (the port of
 `HD2DS_SabreSquadron.exe`) is to get a real management protocol (JSON-RPC 2.0), and will run on Windows,
 Linux, FreeBSD and macOS. To support both, everything hd2sm asks of a game server now goes through one
-trait, `ServerBackend` (`crates/hd2sm-supervisor/src/backend/`). Today there is one implementation,
-`LegacyBackend`; a `NativeBackend` comes once the protocol is written down.
+trait, `ServerBackend` (`crates/hd2sm-supervisor/src/backend/`), with two implementations:
+`LegacyBackend` for the official exe and `NativeBackend` for the management protocol
+(`docs/10-management-protocol.md`). hd2sm still gives every server the legacy one: see "Next".
 
 ## Where the line is
 
@@ -30,11 +31,14 @@ did, and it now holds a backend instead of a status probe, a console writer and 
 ```rust
 pub trait ServerBackend<P>: Send + 'static {
     fn capabilities(&self) -> Capabilities;
-    fn attach(&mut self, process: Arc<Mutex<P>>);   // a process was started or taken over
+    fn prepare_launch(&mut self, target: Target, request: &mut LaunchRequest)
+        -> impl Future<Output = Result<(), String>>; // its command line, its files
+    fn attach(&mut self, process: Arc<Mutex<P>>, game_dir: &Path); // started or taken over
     fn detach(&mut self);                           // it is gone
     fn status(&mut self, target: Target) -> impl Future<Output = Result<Option<QueryResult>, String>>;
     fn players(&mut self, status: Option<&ServerStatus>) -> impl Future<Output = PlayerRead>;
     fn send(&mut self, command: ServerCommand) -> impl Future<Output = Result<(), SendError>>;
+    fn take_events(&mut self) -> Vec<BackendEvent>; // what the server pushed; never waits
     fn take_warnings(&mut self) -> Vec<String>;     // reported by the actor like its own
 }
 ```
@@ -46,10 +50,13 @@ pub trait ServerBackend<P>: Send + 'static {
 - `Player` is the shape enforcement already used (`Observed`): name, optional slot, optional IP,
   in-game or loading, optional team. Identity is the **name**; slots and IPs are extras some backends have.
 - `ServerCommand::log_text` gives the console form for the event log, so logs read as before.
+- `BackendEvent` is what a server's pushed events ask of the actor: read the players now, or ask for
+  the status now, instead of at the next poll. Joins, leaves and kicks still come out of the same
+  tracker; events only make it run sooner. The legacy backend has none.
 - `Capabilities` says what a backend can do. Legacy's set is fixed (`LegacyBackend::CAPABILITIES`): local
-  only, no pushed events, no chat, hd2sm's own bans, unanswered commands, slots and IPs available. A native
-  backend will take its set from the server's handshake. Nothing reads the capabilities yet; pages can use
-  them to grey out what a server cannot do.
+  only, no pushed events, no chat, hd2sm's own bans, unanswered commands, slots and IPs available. The
+  native backend takes its set from the server's `hello`. Nothing reads the capabilities yet; pages can
+  use them to grey out what a server cannot do.
 
 Backends are chosen per server by the factory given to `Daemon::start` (`run.rs`: always
 `LegacyBackend::new(UdpProbe::default())` for now). The factory is where the choice by exe hash, or "try
@@ -84,18 +91,51 @@ The supervisor tests (`crates/hd2sm-supervisor/tests/actor.rs`), the daemon test
 and the `fake-ds` tests (a stand-in server with a real console window and query port, through `WinHost`)
 pass unchanged apart from building a `LegacyBackend` where they passed a probe.
 
+## NativeBackend
+
+`crates/hd2sm-supervisor/src/backend/native/`, for a server that speaks the management protocol. The wire
+types are in `hd2sm-core::management`; `rpc.rs` is the client end of one connection.
+
+- **Launch.** `prepare_launch` makes a token of 64 hex digits, writes it to `hd2sm_rpc_token.txt` in the
+  server's folder and adds `-rpc 127.0.0.1:<game port> -rpctokenfile hd2sm_rpc_token.txt` to the command
+  line. The TCP port has the game port's number (TCP and UDP ports are separate). With a token set by
+  hand (`NativeConfig::token`, the same as `rpctoken` in the server's config) only `-rpc` is added.
+- **The token file stays** in the server's folder while the server runs, and after. It is how an hd2sm
+  that restarts gets back to a server it left running, and it is rewritten at every launch, so an old one
+  opens nothing. It is protected like the rest of the instance folder (and owner-only where the OS has
+  file modes). The token is not in hd2sm's store, in events or on the command line.
+- **Connection.** One TCP connection, made at the first status request and again after it breaks; each
+  starts with `hello`, then `events.subscribe` when the server has events. Every request waits at most
+  `NativeConfig::timeout` (1.5 s, like the status query), so a hung server shows as "no status reply" and
+  the watchdog treats it as it does a legacy server.
+- **Status** is `status.get`, turned into the same `ServerStatus` the UDP query gives. A server that
+  answers but is not hosting yet counts as no status, as a legacy server that does not answer yet does.
+- **Players** are `players.list`. The slot table is given when every player has a slot; when the list
+  cannot be had, the last status's names are used, as the legacy backend does.
+- **Commands** are requests (`chat.say`, `players.kick`, `map.next`, `round.restart`, `server.quit`,
+  `settings.set`, `maps.add`, `maps.remove`, `console.exec`). A server's refusal comes back as
+  `SendError::Refused` with its message; a broken connection as `Unreachable`.
+- **Process.** Launching, taking over, watching and ending the process stay with the host. On Windows
+  that is `WinHost`, which works for any exe; there is no host for other systems yet.
+
+Tests: `backend/native/tests.rs` (a stand-in server in the test's process, any OS) and
+`tools/fake-ds/tests/native.rs` (fake-ds started with `-rpc` by the real supervisor and `WinHost`: launch
+with a token, status, a loading player, a ban's message and kick, next map, quit).
+
 ## Next
 
-1. **Protocol spec**: the commands, events, capabilities, error codes, handshake, token auth and
-   subscriptions of the native protocol, as its own document. `ServerCommand`, `Player` and `Capabilities`
-   are its starting vocabulary.
-2. **Native server side** in the port (`devel64`, never `main`): local-only first.
-3. **`NativeBackend`** in hd2sm: connect, handshake, map requests and notifications onto this trait.
-   Pushed events need a way into the actor (a stream the actor selects on beside its commands); joins and
-   leaves from it should drive the same tracker the legacy polling drives.
-4. **A Unix host** (`DsHost` for Linux, FreeBSD, macOS), so hd2sm can launch and watch native servers off
-   Windows.
+1. **The port's side**: the management protocol in the rewritten server, against
+   `docs/10-management-protocol.md`.
+2. **Choosing the backend per server.** `run.rs` gives every server the legacy backend. hd2sm needs to
+   know which servers are native (a server setting, or the exe's hash through the exe profiles) and a
+   backend that can be either. Until then the native backend runs only in tests.
+3. **A Unix host** (`DsHost` for Linux, FreeBSD, macOS), so hd2sm can launch and watch native servers off
+   Windows. `hd2sm-win` is Windows-only by name and by content.
+4. **Using more of the protocol**: chat in the event log, round ends, server-side bans once the server
+   has them, and a token set by hand in hd2sm's settings for a server it does not launch.
 5. Show a server's backend and capabilities in its snapshot, so pages can grey out what it cannot do.
+6. `Daemon::query_now` (the public site's "next map" gate) makes a throwaway backend, which works for
+   the UDP query but not for a native server (it has no token); it should ask the server's actor.
 
-Open questions carried over: how to name-normalise for bans across both backends, how duplicate names
-are handled on legacy servers, and which token scheme the native protocol uses.
+Open questions carried over: how to name-normalise for bans across both backends, and how duplicate
+names are handled on legacy servers.

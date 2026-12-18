@@ -10,15 +10,17 @@
 //! - [`legacy`] — [`LegacyBackend`]: the official `HD2DS*.exe`, reached by typing into its console window,
 //!   reading its player table from memory and the UDP status query. Windows only in practice: the console
 //!   and the memory reads come from `hd2sm-win`'s `WinHost`.
-//! - A native backend (JSON-RPC 2.0 to a rewritten server, on any OS) is still to come. Events it pushes
-//!   (joins, leaves, chat) will feed the same paths the legacy backend's polling feeds today.
+//! - [`native`] — [`NativeBackend`]: a server that speaks the management protocol
+//!   (`docs/10-management-protocol.md`), JSON-RPC 2.0 over TCP, on any OS. Its events make the actor look
+//!   at once at what the legacy backend only sees at its next poll.
 
 use std::fmt;
 use std::future::Future;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use hd2sm_core::console::{ConsoleCmd, ConsoleLine, KickName};
-use hd2sm_core::host::SlotPlayer;
+use hd2sm_core::host::{LaunchRequest, SlotPlayer};
 use hd2sm_core::model::GamePort;
 use hd2sm_query::{QueryResult, ServerStatus};
 use serde::Serialize;
@@ -26,8 +28,10 @@ use serde::Serialize;
 use crate::enforcement::Observed;
 
 pub mod legacy;
+pub mod native;
 
 pub use legacy::LegacyBackend;
+pub use native::{NativeBackend, NativeConfig};
 
 /// A player as a backend reports them; the same shape whichever backend read them.
 pub type Player = Observed;
@@ -116,6 +120,16 @@ impl ServerCommand {
     }
 }
 
+/// Something the server told its backend, for the actor to act on. A backend without pushed events has
+/// none, and the actor finds the same things at its next poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendEvent {
+    /// Someone joined, finished loading or left: read the players now.
+    PlayersChanged,
+    /// The map changed: ask for the status now.
+    StatusChanged,
+}
+
 /// Why a command was not delivered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SendError {
@@ -142,8 +156,17 @@ impl fmt::Display for SendError {
 pub trait ServerBackend<P>: Send + 'static {
     fn capabilities(&self) -> Capabilities;
 
-    /// A process was started or taken over: talk to it from now on.
-    fn attach(&mut self, process: Arc<Mutex<P>>);
+    /// A process is about to be launched: adds what the backend needs on its command line and puts in
+    /// the server's folder what it must find there (a native server's listening address and token).
+    /// `Err`: the server cannot be started, with the reason.
+    fn prepare_launch(
+        &mut self,
+        target: Target,
+        request: &mut LaunchRequest,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// A process was started or taken over, in the server's folder `game_dir`: talk to it from now on.
+    fn attach(&mut self, process: Arc<Mutex<P>>, game_dir: &Path);
 
     /// The process is gone or no longer hd2sm's.
     fn detach(&mut self);
@@ -165,6 +188,11 @@ pub trait ServerBackend<P>: Send + 'static {
         &mut self,
         command: ServerCommand,
     ) -> impl Future<Output = Result<(), SendError>> + Send;
+
+    /// What the server pushed since the last time this was called. Never waits.
+    fn take_events(&mut self) -> Vec<BackendEvent> {
+        Vec::new()
+    }
 
     /// Warnings raised by the calls since the last time this was called, oldest first; the actor reports
     /// them like its own.

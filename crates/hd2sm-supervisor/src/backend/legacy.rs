@@ -13,11 +13,12 @@
 //! this backend runs on Windows only; with the mock host it runs in tests anywhere.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hd2sm_core::console::{ConsoleCmd, ConsoleLine, KickName, split_asay};
 use hd2sm_core::host::{
-    ConsoleSink, DsProcess, LAN_PORT, PlayerTable, is_plausible, matches_query,
+    ConsoleSink, DsProcess, LAN_PORT, LaunchRequest, PlayerTable, is_plausible, matches_query,
 };
 use hd2sm_query::{QueryError, QueryResult, ServerStatus};
 use tokio::sync::mpsc;
@@ -187,7 +188,16 @@ impl<P: DsProcess, Q: StatusProbe> ServerBackend<P> for LegacyBackend<P, Q> {
         Self::CAPABILITIES
     }
 
-    fn attach(&mut self, process: Arc<Mutex<P>>) {
+    /// The official server takes nothing more than its start script.
+    async fn prepare_launch(
+        &mut self,
+        _target: Target,
+        _request: &mut LaunchRequest,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn attach(&mut self, process: Arc<Mutex<P>>, _game_dir: &Path) {
         self.process = Some(process);
         self.console = None;
         self.foreign_reply_reported = false;
