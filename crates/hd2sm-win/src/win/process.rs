@@ -71,6 +71,19 @@ fn coop_of(profile: &Result<ExeProfile, String>) -> Result<Vec<CodePatch>, Strin
     }
 }
 
+/// The CD-key patch of a build, or why there is none.
+fn cdkey_of(profile: &Result<ExeProfile, String>) -> Result<Vec<CodePatch>, String> {
+    let profile = profile.as_ref().map_err(Clone::clone)?;
+    if profile.cdkey_patch.is_empty() {
+        Err(format!(
+            "skipping the CD-key check is not known for {}",
+            profile.name
+        ))
+    } else {
+        Ok(profile.cdkey_patch.clone())
+    }
+}
+
 impl DsHost for WinHost {
     type Process = WinProcess;
 
@@ -82,8 +95,12 @@ impl DsHost for WinHost {
         let profile = self.identify(&exe);
         let layout = layout_of(&profile);
         let coop = coop_of(&profile);
-        // Patched before it runs a single instruction: the start script sets `maxclients` at once.
-        let suspended = request.lift_coop_limit && coop.is_ok();
+        let cdkey = cdkey_of(&profile);
+        // Patched before it runs a single instruction: the start script sets `maxclients` at once, and the
+        // CD-key check must be out before the first join is handled.
+        let apply_coop = request.lift_coop_limit && coop.is_ok();
+        let apply_cdkey = request.skip_cdkey_check && cdkey.is_ok();
+        let suspended = apply_coop || apply_cdkey;
         // Before the server can start DirectPlay's helper with its game folder as working directory,
         // which would keep that folder from being rebuilt while any server runs (`directplay`).
         super::directplay::ensure_helper();
@@ -125,11 +142,19 @@ impl DsHost for WinHost {
             )
         };
         let mut coop_error = None;
+        let mut cdkey_error = None;
         if suspended {
-            if let Ok(patches) = &coop
+            if apply_coop
+                && let Ok(patches) = &coop
                 && let Err(error) = memory::apply_patches(raw(&process), patches)
             {
                 coop_error = Some(error);
+            }
+            if apply_cdkey
+                && let Ok(patches) = &cdkey
+                && let Err(error) = memory::apply_patches(raw(&process), patches)
+            {
+                cdkey_error = Some(error);
             }
             // SAFETY: the thread handle is open; it is the process's only thread, created suspended.
             if unsafe { ResumeThread(raw(&thread)) } == u32::MAX {
@@ -138,8 +163,12 @@ impl DsHost for WinHost {
                 unsafe { TerminateProcess(raw(&process), 1) };
                 return Err(error);
             }
-        } else if request.lift_coop_limit {
+        }
+        if request.lift_coop_limit && !apply_coop {
             coop_error = coop.as_ref().err().cloned();
+        }
+        if request.skip_cdkey_check && !apply_cdkey {
+            cdkey_error = cdkey.as_ref().err().cloned();
         }
         let record = ProcessRecord {
             pid: info.dwProcessId,
@@ -149,6 +178,8 @@ impl DsHost for WinHost {
         let mut process = WinProcess::new(process, record, layout, request.window_title.clone());
         process.coop = coop;
         process.coop_error = coop_error;
+        process.cdkey = cdkey;
+        process.cdkey_error = cdkey_error;
         Ok(process)
     }
 
@@ -178,6 +209,7 @@ impl DsHost for WinHost {
         let mut process =
             WinProcess::new(process, record.clone(), layout_of(&profile), String::new());
         process.coop = coop_of(&profile);
+        process.cdkey = cdkey_of(&profile);
         Ok(Some(process))
     }
 }
@@ -197,6 +229,10 @@ pub struct WinProcess {
     coop: Result<Vec<CodePatch>, String>,
     /// Why lifting the co-op limit at launch failed.
     coop_error: Option<String>,
+    /// The build's CD-key patch, or why there is none.
+    cdkey: Result<Vec<CodePatch>, String>,
+    /// Why skipping the CD-key check at launch failed.
+    cdkey_error: Option<String>,
 }
 
 impl WinProcess {
@@ -215,6 +251,8 @@ impl WinProcess {
             image_base: None,
             coop: Err("not looked up".into()),
             coop_error: None,
+            cdkey: Err("not looked up".into()),
+            cdkey_error: None,
         }
     }
 
@@ -262,6 +300,20 @@ impl DsProcess for WinProcess {
         let patches = self.coop.as_ref().map_err(Clone::clone)?;
         match memory::patch_state(self.handle(), patches) {
             Ok(Some(lifted)) => Ok(lifted),
+            Ok(None) => {
+                Err("the server's code there is neither as shipped nor as hd2sm changes it".into())
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn cdkey_check_skipped(&mut self) -> Result<bool, String> {
+        if let Some(error) = &self.cdkey_error {
+            return Err(error.clone());
+        }
+        let patches = self.cdkey.as_ref().map_err(Clone::clone)?;
+        match memory::patch_state(self.handle(), patches) {
+            Ok(Some(skipped)) => Ok(skipped),
             Ok(None) => {
                 Err("the server's code there is neither as shipped nor as hd2sm changes it".into())
             }

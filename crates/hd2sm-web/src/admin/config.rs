@@ -899,6 +899,18 @@ mod tests {
     }
 
     #[test]
+    fn skip_cdkey_check_round_trips_through_the_form() {
+        assert!(!base().skip_cdkey_check);
+        let on = merge_profile(&base(), json!({ "skip_cdkey_check": true })).unwrap();
+        assert!(on.skip_cdkey_check);
+        // A later edit that leaves the box out keeps the stored value; the form always sends the flag.
+        let off = merge_profile(&on, json!({ "skip_cdkey_check": false })).unwrap();
+        assert!(!off.skip_cdkey_check);
+        let kept = merge_profile(&on, json!({ "max_clients": 10 })).unwrap();
+        assert!(kept.skip_cdkey_check);
+    }
+
+    #[test]
     fn errors_refuse_and_warnings_come_back() {
         let mut empty = base();
         empty.rotation.clear();

@@ -13,7 +13,7 @@ use hd2sm_core::console::ConsoleLine;
 use hd2sm_core::diff::diff_profiles;
 use hd2sm_core::host::{
     COOP_PLAYERS, COOP_PLAYERS_LIFTED, DsHost, DsProcess, ExitInfo, LaunchRequest, ProcessRecord,
-    wants_coop_lifted,
+    wants_cdkey_skipped, wants_coop_lifted,
 };
 use hd2sm_core::model::{DesiredState, Domain, Profile, ProfileField, ServerId};
 use hd2sm_core::placeholders::{Values, fill, next_in_rotation};
@@ -207,6 +207,7 @@ pub fn spawn_server<H: DsHost, B: ServerBackend<H::Process>>(
         rotation_at,
         start_index: None,
         coop_lifted: None,
+        cdkey_skipped: None,
         previous_port: None,
     };
     actor.tracker.set_access(actor.spec.access());
@@ -260,6 +261,8 @@ struct Actor<H: DsHost, B> {
     start_index: Option<usize>,
     /// Whether the co-op limit is lifted in the running process (`None`: not known).
     coop_lifted: Option<bool>,
+    /// Whether the CD-key check is patched out in the running process (`None`: not known).
+    cdkey_skipped: Option<bool>,
     /// The port the running process was started with, when the spec's port changed since: its
     /// `XDServer_<port>.txt` is deleted after it exits too.
     previous_port: Option<u16>,
@@ -435,6 +438,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
         self.view.restart_required.clear();
         self.view.settings_need_restart = false;
         self.coop_lifted = None;
+        self.cdkey_skipped = None;
         let process = Arc::new(Mutex::new(process));
         self.backend
             .attach(process.clone(), &self.spec.game_dir, self.target());
@@ -466,6 +470,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
                     message: format!("took over the running server process {pid}"),
                 });
                 self.check_coop(false).await;
+                self.check_cdkey(false).await;
             }
             Ok(Ok(None)) => {}
             Ok(Err(error)) => self.warn(format!("could not take over the old process: {error}")),
@@ -511,6 +516,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
             &self.spec.name,
         );
         request.lift_coop_limit = wants_coop_lifted(&profile);
+        request.skip_cdkey_check = wants_cdkey_skipped(&profile);
         let prepared = self
             .backend
             .prepare_launch(self.target(), &mut request)
@@ -528,6 +534,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
                 self.set_state(ServerState::Starting { attempt });
                 self.emit(EventKind::ProcessStarted { record });
                 self.check_coop(true).await;
+                self.check_cdkey(true).await;
             }
             Ok(Err(error)) => {
                 self.attempt_failed(attempt, format!("launch failed: {error}"))
@@ -557,6 +564,28 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
             Err(reason) if wanted => self.warn(format!(
                 "co-op stays limited to {COOP_PLAYERS} players: {reason}"
             )),
+            _ => {}
+        }
+    }
+
+    /// Whether the CD-key check is patched out in the process just started (`launched`) or taken over, and
+    /// a warning when the profile asks for it and it is not.
+    async fn check_cdkey(&mut self, launched: bool) {
+        let Some(result) = self.call(|p| p.cdkey_check_skipped()).await else {
+            return;
+        };
+        let wanted = wants_cdkey_skipped(&self.spec.profile);
+        self.cdkey_skipped = result.as_ref().ok().copied();
+        match result {
+            Ok(true) if launched => self.emit(EventKind::CdKeyCheckSkipped),
+            Ok(true) => {}
+            Ok(false) if wanted => self.warn(
+                "the CD-key check is not patched out in this process: restart the server to skip it"
+                    .to_owned(),
+            ),
+            Err(reason) if wanted => {
+                self.warn(format!("the CD-key check stays in force: {reason}"))
+            }
             _ => {}
         }
     }

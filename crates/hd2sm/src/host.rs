@@ -85,6 +85,10 @@ mod no_host {
             match *self {}
         }
 
+        fn cdkey_check_skipped(&mut self) -> Result<bool, String> {
+            match *self {}
+        }
+
         fn terminate(&mut self) -> Result<(), HostError> {
             match *self {}
         }

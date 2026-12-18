@@ -17,6 +17,10 @@
       <label>Style <select name="style" data-style-select>{% call m::choice_options(styles) %}{% endcall %}</select></label>
       <label>Listing <select name="domain">{% call m::choice_options(domains) %}{% endcall %}</select></label>
       <div>
+        <label class="check"><input type="checkbox" name="skip_cdkey_check" data-bool{% if skip_cdkey_check %} checked{% endif %}> Skip CD-key checks</label>
+        <span class="hint">Patches the server at launch so clients join without a valid CD key (on the 2004 builds). The key the current stores ship is shared, so a second player is otherwise rejected as "in use". Changing this needs a restart.</span>
+      </div>
+      <div>
         <label>Join password <input name="password" type="password" maxlength="{{ password_max }}" autocomplete="new-password" placeholder="{% if has_password %}unchanged{% else %}none{% endif %}"></label>
         {% if has_password %}<label class="check"><input type="checkbox" name="remove_password"> Remove it</label>{% endif %}
       </div>

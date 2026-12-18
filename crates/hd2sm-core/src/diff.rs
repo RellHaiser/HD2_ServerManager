@@ -56,6 +56,10 @@ pub fn diff_profiles(old: &Profile, new: &Profile) -> ProfileDiff {
         (ProfileField::Style, old.style != new.style),
         (ProfileField::VoiceChat, old.voice_chat != new.voice_chat),
         (ProfileField::Rotation, old.rotation != new.rotation),
+        (
+            ProfileField::SkipCdKeyCheck,
+            old.skip_cdkey_check != new.skip_cdkey_check,
+        ),
     ];
     diff.restart_required.extend(
         restart_fields
@@ -173,6 +177,7 @@ mod tests {
         new.domain = Domain::Local;
         new.style = Style::Deathmatch;
         new.rotation.push(MapName::new("Africa1").unwrap());
+        new.skip_cdkey_check = !old.skip_cdkey_check;
         let diff = diff_profiles(&old, &new);
         assert_eq!(diff.manager_only, [ProfileField::Name]);
         assert_eq!(
@@ -181,7 +186,8 @@ mod tests {
                 ProfileField::SessionName,
                 ProfileField::Domain,
                 ProfileField::Style,
-                ProfileField::Rotation
+                ProfileField::Rotation,
+                ProfileField::SkipCdKeyCheck
             ]
         );
         assert!(diff.hot.is_empty());
