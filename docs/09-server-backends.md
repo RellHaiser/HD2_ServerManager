@@ -143,10 +143,31 @@ Tests: `backend/native/tests.rs` (a stand-in server in the test's process, any O
 `tools/fake-ds/tests/native.rs` (fake-ds started with `-rpc` by the real supervisor and `WinHost`: launch
 with a token, status, a loading player, a ban's message and kick, next map, quit).
 
+### With the port's server
+
+`tools/fake-ds/tests/port_server.rs` does the same with the real thing, the port's dedicated server
+(`HD2DS_Port.exe`, management protocol in its branch `claude/awesome-dhawan-9f1029` on 2026-12-17). It is
+not run by default: it needs `HD2SM_PORT_GAME_DIR`, a game folder with the server in it. Run on Windows
+with the 64-bit build, no player connected: chosen as native by its hash, hosting after 4 s, status and
+an empty player list read over the protocol, a chat line and "next map" sent as requests, the map change
+seen, and a stop by `server.quit`.
+
+What it showed and what to know:
+
+- **The exe's name.** hd2sm starts `HD2DS_SabreSquadron.exe` (or `HD2DS.exe`) in the game folder, so the
+  port's server has to be there under that name. Its hash is what makes it a native server.
+- **Exit code.** The port's server ends with code 1 after `server.quit`, as the original does after
+  `quit`; the stop was asked for, so hd2sm does not take it for a crash.
+- **Map loads.** The server answers from its game loop: nothing is answered while a map loads, as with
+  the status query of the official server. The watchdog's patience is the same for both.
+- **`autorestart`.** The server's own watchdog restarts it without the management switches. hd2sm's
+  start script sets `autorestart 0`.
+- Not tried: players (joins, `in_game`, kicks, bans, chat events), which need a game client.
+
 ## Next
 
-1. **The port's side**: the management protocol in the rewritten server, against
-   `docs/10-management-protocol.md`.
+1. **Players on the port's server**: joins, `in_game`, a ban's kick and chat, with a game client
+   connected. And the server on Linux and FreeBSD, where hd2sm has no host yet.
 2. **Try an unknown official build for real**: a patched `HD2DS*.exe` without a profile, started with
    the extra switches, to see it ignore them and fall back as described above.
 3. **A Unix host** (`DsHost` for Linux, FreeBSD, macOS), so hd2sm can launch and watch native servers off

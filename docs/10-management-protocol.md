@@ -27,7 +27,7 @@ The wire types live in `hd2sm-core::management`, shared by the client and the te
 
 | | |
 |---|---|
-| `-rpc <ip>:<port>` | Command line. Listen for management connections there. Without it the server does not listen. |
+| `-rpc <ip>:<port>` | Command line. Listen for management connections there: an IPv4 address (IPv6 is optional for a server). Without it the server does not listen. |
 | `-rpctokenfile <path>` | Command line. The token is the first line of this file (relative paths are from the working directory). Read once, at start. |
 | `rpctoken "<token>"` | Console variable, for the server's config file: a token set by hand, for a server no manager starts. |
 
@@ -91,9 +91,9 @@ All results are objects. `{}` means "done".
 **Status**
 
 ```json
-{"hosting":true,"hostname":"My server","version":"1.12","map":"Alps3","game_type":"objectives",
+{"hosting":true,"hostname":"My server","version":"1.12","map":"Alps3","game_type":"Objectives",
  "game_mode":"0","num_players":1,"max_players":32,"dedicated":true,"password":false,
- "voice_chat":"0","expansion":true,"players":[Player],"teams":[{"name":"Axis","score":2}]}
+ "voice_chat":"0","expansion":true,"players":[Player],"teams":[{"name":"axis","score":2}]}
 ```
 
 `hosting` is `false` until the server has started its session; the other fields may then be empty. The
@@ -106,11 +106,18 @@ fields are the UDP status query's, so a manager shows the same things for both k
 ```
 
 - `name` is the player's identity in this protocol: slots are reused, addresses change, and there are no
-  account ids. A server should keep names unique (refuse or suffix a duplicate).
+  account ids. A server should keep names unique (refuse or suffix a duplicate); where it does not (the
+  port keeps the original's behaviour), a kick names the `slot` too.
 - `slot` (with `slots`) and `address` (with `addresses`) are extras. `team` is the index the status
   query gives (0 Axis, 1 Allied, 2 not on a side yet).
-- `in_game` is `false` while the player is still loading the map. A manager waits for `true` before it
-  messages or kicks a player it does not want.
+- `in_game` is `false` while the player is still loading the map: from the join until their first
+  spawn, and again for everyone when the next map begins. A manager waits for `true` before it messages
+  or kicks a player it does not want.
+- The texts of a status are the status query's own, as the game gives them (`Objectives`, `axis`).
+
+A server may answer from its game loop, so an answer can take a frame, and none comes while a map loads
+(a few seconds). A manager's timeout for one request may be shorter than that; it must not take a few
+unanswered requests for a hung server.
 
 ## 5. Errors
 
