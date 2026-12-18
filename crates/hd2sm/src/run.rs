@@ -106,7 +106,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
-    use hd2sm_supervisor::{SystemClock, UdpProbe};
+    use hd2sm_supervisor::{LegacyBackend, SystemClock, UdpProbe};
     use hd2sm_web::admin::{self, Admin, AdminConfig};
     use hd2sm_web::listener::{self, RustlsConfig, Transport};
     use hd2sm_web::live::SAMPLE_EVERY;
@@ -183,7 +183,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         host,
         Arc::new(SystemClock),
         TimeZone::system(),
-        UdpProbe::default,
+        || LegacyBackend::new(UdpProbe::default()),
     )
     .await?;
     let doctor = crate::doctor::HostDoctor::new(

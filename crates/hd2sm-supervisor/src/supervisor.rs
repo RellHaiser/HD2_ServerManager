@@ -11,9 +11,9 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 
 use crate::actor::{Command, Environment, ServerHandle, spawn_server};
+use crate::backend::ServerBackend;
 use crate::clock::Clock;
 use crate::config::ServerSpec;
-use crate::probe::StatusProbe;
 use crate::state::{Event, ServerSnapshot};
 
 const EVENT_BUFFER: usize = 4096;
@@ -52,17 +52,18 @@ impl<H: DsHost> Supervisor<H> {
         self.env.events.subscribe()
     }
 
-    pub fn add<Q: StatusProbe>(
+    /// Supervises a server, reaching its game server through `backend`.
+    pub fn add<B: ServerBackend<H::Process>>(
         &mut self,
         spec: ServerSpec,
-        probe: Q,
+        backend: B,
         adopt: Option<ProcessRecord>,
     ) -> Result<&ServerHandle, SupervisorError> {
         let id = spec.id;
         if self.servers.contains_key(&id) {
             return Err(SupervisorError::Duplicate(id));
         }
-        let handle = spawn_server(spec, self.env.clone(), probe, self.bans.clone(), adopt);
+        let handle = spawn_server(spec, self.env.clone(), backend, self.bans.clone(), adopt);
         Ok(self.servers.entry(id).or_insert(handle))
     }
 
