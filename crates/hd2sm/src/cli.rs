@@ -88,6 +88,7 @@ pub enum Command {
     Doctor,
     /// What this computer needs for the game servers: DirectPlay, its IPv4 setting, the GameSpy hosts
     /// entries (setup.gamespy_host in hd2sm.toml), firewall rules, folder permissions. Shows the changes.
+    /// On Linux and FreeBSD: a systemd unit or rc.d script for starting with the system, and directions.
     Setup {
         /// Make the changes and check each again. Needs an elevated prompt (Run as administrator).
         #[arg(long)]

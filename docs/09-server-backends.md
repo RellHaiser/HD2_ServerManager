@@ -170,8 +170,12 @@ What it showed and what to know:
    connected. And the server on Linux and FreeBSD, where hd2sm has no host yet.
 2. **Try an unknown official build for real**: a patched `HD2DS*.exe` without a profile, started with
    the extra switches, to see it ignore them and fall back as described above.
-3. **A Unix host** (`DsHost` for Linux, FreeBSD, macOS), so hd2sm can launch and watch native servers off
-   Windows. `hd2sm-win` is Windows-only by name and by content.
+3. **`hd2sm run` on Linux, FreeBSD and macOS**: a Unix host (`DsHost`), so hd2sm can launch and watch
+   native servers off Windows (`hd2sm-win` is Windows-only by name and by content), and a sealer for
+   stored passwords in place of DPAPI (without one the database cannot be opened there). It must stop
+   cleanly on SIGTERM as on Ctrl+C: FreeBSD's rc.d script stops it with SIGTERM (systemd's unit sends
+   SIGINT). `hd2sm setup` and `hd2sm doctor` already know these systems (`crates/hd2sm/src/unix_service.rs`,
+   operator guide §8).
 4. **Using more of the protocol**: chat in the event log, round ends, server-side bans once the server
    has them, and a token set by hand in hd2sm's settings for a server it does not launch.
 5. Show a server's backend and capabilities in its snapshot, so pages can grey out what it cannot do.
