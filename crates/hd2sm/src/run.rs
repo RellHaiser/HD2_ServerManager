@@ -1,18 +1,28 @@
-//! `hd2sm run`: supervise the stored servers with the real Windows host, and serve the loopback control
-//! API and the admin site (HTTPS) until Ctrl+C. Stopping hd2sm leaves the game servers running; the next
-//! `hd2sm run` takes them over.
+//! `hd2sm run`: supervise the stored servers with the host (`crate::host`: Windows only for now), and
+//! serve the loopback control API and the admin site (HTTPS) until Ctrl+C. Stopping hd2sm leaves the game
+//! servers running; the next `hd2sm run` takes them over.
 
+use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use hd2sm_core::secrets::Sealer;
 use hd2sm_store::Store;
+use hd2sm_supervisor::{SystemClock, UdpProbe};
 use hd2sm_web::admin::account::{SETUP_VALID, issue_setup_token, setup_path};
+use hd2sm_web::admin::{self, Admin, AdminConfig};
+use hd2sm_web::listener::{self, RustlsConfig, Transport};
+use hd2sm_web::live::SAMPLE_EVERY;
 use hd2sm_web::tls::{self, Identity};
+use hd2sm_win::host_metrics::HostSampler;
 use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use tokio::sync::watch;
 
-use crate::app;
 use crate::config::{AdminTls, Settings};
+use crate::daemon::Daemon;
+use crate::{api, app};
 
 /// How often ended sessions are deleted and old failed sign-ins forgotten.
 const HOUSEKEEPING_EVERY: Duration = Duration::from_secs(5 * 60);
@@ -101,22 +111,7 @@ fn describe_certificate(settings: &Settings, identity: &Identity, made: bool) {
     }
 }
 
-#[cfg(windows)]
 async fn run_logged(settings: Settings) -> anyhow::Result<()> {
-    use std::net::SocketAddr;
-    use std::sync::Arc;
-
-    use hd2sm_supervisor::{SystemClock, UdpProbe};
-    use hd2sm_web::admin::{self, Admin, AdminConfig};
-    use hd2sm_web::listener::{self, RustlsConfig, Transport};
-    use hd2sm_web::live::SAMPLE_EVERY;
-    use hd2sm_win::WinHost;
-    use hd2sm_win::host_metrics::HostSampler;
-    use jiff::tz::TimeZone;
-    use tokio::sync::watch;
-
-    use crate::{api, daemon::Daemon};
-
     tracing::info!(
         data = %settings.data_dir.display(),
         "hd2sm {} starting",
@@ -177,7 +172,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
              are profiled"
         );
     }
-    let host = Arc::new(WinHost::new(profiles.clone()));
+    let host = crate::host::host(profiles.clone())?;
     let daemon = Daemon::start(
         store.clone(),
         host,
@@ -485,9 +480,4 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
     tracing::info!("stopping supervision; the game servers keep running");
     daemon.shutdown().await;
     result
-}
-
-#[cfg(not(windows))]
-async fn run_logged(_settings: Settings) -> anyhow::Result<()> {
-    anyhow::bail!("hd2sm run needs Windows: the game servers are Windows programs")
 }
