@@ -32,7 +32,7 @@ use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::path::Path;
 
-use hd2sm_core::host::SlotPlayer;
+use hd2sm_core::host::{Build, SlotPlayer};
 use hd2sm_core::model::ExeKind;
 use hd2sm_core::text::decode_cp1252;
 use serde::{Deserialize, Serialize};
@@ -338,6 +338,15 @@ impl ExeProfiles {
             }
         }
         Ok(())
+    }
+
+    /// Whether `exe` is one of the builds profiled here. A file that cannot be read counts as official:
+    /// nothing is known that says otherwise, and that is how every server was treated before.
+    pub fn build_of(&self, exe: &Path) -> Build {
+        match sha256_file(exe) {
+            Ok(hash) if self.identify(&hash).is_none() => Build::Unknown(to_hex(&hash)),
+            _ => Build::Official,
+        }
     }
 
     pub fn identify(&self, sha256: &Sha256Hash) -> Option<&ExeProfile> {

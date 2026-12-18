@@ -197,7 +197,7 @@ impl<P: DsProcess, Q: StatusProbe> ServerBackend<P> for LegacyBackend<P, Q> {
         Ok(())
     }
 
-    fn attach(&mut self, process: Arc<Mutex<P>>, _game_dir: &Path) {
+    fn attach(&mut self, process: Arc<Mutex<P>>, _game_dir: &Path, _target: Target) {
         self.process = Some(process);
         self.console = None;
         self.foreign_reply_reported = false;

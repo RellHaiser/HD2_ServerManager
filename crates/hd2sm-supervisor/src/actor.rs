@@ -436,7 +436,8 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
         self.view.settings_need_restart = false;
         self.coop_lifted = None;
         let process = Arc::new(Mutex::new(process));
-        self.backend.attach(process.clone(), &self.spec.game_dir);
+        self.backend
+            .attach(process.clone(), &self.spec.game_dir, self.target());
         self.process = Some(process);
         self.last_query_ok = None;
         self.window_hung_since = None;

@@ -90,6 +90,8 @@ pub struct NativeBackend {
     /// Where the server was last asked for its status; commands go to the same place.
     target: Option<Target>,
     connection: Option<Connection>,
+    /// A management server answered a `hello` (even with a refusal) since the process was attached.
+    answered: bool,
     capabilities: Capabilities,
     events: Vec<BackendEvent>,
     warnings: Vec<String>,
@@ -114,10 +116,18 @@ impl NativeBackend {
             launch_token: None,
             target: None,
             connection: None,
+            answered: false,
             capabilities: Self::BASE_CAPABILITIES,
             events: Vec::new(),
             warnings: Vec::new(),
         }
+    }
+
+    /// Whether a management server has answered since the process was attached: with a welcome or with a
+    /// refusal, but not with silence or a closed port. Tells a native server from one that only looks
+    /// like it might be.
+    pub fn answered(&self) -> bool {
+        self.answered
     }
 
     /// The token to say hello with: the one set by hand, the one made at launch, or the one a previous
@@ -160,17 +170,19 @@ impl NativeBackend {
         let token = self.token().await?;
         let mut connection = Connection::connect(self.config.address(target), deadline).await?;
         let wait = deadline.saturating_duration_since(Instant::now());
-        let hello: wire::HelloResult = connection
-            .call(
-                method::HELLO,
-                wire::HelloParams {
-                    protocol: PROTOCOL,
-                    token,
-                    client: self.config.client.clone(),
-                },
-                wait,
-            )
-            .await?;
+        let greeting = wire::HelloParams {
+            protocol: PROTOCOL,
+            token,
+            client: self.config.client.clone(),
+        };
+        let hello: wire::HelloResult = match connection.call(method::HELLO, greeting, wait).await {
+            Ok(hello) => hello,
+            Err(error) => {
+                self.answered |= matches!(error, RpcError::Remote { .. });
+                return Err(error);
+            }
+        };
+        self.answered = true;
         if hello.protocol != PROTOCOL {
             return Err(RpcError::Transport(format!(
                 "the server speaks management protocol {}, hd2sm speaks {PROTOCOL}",
@@ -351,6 +363,7 @@ impl<P: Send + 'static> ServerBackend<P> for NativeBackend {
     ) -> Result<(), String> {
         self.connection = None;
         self.launch_token = None;
+        self.answered = false;
         request.args.push(ARG_LISTEN.to_owned());
         request.args.push(self.config.address(target).to_string());
         if self.config.token.is_some() {
@@ -374,15 +387,18 @@ impl<P: Send + 'static> ServerBackend<P> for NativeBackend {
         Ok(())
     }
 
-    fn attach(&mut self, _process: Arc<Mutex<P>>, game_dir: &Path) {
+    fn attach(&mut self, _process: Arc<Mutex<P>>, game_dir: &Path, target: Target) {
         self.game_dir = Some(game_dir.to_path_buf());
+        self.target = Some(target);
         self.connection = None;
+        self.answered = false;
         self.events.clear();
     }
 
     fn detach(&mut self) {
         self.connection = None;
         self.launch_token = None;
+        self.answered = false;
         self.events.clear();
         self.capabilities = Self::BASE_CAPABILITIES;
     }
@@ -533,4 +549,4 @@ impl<P: Send + 'static> ServerBackend<P> for NativeBackend {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

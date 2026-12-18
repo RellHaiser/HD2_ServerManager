@@ -10,6 +10,8 @@
 //! - [`legacy`] — [`LegacyBackend`]: the official `HD2DS*.exe`, reached by typing into its console window,
 //!   reading its player table from memory and the UDP status query. Windows only in practice: the console
 //!   and the memory reads come from `hd2sm-win`'s `WinHost`.
+//! - [`auto`] — [`AutoBackend`]: picks one of the two for each process by the server's executable: the
+//!   official builds hd2sm knows get the legacy backend, any other build is tried as a native server.
 //! - [`native`] — [`NativeBackend`]: a server that speaks the management protocol
 //!   (`docs/10-management-protocol.md`), JSON-RPC 2.0 over TCP, on any OS. Its events make the actor look
 //!   at once at what the legacy backend only sees at its next poll.
@@ -27,9 +29,11 @@ use serde::Serialize;
 
 use crate::enforcement::Observed;
 
+pub mod auto;
 pub mod legacy;
 pub mod native;
 
+pub use auto::{AutoBackend, BuildCheck};
 pub use legacy::LegacyBackend;
 pub use native::{NativeBackend, NativeConfig};
 
@@ -165,8 +169,9 @@ pub trait ServerBackend<P>: Send + 'static {
         request: &mut LaunchRequest,
     ) -> impl Future<Output = Result<(), String>> + Send;
 
-    /// A process was started or taken over, in the server's folder `game_dir`: talk to it from now on.
-    fn attach(&mut self, process: Arc<Mutex<P>>, game_dir: &Path);
+    /// A process was started or taken over, in the server's folder `game_dir`: talk to it from now on,
+    /// at `target` until a status request says otherwise.
+    fn attach(&mut self, process: Arc<Mutex<P>>, game_dir: &Path, target: Target);
 
     /// The process is gone or no longer hd2sm's.
     fn detach(&mut self);

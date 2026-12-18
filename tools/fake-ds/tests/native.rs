@@ -1,6 +1,8 @@
 //! The native backend without mocks: supervisor → Windows host layer → fake-ds started with `-rpc`,
 //! managed over the management protocol on a real TCP connection (`docs/10-management-protocol.md`).
-//! Nothing is typed into the window by hd2sm here; a second window handle plays a joining player.
+//! The backend is chosen as `hd2sm run` chooses it: this copy of fake-ds is no build hd2sm knows, so it
+//! is tried as a native server. Nothing is typed into the window by hd2sm here; a second window handle
+//! plays a joining player.
 
 #![cfg(windows)]
 
@@ -17,8 +19,8 @@ use hd2sm_core::host::{DsHost, DsProcess};
 use hd2sm_core::management::{TOKEN_FILE, error_code};
 use hd2sm_core::model::{Actor, BanId, DesiredState, ExeKind, ServerId};
 use hd2sm_supervisor::{
-    Announcements, Command, EventKind, NativeBackend, NativeConfig, ServerSpec, ServerState,
-    Supervisor, SystemClock, WatchPolicy,
+    Announcements, AutoBackend, Command, EventKind, LegacyBackend, NativeBackend, NativeConfig,
+    ServerSpec, ServerState, Supervisor, SystemClock, UdpProbe, WatchPolicy,
 };
 use hd2sm_win::{ExeProfiles, WinHost};
 use jiff::Timestamp;
@@ -67,9 +69,14 @@ async fn manages_fake_ds_over_the_management_protocol() {
         maintenance: Default::default(),
         rotation_resume: None,
     };
-    supervisor
-        .add(spec, NativeBackend::new(NativeConfig::local()), None)
-        .unwrap();
+    // Only the official builds are known: fake-ds is not one of them.
+    let known = ExeProfiles::builtin();
+    let backend = AutoBackend::new(
+        LegacyBackend::new(UdpProbe::default()),
+        NativeBackend::new(NativeConfig::local()),
+        Arc::new(move |exe| known.build_of(exe)),
+    );
+    supervisor.add(spec, backend, None).unwrap();
     let snapshots = supervisor.server(SERVER).unwrap().watch();
     let snapshot = || snapshots.borrow().clone();
 
@@ -186,4 +193,13 @@ async fn manages_fake_ds_over_the_management_protocol() {
         code: Some(0),
         expected: true
     }));
+    let warned = watch
+        .seen
+        .iter()
+        .any(|e| matches!(e, EventKind::Warning { message } if message.contains("management")));
+    assert!(
+        !warned,
+        "never taken for an official build: {:?}",
+        watch.seen
+    );
 }

@@ -38,8 +38,8 @@ pub mod watchdog;
 
 pub use actor::{Command, Environment, PlannedRestart, ServerHandle};
 pub use backend::{
-    BackendEvent, Capabilities, LegacyBackend, NativeBackend, NativeConfig, Player, PlayerRead,
-    SendError, ServerBackend, ServerCommand, Target,
+    AutoBackend, BackendEvent, BuildCheck, Capabilities, LegacyBackend, NativeBackend,
+    NativeConfig, Player, PlayerRead, SendError, ServerBackend, ServerCommand, Target,
 };
 pub use clock::{Clock, SystemClock, TokioClock};
 pub use config::{

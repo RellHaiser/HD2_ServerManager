@@ -9,7 +9,7 @@ window, reads its player table from memory and asks its UDP status port. A rewri
 Linux, FreeBSD and macOS. To support both, everything hd2sm asks of a game server now goes through one
 trait, `ServerBackend` (`crates/hd2sm-supervisor/src/backend/`), with two implementations:
 `LegacyBackend` for the official exe and `NativeBackend` for the management protocol
-(`docs/10-management-protocol.md`). hd2sm still gives every server the legacy one: see "Next".
+(`docs/10-management-protocol.md`). `AutoBackend` picks between them by the server's executable.
 
 ## Where the line is
 
@@ -58,9 +58,30 @@ pub trait ServerBackend<P>: Send + 'static {
   native backend takes its set from the server's `hello`. Nothing reads the capabilities yet; pages can
   use them to grey out what a server cannot do.
 
-Backends are chosen per server by the factory given to `Daemon::start` (`run.rs`: always
-`LegacyBackend::new(UdpProbe::default())` for now). The factory is where the choice by exe hash, or "try
-the native handshake, fall back to legacy", will go.
+Backends are made per server by the factory given to `Daemon::start`; `run.rs` gives every server an
+`AutoBackend`.
+
+## Choosing the backend
+
+`AutoBackend` (`backend/auto.rs`) holds one backend of each kind and decides for every process, by its
+executable, before it is launched (or, for a process taken over, before it is first talked to):
+
+1. **A build in the exe profiles** (the built-in official builds, plus the host's own profile file) is an
+   official server: the legacy backend, and nothing about its launch changes.
+2. **Any other build** is tried as a native server: it is launched with `-rpc` and `-rpctokenfile` and
+   asked over the management protocol.
+3. **If no management server answers while the status query shows the server hosting**, it is an
+   official build hd2sm has no profile for (a patched exe, say). hd2sm asks once more, then manages it
+   through the legacy backend, warns once, and launches that build without the switches from then on
+   (remembered until hd2sm restarts).
+
+Any answer from a management server settles it for that process, a refusal included: a native server
+with the wrong token is reported as refusing, not taken for an official one. While an unknown build is
+still starting, a command (a `quit`, say) that the management side cannot take goes to the console too.
+
+The official exe finds its switches by searching its whole command line for them (`-cmd`, `-exec`,
+`-autorestart`, `-c`, `-join`), as the port's source shows, so the two extra switches mean nothing to it.
+That has not been tried on the real exe yet.
 
 ## LegacyBackend
 
@@ -126,9 +147,8 @@ with a token, status, a loading player, a ban's message and kick, next map, quit
 
 1. **The port's side**: the management protocol in the rewritten server, against
    `docs/10-management-protocol.md`.
-2. **Choosing the backend per server.** `run.rs` gives every server the legacy backend. hd2sm needs to
-   know which servers are native (a server setting, or the exe's hash through the exe profiles) and a
-   backend that can be either. Until then the native backend runs only in tests.
+2. **Try an unknown official build for real**: a patched `HD2DS*.exe` without a profile, started with
+   the extra switches, to see it ignore them and fall back as described above.
 3. **A Unix host** (`DsHost` for Linux, FreeBSD, macOS), so hd2sm can launch and watch native servers off
    Windows. `hd2sm-win` is Windows-only by name and by content.
 4. **Using more of the protocol**: chat in the event log, round ends, server-side bans once the server

@@ -106,7 +106,9 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
     use std::net::SocketAddr;
     use std::sync::Arc;
 
-    use hd2sm_supervisor::{LegacyBackend, SystemClock, UdpProbe};
+    use hd2sm_supervisor::{
+        AutoBackend, BuildCheck, LegacyBackend, NativeBackend, NativeConfig, SystemClock, UdpProbe,
+    };
     use hd2sm_web::admin::{self, Admin, AdminConfig};
     use hd2sm_web::listener::{self, RustlsConfig, Transport};
     use hd2sm_web::live::SAMPLE_EVERY;
@@ -178,12 +180,24 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         );
     }
     let host = Arc::new(WinHost::new(profiles.clone()));
+    let builds: BuildCheck = {
+        let profiles = profiles.clone();
+        Arc::new(move |exe| profiles.build_of(exe))
+    };
     let daemon = Daemon::start(
         store.clone(),
         host,
         Arc::new(SystemClock),
         TimeZone::system(),
-        || LegacyBackend::new(UdpProbe::default()),
+        // By the exe: the official builds in the exe profiles are managed through their console
+        // window, any other build is tried as a server that speaks the management protocol.
+        move || {
+            AutoBackend::new(
+                LegacyBackend::new(UdpProbe::default()),
+                NativeBackend::new(NativeConfig::local()),
+                builds.clone(),
+            )
+        },
     )
     .await?;
     let doctor = crate::doctor::HostDoctor::new(

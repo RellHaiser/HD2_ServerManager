@@ -15,26 +15,26 @@ use tokio::net::TcpListener;
 use super::*;
 
 #[derive(Default)]
-struct World {
-    token: String,
+pub(crate) struct World {
+    pub(crate) token: String,
     capabilities: Vec<String>,
-    hosting: bool,
+    pub(crate) hosting: bool,
     players: Vec<wire::Player>,
     /// Every request after `hello`, in order.
-    calls: Vec<(String, Value)>,
+    pub(crate) calls: Vec<(String, Value)>,
     /// Events to push just before the next response.
     push: Vec<String>,
-    hellos: u32,
+    pub(crate) hellos: u32,
 }
 
 #[derive(Clone)]
-struct StandIn {
-    address: SocketAddr,
+pub(crate) struct StandIn {
+    pub(crate) address: SocketAddr,
     world: Arc<Mutex<World>>,
 }
 
 impl StandIn {
-    async fn start(token: &str) -> Self {
+    pub(crate) async fn start(token: &str) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let address = listener.local_addr().unwrap();
         let world = Arc::new(Mutex::new(World {
@@ -52,15 +52,15 @@ impl StandIn {
         Self { address, world }
     }
 
-    fn with<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
+    pub(crate) fn with<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
         f(&mut self.world.lock().unwrap())
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.with(|w| w.calls.iter().map(|(method, _)| method.clone()).collect())
     }
 
-    fn config(&self) -> NativeConfig {
+    pub(crate) fn config(&self) -> NativeConfig {
         NativeConfig {
             port: Some(self.address.port()),
             timeout: Duration::from_secs(2),
@@ -159,7 +159,7 @@ fn answer(world: &mut World, greeted: &mut bool, request: &Request, id: Value) -
     (response, false)
 }
 
-fn target() -> Target {
+pub(crate) fn target() -> Target {
     Target {
         port: GamePort::new(11001).unwrap(),
         lan: false,
@@ -187,7 +187,7 @@ fn process() -> Process {
     Arc::new(Mutex::new(()))
 }
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 /// A backend attached to a server that holds `TOKEN`, set by hand.
 fn attached(server: &StandIn) -> NativeBackend {
@@ -195,7 +195,7 @@ fn attached(server: &StandIn) -> NativeBackend {
         token: Some(TOKEN.into()),
         ..server.config()
     });
-    ServerBackend::attach(&mut backend, process(), &PathBuf::from("unused"));
+    ServerBackend::attach(&mut backend, process(), &PathBuf::from("unused"), target());
     backend
 }
 
@@ -220,7 +220,7 @@ async fn a_launch_hands_over_a_token_and_the_server_is_read() {
     let server = StandIn::start(token).await;
     server.with(|w| w.players = vec![player("Bob", 3, true), player("Al", 1, false)]);
     backend.config.port = Some(server.address.port());
-    ServerBackend::attach(&mut backend, process(), dir.path());
+    ServerBackend::attach(&mut backend, process(), dir.path(), target());
     assert_eq!(
         ServerBackend::<()>::capabilities(&backend),
         NativeBackend::BASE_CAPABILITIES
@@ -265,7 +265,7 @@ async fn a_server_taken_over_is_reached_with_the_token_in_its_folder() {
     std::fs::write(dir.path().join(TOKEN_FILE), format!("{TOKEN}\n")).unwrap();
     let server = StandIn::start(TOKEN).await;
     let mut backend = NativeBackend::new(server.config());
-    ServerBackend::attach(&mut backend, process(), dir.path());
+    ServerBackend::attach(&mut backend, process(), dir.path(), target());
     assert!(
         ServerBackend::<()>::status(&mut backend, target())
             .await
@@ -279,7 +279,7 @@ async fn a_server_taken_over_is_reached_with_the_token_in_its_folder() {
     )
     .unwrap();
     let mut stranger = NativeBackend::new(server.config());
-    ServerBackend::attach(&mut stranger, process(), dir.path());
+    ServerBackend::attach(&mut stranger, process(), dir.path(), target());
     let error = ServerBackend::<()>::status(&mut stranger, target())
         .await
         .unwrap_err();
@@ -288,7 +288,7 @@ async fn a_server_taken_over_is_reached_with_the_token_in_its_folder() {
     // No token at all.
     let empty = tempfile::tempdir().unwrap();
     let mut lost = NativeBackend::new(server.config());
-    ServerBackend::attach(&mut lost, process(), empty.path());
+    ServerBackend::attach(&mut lost, process(), empty.path(), target());
     let error = ServerBackend::<()>::status(&mut lost, target())
         .await
         .unwrap_err();
@@ -303,11 +303,6 @@ async fn commands_become_requests() {
     let server = StandIn::start(TOKEN).await;
     server.with(|w| w.players = vec![player("Bob", 3, true)]);
     let mut backend = attached(&server);
-    // Before any status the backend does not know where the server is.
-    assert_eq!(
-        send(&mut backend, ServerCommand::NextMap).await,
-        Err(SendError::Unreachable)
-    );
     ServerBackend::<()>::status(&mut backend, target())
         .await
         .unwrap();
@@ -427,7 +422,7 @@ async fn a_lost_connection_is_made_again() {
         timeout: Duration::from_millis(300),
         ..NativeConfig::local()
     });
-    ServerBackend::attach(&mut nowhere, process(), &PathBuf::from("unused"));
+    ServerBackend::attach(&mut nowhere, process(), &PathBuf::from("unused"), target());
     assert!(
         ServerBackend::<()>::status(&mut nowhere, target())
             .await
