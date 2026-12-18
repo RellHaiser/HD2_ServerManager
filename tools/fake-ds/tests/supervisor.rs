@@ -13,8 +13,8 @@ use hd2sm_core::bans::{BanDraft, BanLength, BanScope, BanSource, Combine, IpRang
 use hd2sm_core::host::{DsHost, DsProcess};
 use hd2sm_core::model::{Actor, BanId, DesiredState, ExeKind, ServerId};
 use hd2sm_supervisor::{
-    Announcements, Command, EventKind, ServerSpec, ServerState, Supervisor, SystemClock, UdpProbe,
-    WatchPolicy,
+    Announcements, Command, EventKind, LegacyBackend, ServerSpec, ServerState, Supervisor,
+    SystemClock, UdpProbe, WatchPolicy,
 };
 use hd2sm_win::{ExeProfiles, WinHost};
 use jiff::Timestamp;
@@ -52,7 +52,9 @@ async fn supervises_fake_ds_end_to_end() {
         maintenance: Default::default(),
         rotation_resume: None,
     };
-    supervisor.add(spec, UdpProbe::default(), None).unwrap();
+    supervisor
+        .add(spec, LegacyBackend::new(UdpProbe::default()), None)
+        .unwrap();
     let snapshots = supervisor.server(SERVER).unwrap().watch();
     let snapshot = || snapshots.borrow().clone();
 

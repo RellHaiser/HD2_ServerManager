@@ -116,9 +116,9 @@ impl HostDoctor {
                 "no Windows folder",
             ),
         });
-        checks.push(self.data_folder_check().await);
+        checks.push(data_folder_check(&self.settings).await);
         checks.extend(self.instance_volume_checks().await);
-        checks.extend(self.admin_checks());
+        checks.extend(admin_checks(&self.settings));
         checks.extend(self.setup_checks(&servers).await);
         checks.push(crate::autostart::check(&self.settings).await);
         for server in &servers {
@@ -139,47 +139,6 @@ impl HostDoctor {
                 Status::Unknown,
                 error.to_string(),
             )],
-        }
-    }
-
-    async fn data_folder_check(&self) -> Check {
-        let dir = self.settings.data_dir.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let probe = dir.join("doctor-probe.tmp");
-            std::fs::write(&probe, b"hd2sm")?;
-            std::fs::remove_file(&probe)?;
-            let free = hd2sm_win::host_metrics::HostSampler::new(&dir)
-                .ok()
-                .and_then(|mut s| s.sample().get("disk_free_gb").copied());
-            Ok::<_, std::io::Error>(free)
-        })
-        .await;
-        let shown = self.settings.data_dir.display().to_string();
-        match result {
-            Ok(Ok(Some(free))) if free < 1.0 => Check::new(
-                "hd2sm",
-                "Data folder",
-                Status::Warning,
-                format!("{shown}: only {free:.1} GiB free"),
-            )
-            .fix("free some disk space: the database, logs and backups grow"),
-            Ok(Ok(free)) => Check::new(
-                "hd2sm",
-                "Data folder",
-                Status::Ok,
-                match free {
-                    Some(free) => format!("{shown}: writable, {free:.0} GiB free"),
-                    None => format!("{shown}: writable"),
-                },
-            ),
-            Ok(Err(error)) => Check::new(
-                "hd2sm",
-                "Data folder",
-                Status::Problem,
-                format!("{shown}: {error}"),
-            )
-            .fix("let the account running hd2sm write to its data folder"),
-            Err(error) => Check::new("hd2sm", "Data folder", Status::Unknown, error.to_string()),
         }
     }
 
@@ -336,81 +295,6 @@ impl HostDoctor {
                 Err(error) => Check::new("hd2sm", name, Status::Unknown, error.to_string()),
             });
         }
-        checks
-    }
-
-    fn admin_checks(&self) -> Vec<Check> {
-        let admin = &self.settings.admin;
-        let mut checks = Vec::new();
-        let reach = if admin.bind.ip().is_loopback() {
-            Check::new(
-                "hd2sm",
-                "Admin site address",
-                Status::Ok,
-                format!("{}: this computer only", admin.bind),
-            )
-        } else {
-            Check::new(
-                "hd2sm",
-                "Admin site address",
-                Status::Ok,
-                format!(
-                    "{}: other machines can reach it where the firewall allows",
-                    admin.bind
-                ),
-            )
-        };
-        checks.push(reach);
-        checks.push(match &admin.tls {
-            AdminTls::SelfSigned { .. } => match tls::self_signed_info(&self.settings.tls_dir()) {
-                Some((until, _)) => {
-                    let days = until.duration_since(Timestamp::now()).as_hours() / 24;
-                    let status = if days < 30 {
-                        Status::Warning
-                    } else {
-                        Status::Ok
-                    };
-                    Check::new(
-                        "hd2sm",
-                        "Admin certificate",
-                        status,
-                        format!("self-signed, valid {days} more days (renewed 30 days before)"),
-                    )
-                }
-                None => Check::new(
-                    "hd2sm",
-                    "Admin certificate",
-                    Status::Ok,
-                    "self-signed, made at the next start of hd2sm run",
-                ),
-            },
-            AdminTls::Files { cert, key } => match tls::from_files(cert, key) {
-                Ok(identity) => Check::new(
-                    "hd2sm",
-                    "Admin certificate",
-                    Status::Ok,
-                    format!("{} (SHA-256 {})", cert.display(), identity.fingerprint),
-                ),
-                Err(error) => Check::new(
-                    "hd2sm",
-                    "Admin certificate",
-                    Status::Problem,
-                    format!("{error:#}"),
-                )
-                .fix("check admin.cert and admin.key in hd2sm.toml"),
-            },
-            AdminTls::Off => Check::new(
-                "hd2sm",
-                "Admin certificate",
-                Status::Warning,
-                "none: plain HTTP",
-            )
-            .fix(if admin.trusted_proxies.is_empty() {
-                "only use this behind a reverse proxy that does HTTPS, and list that proxy in admin.trusted_proxies: otherwise every visitor counts as the proxy for sign-in limits, admin.allow_ips and the audit log"
-            } else {
-                "only use this behind a reverse proxy that does HTTPS"
-            }),
-        });
         checks
     }
 
@@ -607,6 +491,124 @@ impl HostDoctor {
     }
 }
 
+/// Whether hd2sm can write its data folder, and the room left there.
+pub async fn data_folder_check(settings: &Settings) -> Check {
+    let dir = settings.data_dir.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let probe = dir.join("doctor-probe.tmp");
+        std::fs::write(&probe, b"hd2sm")?;
+        std::fs::remove_file(&probe)?;
+        let free = hd2sm_win::host_metrics::HostSampler::new(&dir)
+            .ok()
+            .and_then(|mut s| s.sample().get("disk_free_gb").copied());
+        Ok::<_, std::io::Error>(free)
+    })
+    .await;
+    let shown = settings.data_dir.display().to_string();
+    match result {
+        Ok(Ok(Some(free))) if free < 1.0 => Check::new(
+            "hd2sm",
+            "Data folder",
+            Status::Warning,
+            format!("{shown}: only {free:.1} GiB free"),
+        )
+        .fix("free some disk space: the database, logs and backups grow"),
+        Ok(Ok(free)) => Check::new(
+            "hd2sm",
+            "Data folder",
+            Status::Ok,
+            match free {
+                Some(free) => format!("{shown}: writable, {free:.0} GiB free"),
+                None => format!("{shown}: writable"),
+            },
+        ),
+        Ok(Err(error)) => Check::new(
+            "hd2sm",
+            "Data folder",
+            Status::Problem,
+            format!("{shown}: {error}"),
+        )
+        .fix("let the account running hd2sm write to its data folder"),
+        Err(error) => Check::new("hd2sm", "Data folder", Status::Unknown, error.to_string()),
+    }
+}
+
+/// Who can reach the admin site, and its certificate.
+pub fn admin_checks(settings: &Settings) -> Vec<Check> {
+    let admin = &settings.admin;
+    let mut checks = Vec::new();
+    let reach = if admin.bind.ip().is_loopback() {
+        Check::new(
+            "hd2sm",
+            "Admin site address",
+            Status::Ok,
+            format!("{}: this computer only", admin.bind),
+        )
+    } else {
+        Check::new(
+            "hd2sm",
+            "Admin site address",
+            Status::Ok,
+            format!(
+                "{}: other machines can reach it where the firewall allows",
+                admin.bind
+            ),
+        )
+    };
+    checks.push(reach);
+    checks.push(match &admin.tls {
+        AdminTls::SelfSigned { .. } => match tls::self_signed_info(&settings.tls_dir()) {
+            Some((until, _)) => {
+                let days = until.duration_since(Timestamp::now()).as_hours() / 24;
+                let status = if days < 30 {
+                    Status::Warning
+                } else {
+                    Status::Ok
+                };
+                Check::new(
+                    "hd2sm",
+                    "Admin certificate",
+                    status,
+                    format!("self-signed, valid {days} more days (renewed 30 days before)"),
+                )
+            }
+            None => Check::new(
+                "hd2sm",
+                "Admin certificate",
+                Status::Ok,
+                "self-signed, made at the next start of hd2sm run",
+            ),
+        },
+        AdminTls::Files { cert, key } => match tls::from_files(cert, key) {
+            Ok(identity) => Check::new(
+                "hd2sm",
+                "Admin certificate",
+                Status::Ok,
+                format!("{} (SHA-256 {})", cert.display(), identity.fingerprint),
+            ),
+            Err(error) => Check::new(
+                "hd2sm",
+                "Admin certificate",
+                Status::Problem,
+                format!("{error:#}"),
+            )
+            .fix("check admin.cert and admin.key in hd2sm.toml"),
+        },
+        AdminTls::Off => Check::new(
+            "hd2sm",
+            "Admin certificate",
+            Status::Warning,
+            "none: plain HTTP",
+        )
+        .fix(if admin.trusted_proxies.is_empty() {
+            "only use this behind a reverse proxy that does HTTPS, and list that proxy in admin.trusted_proxies: otherwise every visitor counts as the proxy for sign-in limits, admin.allow_ips and the audit log"
+        } else {
+            "only use this behind a reverse proxy that does HTTPS"
+        }),
+    });
+    checks
+}
+
 impl Doctor for HostDoctor {
     fn run(&self) -> BoxFuture<'_, Vec<Check>> {
         Box::pin(self.checks())
@@ -712,12 +714,18 @@ fn setup_checks(steps: &[Step]) -> Vec<Check> {
     checks
 }
 
-/// `hd2sm doctor`: prints the checks; fails if any found a problem.
+/// `hd2sm doctor`: prints the checks; fails if any found a problem. Off Windows, the checks that need no
+/// database ([`crate::unix_service::checks`]).
 pub async fn print(settings: Settings) -> anyhow::Result<()> {
-    let store = crate::app::open_store(&settings).await?;
-    let profiles = crate::app::exe_profiles(&settings)?;
-    let doctor = HostDoctor::new(settings, store, profiles, None);
-    let checks = doctor.checks().await;
+    let checks = if cfg!(windows) {
+        let store = crate::app::open_store(&settings).await?;
+        let profiles = crate::app::exe_profiles(&settings)?;
+        HostDoctor::new(settings, store, profiles, None)
+            .checks()
+            .await
+    } else {
+        crate::unix_service::checks(&settings).await
+    };
     for check in &checks {
         println!(
             "{:<12} {:<11} {:<36} {}",

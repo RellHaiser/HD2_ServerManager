@@ -25,8 +25,8 @@ use hd2sm_core::public::{Listing, PublicSettings, SelfService};
 use hd2sm_core::secrets::PlainSealer;
 use hd2sm_store::{NewServer, Store};
 use hd2sm_supervisor::{
-    Announcements, Command, ServerSnapshot, ServerSpec, ServerState, StatusProbe, Supervisor,
-    SupervisorError, SystemClock, UdpProbe, WatchPolicy,
+    Announcements, Command, LegacyBackend, ServerSnapshot, ServerSpec, ServerState, StatusProbe,
+    Supervisor, SupervisorError, SystemClock, UdpProbe, WatchPolicy,
 };
 use hd2sm_web::backend::{Backend, BoxFuture, FreshStatus};
 use hd2sm_web::site::{self, Public, PublicConfig};
@@ -250,7 +250,7 @@ async fn public_self_service_against_fake_ds() {
                 maintenance: Default::default(),
                 rotation_resume: None,
             },
-            UdpProbe::default(),
+            LegacyBackend::new(UdpProbe::default()),
             None,
         )
         .unwrap();

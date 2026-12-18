@@ -9,7 +9,9 @@ use std::time::Duration;
 use anyhow::Context;
 use hd2sm_core::secrets::Sealer;
 use hd2sm_store::Store;
-use hd2sm_supervisor::{SystemClock, UdpProbe};
+use hd2sm_supervisor::{
+    AutoBackend, BuildCheck, LegacyBackend, NativeBackend, NativeConfig, SystemClock, UdpProbe,
+};
 use hd2sm_web::admin::account::{SETUP_VALID, issue_setup_token, setup_path};
 use hd2sm_web::admin::{self, Admin, AdminConfig};
 use hd2sm_web::listener::{self, RustlsConfig, Transport};
@@ -173,12 +175,24 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
         );
     }
     let host = crate::host::host(profiles.clone())?;
+    let builds: BuildCheck = {
+        let profiles = profiles.clone();
+        Arc::new(move |exe| profiles.build_of(exe))
+    };
     let daemon = Daemon::start(
         store.clone(),
         host,
         Arc::new(SystemClock),
         TimeZone::system(),
-        UdpProbe::default,
+        // By the exe: the official builds in the exe profiles are managed through their console
+        // window, any other build is tried as a server that speaks the management protocol.
+        move || {
+            AutoBackend::new(
+                LegacyBackend::new(UdpProbe::default()),
+                NativeBackend::new(NativeConfig::local()),
+                builds.clone(),
+            )
+        },
     )
     .await?;
     let doctor = crate::doctor::HostDoctor::new(

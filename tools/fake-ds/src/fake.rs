@@ -11,10 +11,14 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use hd2sm_core::console::{Keyword, Token, parse_hosting_line};
+use hd2sm_core::management::{self as wire, ARG_LISTEN, ARG_TOKEN_FILE};
 use hd2sm_core::text::encode_cp1252;
 use hd2sm_query::responder::Responder;
+
+use crate::rpc;
 use hd2sm_query::{QueryPlayer, ServerStatus};
 use hd2sm_win::PlayerLayout;
+use serde_json::json;
 use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -47,7 +51,7 @@ thread_local! {
     static LINE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -73,7 +77,7 @@ fn layout() -> PlayerLayout {
     }
 }
 
-enum After {
+pub(crate) enum After {
     Continue,
     Quit,
     Crash,
@@ -302,6 +306,48 @@ impl Fake {
         }
     }
 
+    /// The players as the management protocol gives them.
+    fn wire_players(&self) -> Vec<wire::Player> {
+        self.players
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| {
+                let player = entry.as_ref()?;
+                Some(wire::Player {
+                    name: player.name.clone(),
+                    slot: u8::try_from(slot).ok(),
+                    address: Some(player.ip.into()),
+                    in_game: player.in_game,
+                    team: Some(0),
+                    score: 0,
+                    deaths: 0,
+                    ping: 10,
+                })
+            })
+            .collect()
+    }
+
+    fn wire_status(&self) -> wire::Status {
+        let status = self.server_status();
+        wire::Status {
+            hosting: self.status.is_some(),
+            hostname: status.hostname,
+            version: status.version,
+            map: status.map,
+            game_type: status.game_type,
+            game_mode: status.game_mode,
+            num_players: status.num_players,
+            max_players: status.max_players,
+            dedicated: true,
+            players: self.wire_players(),
+            ..wire::Status::default()
+        }
+    }
+
+    fn map(&self) -> String {
+        self.maps.get(self.map_index).cloned().unwrap_or_default()
+    }
+
     fn publish(&self) {
         if let Some(sender) = &self.status {
             sender.send_replace(Some(self.server_status()));
@@ -335,23 +381,102 @@ impl Fake {
     }
 }
 
-/// Handles one complete line, from the start script or the window.
-fn handle(line: &str) -> After {
+/// Handles one complete line, from the start script, the window or a management request, and tells
+/// management connections what it changed.
+pub(crate) fn handle(line: &str) -> After {
     let mut guard = lock(&FAKE);
     let Some(fake) = guard.as_mut() else {
         return After::Continue;
     };
     fake.log(&format!("LINE: {line}"));
+    let (players_before, map_before) = (fake.wire_players(), fake.map());
     let after = match line.strip_prefix("fake_") {
         Some(command) => fake.fake_command(command),
         None => fake.console_line(line),
     };
     fake.write_table();
     fake.publish();
+    let (players, map) = (fake.wire_players(), fake.map());
+    drop(guard);
+
+    for player in &players {
+        let before = players_before
+            .iter()
+            .find(|p| p.slot == player.slot && p.name == player.name);
+        if before.is_none() {
+            rpc::broadcast(wire::event::PLAYER_JOINED, json!({ "player": player }));
+        }
+        if player.in_game && !before.is_some_and(|p| p.in_game) {
+            rpc::broadcast(wire::event::PLAYER_IN_GAME, json!({ "player": player }));
+        }
+    }
+    for player in &players_before {
+        if !players
+            .iter()
+            .any(|p| p.slot == player.slot && p.name == player.name)
+        {
+            let gone = json!({ "name": player.name, "slot": player.slot });
+            rpc::broadcast(wire::event::PLAYER_LEFT, gone);
+        }
+    }
+    if map != map_before {
+        let changed = json!({ "from": map_before, "to": map });
+        rpc::broadcast(wire::event::MAP_CHANGED, changed);
+    }
     after
 }
 
-fn hang() -> ! {
+pub(crate) fn log(text: &str) {
+    if let Some(fake) = lock(&FAKE).as_mut() {
+        fake.log(text);
+    }
+}
+
+pub(crate) fn status() -> wire::Status {
+    lock(&FAKE)
+        .as_ref()
+        .map(Fake::wire_status)
+        .unwrap_or_default()
+}
+
+pub(crate) fn players() -> Vec<wire::Player> {
+    lock(&FAKE)
+        .as_ref()
+        .map(Fake::wire_players)
+        .unwrap_or_default()
+}
+
+pub(crate) fn game_port() -> Option<u16> {
+    lock(&FAKE).as_ref().and_then(|fake| fake.port)
+}
+
+/// Starts the management listener when the command line asks for one (`-rpc`, `-rpctokenfile`).
+fn start_management(args: &[String]) {
+    let after = |switch: &str| {
+        args.iter()
+            .position(|a| a.eq_ignore_ascii_case(switch))
+            .and_then(|i| args.get(i + 1))
+    };
+    let Some(address) = after(ARG_LISTEN) else {
+        return;
+    };
+    let token = after(ARG_TOKEN_FILE)
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .map(|text| text.lines().next().unwrap_or("").trim().to_owned())
+        .filter(|token| wire::is_token(token));
+    let started = match (address.parse(), token) {
+        (Ok(address), Some(token)) => rpc::start(address, token).map_err(|e| e.to_string()),
+        (Err(_), _) => Err(format!("bad address {address}")),
+        (_, None) => Err("no token".to_owned()),
+    };
+    match started {
+        Ok(()) => log(&format!("MANAGEMENT on {address}")),
+        Err(error) => log(&format!("ERROR: not listening for management: {error}")),
+    }
+}
+
+pub(crate) fn hang() -> ! {
+    rpc::HUNG.store(true, Ordering::SeqCst);
     if let Some(fake) = lock(&FAKE).as_mut() {
         fake.log("HANG");
         if let Some(sender) = &fake.status {
@@ -462,6 +587,7 @@ pub fn main() -> ExitCode {
         eprintln!("fake-ds: cannot create the console window");
         return ExitCode::from(2);
     }
+    start_management(&args);
 
     let script = args
         .iter()

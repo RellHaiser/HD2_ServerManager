@@ -586,6 +586,7 @@ dependencies = [
  "hd2sm-web",
  "hd2sm-win",
  "jiff",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

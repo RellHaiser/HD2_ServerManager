@@ -16,8 +16,8 @@ use hd2sm_core::model::{Actor, DesiredState, GamePort, Profile, ServerId, Style}
 use hd2sm_core::secrets::PlainSealer;
 use hd2sm_query::{QueryError, QueryResult, ServerStatus};
 use hd2sm_store::{EventQuery, NewServer, PlayerQuery, PlayerSession, Store, VisitEnd};
-use hd2sm_supervisor::{ServerState, StatusProbe, TokioClock};
-use hd2sm_win::mock::MockHost;
+use hd2sm_supervisor::{LegacyBackend, ServerState, StatusProbe, TokioClock};
+use hd2sm_win::mock::{MockHost, MockProcess};
 use jiff::tz::TimeZone;
 use tower::ServiceExt;
 
@@ -45,6 +45,9 @@ impl StatusProbe for Probe {
         })
     }
 }
+
+/// The daemon as the tests run it: the legacy backend over the mock host.
+type TestDaemon = Daemon<MockHost, LegacyBackend<MockProcess, Probe>>;
 
 struct Rig {
     host: MockHost,
@@ -80,14 +83,14 @@ impl Rig {
         }
     }
 
-    async fn daemon(&self) -> Arc<Daemon<MockHost, Probe>> {
+    async fn daemon(&self) -> Arc<TestDaemon> {
         let host = self.host.clone();
         Daemon::start(
             self.store.clone(),
             Arc::new(self.host.clone()),
             self.clock.clone(),
             TimeZone::UTC,
-            move || Probe(host.clone()),
+            move || LegacyBackend::new(Probe(host.clone())),
         )
         .await
         .unwrap()
@@ -151,7 +154,7 @@ async fn wait(seconds: u64) {
     tokio::time::sleep(Duration::from_millis(seconds * 1000 + 500)).await;
 }
 
-async fn state(daemon: &Daemon<MockHost, Probe>, id: ServerId) -> Option<ServerState> {
+async fn state(daemon: &TestDaemon, id: ServerId) -> Option<ServerState> {
     daemon.snapshot(id).await.map(|s| s.state)
 }
 

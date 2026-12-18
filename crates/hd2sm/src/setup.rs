@@ -124,8 +124,11 @@ fn outcome_detail(outcome: &Outcome) -> String {
     }
 }
 
-/// `hd2sm setup [--apply]`.
+/// `hd2sm setup [--apply]`. Off Windows: directions and a service file ([`crate::unix_service`]).
 pub async fn run(settings: Settings, make_changes: bool) -> anyhow::Result<()> {
+    if !cfg!(windows) {
+        return crate::unix_service::setup(&settings, make_changes);
+    }
     let store = crate::app::open_store(&settings).await?;
     let servers = store.servers().await?;
     let lan = store.lan_servers().await?;

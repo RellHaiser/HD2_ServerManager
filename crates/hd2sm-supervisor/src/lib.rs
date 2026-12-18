@@ -9,9 +9,13 @@
 //!   watchdog (crash backoff, crash loop, unresponsive, runaway CPU, hung window), adoption, profile
 //!   changes (hot vs restart-required), admin console and chat, ban enforcement, announcements, scheduled
 //!   restarts with countdown.
+//! - [`backend`] — [`ServerBackend`], how an actor reaches its game server (status, players,
+//!   commands), [`LegacyBackend`] for the official server (console window, memory, UDP query) and
+//!   [`NativeBackend`] for a server that speaks the management protocol (`docs/09-server-backends.md`,
+//!   `docs/10-management-protocol.md`).
 //! - [`supervisor`] — all actors of an installation, shared ban list and event bus.
 //! - [`watchdog`], [`announcer`], [`enforcement`] — the pure logic the actor drives.
-//! - [`probe`] — the status source (UDP query, or a stand-in in tests); [`clock`] — wall-clock time
+//! - [`probe`] — the legacy backend's status source (UDP query, or a stand-in in tests); [`clock`] — wall-clock time
 //!   (system, or tokio's for paused-time tests).
 //!
 //! The tracker in [`enforcement`] also enforces the whitelist and clan mode (`hd2sm-core::access`).
@@ -23,6 +27,7 @@
 
 pub mod actor;
 pub mod announcer;
+pub mod backend;
 pub mod clock;
 pub mod config;
 pub mod enforcement;
@@ -32,6 +37,10 @@ pub mod supervisor;
 pub mod watchdog;
 
 pub use actor::{Command, Environment, PlannedRestart, ServerHandle};
+pub use backend::{
+    AutoBackend, BackendEvent, BuildCheck, Capabilities, LegacyBackend, NativeBackend,
+    NativeConfig, Player, PlayerRead, SendError, ServerBackend, ServerCommand, Target,
+};
 pub use clock::{Clock, SystemClock, TokioClock};
 pub use config::{
     AnnounceMode, Announcements, CpuRunaway, CrashLoopLimit, ServerSpec, WatchPolicy,

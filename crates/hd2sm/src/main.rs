@@ -21,6 +21,7 @@ mod setup;
 mod stop;
 #[cfg(test)]
 mod tests;
+mod unix_service;
 mod user_commands;
 
 use clap::Parser;

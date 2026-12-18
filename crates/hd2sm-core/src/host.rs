@@ -70,6 +70,17 @@ pub struct ProcessRecord {
     pub exe_path: PathBuf,
 }
 
+/// What a server executable is, as far as hd2sm can tell from the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Build {
+    /// One of the official builds hd2sm knows (by hash): managed through its console window, its
+    /// memory and the status query.
+    Official,
+    /// Any other build, with what identifies it (its hash): it may be a server that can be managed
+    /// over the management protocol, or an official build hd2sm has no profile for.
+    Unknown(String),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitInfo {
     pub code: Option<u32>,
