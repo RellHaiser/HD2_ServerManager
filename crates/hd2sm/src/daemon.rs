@@ -24,7 +24,8 @@ use hd2sm_core::model::ServerId;
 use hd2sm_core::rotation::RotationPosition;
 use hd2sm_store::{NewEvent, Store, StoreError, VisitEnd};
 use hd2sm_supervisor::{
-    Clock, Command, Event, EventKind, ServerSnapshot, StatusProbe, Supervisor, SupervisorError,
+    Clock, Command, Event, EventKind, ServerBackend, ServerSnapshot, Supervisor, SupervisorError,
+    Target,
 };
 use hd2sm_web::{Backend, BoxFuture};
 use jiff::Timestamp;
@@ -36,7 +37,8 @@ const RECONCILE_EVERY: Duration = Duration::from_secs(5);
 const BANS_EVERY: Duration = Duration::from_secs(30);
 const EVENT_BATCH: usize = 256;
 
-type ProbeFactory<P> = Arc<dyn Fn() -> P + Send + Sync>;
+/// Makes the backend a server is reached through (today always the legacy one).
+type BackendFactory<B> = Arc<dyn Fn() -> B + Send + Sync>;
 
 struct Fleet<H: DsHost> {
     supervisor: Option<Supervisor<H>>,
@@ -46,22 +48,22 @@ struct Fleet<H: DsHost> {
     reported: HashSet<ServerId>,
 }
 
-pub struct Daemon<H: DsHost, P: StatusProbe> {
+pub struct Daemon<H: DsHost, B: ServerBackend<H::Process>> {
     store: Store,
     clock: Arc<dyn Clock>,
-    probes: ProbeFactory<P>,
+    backends: BackendFactory<B>,
     fleet: Mutex<Fleet<H>>,
     worker: std::sync::Mutex<Option<JoinHandle<()>>>,
     recorder: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
-impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
+impl<H: DsHost, B: ServerBackend<H::Process>> Daemon<H, B> {
     pub async fn start(
         store: Store,
         host: Arc<H>,
         clock: Arc<dyn Clock>,
         time_zone: TimeZone,
-        probes: impl Fn() -> P + Send + Sync + 'static,
+        backends: impl Fn() -> B + Send + Sync + 'static,
     ) -> anyhow::Result<Arc<Self>> {
         let closed = store
             .close_visits(None, clock.now(), VisitEnd::Unknown)
@@ -74,7 +76,7 @@ impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
         let daemon = Arc::new(Self {
             store,
             clock,
-            probes: Arc::new(probes),
+            backends: Arc::new(backends),
             fleet: Mutex::new(Fleet {
                 supervisor: Some(supervisor),
                 applied: HashMap::new(),
@@ -141,7 +143,7 @@ impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
                 None => {
                     let adopt = self.store.process(id).await?;
                     let supervisor = fleet.supervisor.as_mut().expect("checked above");
-                    supervisor.add(spec.clone(), (self.probes)(), adopt)?;
+                    supervisor.add(spec.clone(), (self.backends)(), adopt)?;
                     tracing::info!(server = id.0, name = %spec.name, "supervising");
                     fleet.applied.insert(id, spec);
                 }
@@ -264,7 +266,7 @@ impl<H: DsHost, P: StatusProbe> Daemon<H, P> {
 }
 
 /// The web layer's view of the daemon.
-impl<H: DsHost, P: StatusProbe> Backend for Daemon<H, P> {
+impl<H: DsHost, B: ServerBackend<H::Process>> Backend for Daemon<H, B> {
     fn store(&self) -> &Store {
         &self.store
     }
@@ -296,8 +298,13 @@ impl<H: DsHost, P: StatusProbe> Backend for Daemon<H, P> {
     fn query_now(&self, id: ServerId) -> BoxFuture<'_, Option<hd2sm_web::backend::FreshStatus>> {
         Box::pin(async move {
             let port = self.store.server(id).await.ok()?.settings.port;
-            let mut probe = (self.probes)();
-            let reply = probe.query(port).await.ok()?;
+            // Asked of the port, as a status query (a LAN server answers none, so gives `None`).
+            let mut backend = (self.backends)();
+            let reply = backend
+                .status(Target { port, lan: false })
+                .await
+                .ok()
+                .flatten()?;
             Some(hd2sm_web::backend::FreshStatus {
                 players: u32::from(reply.status.num_players),
                 map: reply.status.map,

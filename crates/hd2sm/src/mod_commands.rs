@@ -241,6 +241,9 @@ pub async fn run(settings: &Settings, store: &Store, command: ModCommand) -> any
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::Arc;
+
+    use hd2sm_core::secrets::PlainSealer;
 
     use super::*;
 
@@ -248,7 +251,9 @@ mod tests {
     async fn add_show_and_remove_at_the_host() {
         let dir = hd2sm_win::testing::scratch();
         let settings = Settings::load(&dir.path().join("hd2sm.toml")).unwrap();
-        let store = crate::app::open_store(&settings).await.unwrap();
+        let store = crate::app::open_store_with(&settings, Arc::new(PlainSealer))
+            .await
+            .unwrap();
         let src = dir.path().join("cmp");
         fs::create_dir_all(src.join("maps")).unwrap();
         fs::write(src.join("maps").join("a.dta"), b"abc").unwrap();

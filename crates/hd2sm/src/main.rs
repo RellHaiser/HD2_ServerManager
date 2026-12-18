@@ -12,6 +12,7 @@ mod commands;
 mod config;
 mod daemon;
 mod doctor;
+mod host;
 mod import;
 mod instance_commands;
 mod mod_commands;
@@ -20,6 +21,7 @@ mod setup;
 mod stop;
 #[cfg(test)]
 mod tests;
+mod unix_service;
 mod user_commands;
 
 use clap::Parser;
