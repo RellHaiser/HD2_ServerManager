@@ -10,8 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows is the real target; Linux proves the portable crates and the mock host stay portable.
-        os: [windows-latest, ubuntu-latest]
+        # Every platform a release is packaged for (package.yml) but FreeBSD, which has a job of its own.
+        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
@@ -21,6 +21,31 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # FreeBSD 14 in a VM, as in package.yml: the oldest supported 14.x. The VM's commands run as root, who
+  # can write to read-only files; the tests that check base installs stay read-only need an ordinary
+  # account, as hd2sm's service has (`hd2sm setup`).
+  freebsd:
+    name: test (freebsd-14.3)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          copyback: false
+          prepare: pkg install -y curl
+          run: |
+            set -e
+            pw useradd ci -m -s /bin/sh
+            chown -R ci .
+            su ci -c 'sh -e' <<'SCRIPT'
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            . "$HOME/.cargo/env"
+            export CARGO_TARGET_DIR="$HOME/target"
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace
+            SCRIPT
 
   deny:
     runs-on: ubuntu-latest
