@@ -11,8 +11,8 @@ use clap::{Parser, Subcommand, ValueEnum};
     about = "Hidden & Dangerous 2 dedicated server manager"
 )]
 pub struct Cli {
-    /// Bootstrap config file (data folder, listeners, log level) [default: hd2sm.toml in the current
-    /// folder if there is one, else next to hd2sm.exe].
+    /// Bootstrap config file (data folder, listeners, log level); it must exist [default: hd2sm.toml in
+    /// the current folder if there is one, else next to hd2sm.exe, and all defaults without it].
     #[arg(long, global = true)]
     pub config: Option<PathBuf>,
 
