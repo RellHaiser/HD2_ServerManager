@@ -13,8 +13,10 @@
 //! | `pre-schema-<n>-<time>.zip` | before the schema goes past `n` | never |
 //! | `replaced-<time>.zip` | by `hd2sm restore`: what it replaced | never |
 //!
-//! Passwords, TOTP secrets and other sealed values are encrypted with the computer's DPAPI key: a backup
-//! restored on another computer cannot read them (the manifest names the computer it was made on).
+//! Passwords, TOTP secrets and other sealed values are encrypted with the computer's DPAPI key on Windows,
+//! and elsewhere with the key in the data folder's `hd2sm.key`, which backups do not hold: a backup
+//! restored on another computer cannot read them, unless that key file is copied along (the manifest names
+//! the computer it was made on).
 
 use std::fs;
 use std::io::{Read, Write};
@@ -86,7 +88,7 @@ pub struct Manifest {
     pub hd2sm_version: String,
     /// The database's schema version.
     pub schema: usize,
-    /// The computer it was made on: sealed values only open there.
+    /// The computer it was made on: sealed values only open there (or, off Windows, with its key file).
     pub computer: Option<String>,
     pub files: Vec<ManifestFile>,
 }

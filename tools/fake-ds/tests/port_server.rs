@@ -1,38 +1,79 @@
 //! The native backend against a real server that speaks the management protocol: the port's dedicated
-//! server. Not run by default: it needs a prepared game folder.
+//! server, with the host of the system the test runs on. Not run by default: it needs a prepared game
+//! folder.
 //!
 //! ```text
-//! set HD2SM_PORT_GAME_DIR=<a game folder with the port's server in it as HD2DS_SabreSquadron.exe>
-//! cargo test -p fake-ds --test port_server -- --ignored --nocapture
+//! HD2SM_PORT_GAME_DIR=<a game folder with the port's server in it> \
+//!     cargo test -p fake-ds --test port_server -- --ignored --nocapture
 //! ```
 //!
-//! The folder holds the game's `.dta` archives as real files, `mpmaplist.txt`, and the port's
-//! `HD2DS_Port.exe` (under the official server's name, which is the one hd2sm starts) with its
-//! `LS3DRF.dll` and `rw_data.dll`. The test writes hd2sm's start script and token file into it. The
-//! server is local (`domain local`), so nothing is announced to a master server.
+//! The folder holds the game's `.dta` archives as real files (not symbolic links), `mpmaplist.txt`, and
+//! the port's server under the name hd2sm starts ([`ExeKind::exe_file_name`]): on Windows its
+//! `HD2DS_Port.exe` as `HD2DS_SabreSquadron.exe`, with `LS3DRF.dll` and `rw_data.dll`; on Linux and
+//! FreeBSD `HD2DS_Port` as it is packaged, with `libls3drf.so` and `librw_data.so`. The test writes
+//! hd2sm's start script and token file into it. The server is local (`domain local`), so nothing is
+//! announced to a master server.
 
-#![cfg(windows)]
-
-mod common;
+#![cfg(any(windows, unix))]
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::Watch;
 use hd2sm_core::console::{MapName, SessionName};
+use hd2sm_core::host::ProcessRecord;
 use hd2sm_core::management::{TOKEN_FILE, error_code};
 use hd2sm_core::model::{DesiredState, Domain, ExeKind, GamePort, Profile, ServerId, Style};
 use hd2sm_core::script::{START_SCRIPT_FILE, build_start_script};
 use hd2sm_supervisor::{
-    Announcements, AutoBackend, Command, EventKind, LegacyBackend, NativeBackend, NativeConfig,
-    ServerSnapshot, ServerSpec, ServerState, Supervisor, SystemClock, UdpProbe, WatchPolicy,
+    Announcements, AutoBackend, Command, Event, EventKind, LegacyBackend, NativeBackend,
+    NativeConfig, ServerSnapshot, ServerSpec, ServerState, Supervisor, SystemClock, UdpProbe,
+    WatchPolicy,
 };
-use hd2sm_win::{ExeProfiles, WinHost};
+use hd2sm_win::ExeProfiles;
 use jiff::tz::TimeZone;
+use tokio::sync::broadcast;
 use tokio::sync::watch::Receiver;
+
+#[cfg(windows)]
+fn host() -> Arc<hd2sm_win::WinHost> {
+    Arc::new(hd2sm_win::WinHost::new(ExeProfiles::builtin()))
+}
+
+#[cfg(unix)]
+fn host() -> Arc<hd2sm_unix::UnixHost> {
+    Arc::new(hd2sm_unix::UnixHost::new())
+}
+
+/// Every event seen so far.
+struct Watch {
+    events: broadcast::Receiver<Event>,
+    seen: Vec<EventKind>,
+}
+
+impl Watch {
+    fn new(events: broadcast::Receiver<Event>) -> Self {
+        Self {
+            events,
+            seen: Vec::new(),
+        }
+    }
+
+    fn drain(&mut self) {
+        while let Ok(event) = self.events.try_recv() {
+            self.seen.push(event.kind);
+        }
+    }
+
+    fn warnings(&self) -> Vec<&EventKind> {
+        self.seen
+            .iter()
+            .filter(|e| matches!(e, EventKind::Warning { .. }))
+            .collect()
+    }
+}
 
 const SERVER: ServerId = ServerId(1);
 const SESSION: &str = "hd2sm port test";
@@ -76,6 +117,38 @@ async fn until<T>(
     }
 }
 
+fn spec(dir: &Path, game_port: GamePort, profile: Profile) -> ServerSpec {
+    ServerSpec {
+        id: SERVER,
+        name: "Port".into(),
+        port: game_port,
+        exe: ExeKind::SabreSquadron,
+        game_dir: dir.to_path_buf(),
+        profile,
+        desired: DesiredState::Running,
+        policy: WatchPolicy {
+            start_timeout: Duration::from_secs(90),
+            ..WatchPolicy::default()
+        },
+        announcements: Announcements::default(),
+        schedules: Vec::new(),
+        appeal_hint: None,
+        whitelist: Vec::new(),
+        maintenance: Default::default(),
+        rotation_resume: None,
+    }
+}
+
+/// As `hd2sm run` chooses: the port is no build hd2sm knows, so it is tried as a native server.
+fn backend<P>() -> AutoBackend<P, UdpProbe> {
+    let known = ExeProfiles::builtin();
+    AutoBackend::new(
+        LegacyBackend::new(UdpProbe::default()),
+        NativeBackend::new(NativeConfig::local()),
+        Arc::new(move |exe| known.build_of(exe)),
+    )
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs HD2SM_PORT_GAME_DIR: a game folder with the port's server"]
 async fn manages_the_port_over_the_management_protocol() {
@@ -84,7 +157,8 @@ async fn manages_the_port_over_the_management_protocol() {
     );
     assert!(
         dir.join(ExeKind::SabreSquadron.exe_file_name()).is_file(),
-        "no server in {}",
+        "no {} in {}",
+        ExeKind::SabreSquadron.exe_file_name(),
         dir.display()
     );
     let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -105,39 +179,11 @@ async fn manages_the_port_over_the_management_protocol() {
     std::fs::write(dir.join(START_SCRIPT_FILE), script.file_contents()).unwrap();
     let _ = std::fs::remove_file(dir.join(TOKEN_FILE));
 
-    let mut supervisor = Supervisor::new(
-        Arc::new(WinHost::new(ExeProfiles::builtin())),
-        Arc::new(SystemClock),
-        TimeZone::UTC,
-    );
+    let mut supervisor = Supervisor::new(host(), Arc::new(SystemClock), TimeZone::UTC);
     let mut watch = Watch::new(supervisor.events());
-    let spec = ServerSpec {
-        id: SERVER,
-        name: "Port".into(),
-        port: game_port,
-        exe: ExeKind::SabreSquadron,
-        game_dir: dir.clone(),
-        profile,
-        desired: DesiredState::Running,
-        policy: WatchPolicy {
-            start_timeout: Duration::from_secs(90),
-            ..WatchPolicy::default()
-        },
-        announcements: Announcements::default(),
-        schedules: Vec::new(),
-        appeal_hint: None,
-        whitelist: Vec::new(),
-        maintenance: Default::default(),
-        rotation_resume: None,
-    };
-    // As `hd2sm run` chooses: the port is no build hd2sm knows, so it is tried as a native server.
-    let known = ExeProfiles::builtin();
-    let backend = AutoBackend::new(
-        LegacyBackend::new(UdpProbe::default()),
-        NativeBackend::new(NativeConfig::local()),
-        Arc::new(move |exe| known.build_of(exe)),
-    );
-    supervisor.add(spec, backend, None).unwrap();
+    supervisor
+        .add(spec(&dir, game_port, profile.clone()), backend(), None)
+        .unwrap();
     let snapshots = supervisor.server(SERVER).unwrap().watch();
 
     // It hosts, as told by `status.get`.
@@ -182,6 +228,48 @@ async fn manages_the_port_over_the_management_protocol() {
     })
     .await;
     assert_eq!(snapshots.borrow().state, ServerState::Running);
+    watch.drain();
+    let warnings = watch.warnings();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // hd2sm stops and starts again: the server runs on, and the new hd2sm takes it over and reaches it
+    // with the token it left in the server's folder.
+    let record: ProcessRecord = watch
+        .seen
+        .iter()
+        .find_map(|e| match e {
+            EventKind::ProcessStarted { record } => Some(record.clone()),
+            _ => None,
+        })
+        .expect("a start");
+    supervisor.detach_all().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut supervisor = Supervisor::new(host(), Arc::new(SystemClock), TimeZone::UTC);
+    let mut watch = Watch::new(supervisor.events());
+    supervisor
+        .add(
+            spec(&dir, game_port, profile),
+            backend(),
+            Some(record.clone()),
+        )
+        .unwrap();
+    let snapshots = supervisor.server(SERVER).unwrap().watch();
+    let status = until("the server to be taken over", &mut watch, &snapshots, |s| {
+        (s.state == ServerState::Running)
+            .then(|| s.status.clone())
+            .flatten()
+    })
+    .await;
+    assert_eq!(status.map, SECOND_MAP, "the same server, still on its map");
+    assert_eq!(snapshots.borrow().pid, Some(record.pid));
+    assert!(
+        !watch
+            .seen
+            .iter()
+            .any(|e| matches!(e, EventKind::ProcessStarted { .. })),
+        "not started again: {:?}",
+        watch.seen
+    );
 
     // Stopping asks the server to quit, and it ends by itself.
     supervisor.send(SERVER, Command::Stop).unwrap();
@@ -199,9 +287,11 @@ async fn manages_the_port_over_the_management_protocol() {
         "{exit:?}"
     );
     let warnings: Vec<_> = watch
-        .seen
-        .iter()
-        .filter(|e| matches!(e, EventKind::Warning { .. }))
+        .warnings()
+        .into_iter()
+        .filter(|e| {
+            !matches!(e, EventKind::Warning { message } if message.starts_with("took over the running server process"))
+        })
         .collect();
     assert!(warnings.is_empty(), "{warnings:?}");
 }

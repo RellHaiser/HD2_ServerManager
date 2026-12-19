@@ -385,7 +385,11 @@ mod tests {
         let dir = hd2sm_win::testing::scratch();
         let base = dir.path().join("base");
         fs::create_dir_all(base.join("maps")).unwrap();
-        fs::write(base.join("HD2DS_SabreSquadron.exe"), b"MZ fake").unwrap();
+        fs::write(
+            base.join(hd2sm_core::model::ExeKind::SabreSquadron.exe_file_name()),
+            b"MZ fake",
+        )
+        .unwrap();
         fs::write(base.join("maps").join("Alps3.dta"), b"abc").unwrap();
         fs::write(
             base.join("mpmaplist.txt"),

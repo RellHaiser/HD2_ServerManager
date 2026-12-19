@@ -298,13 +298,11 @@ pub fn check_base_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Which dedicated server a file name is, when it is one (any case).
+/// Which dedicated server a file name is, when it is one (any case): [`ExeKind::exe_file_name`].
 pub fn exe_kind_of(file_name: &str) -> Option<ExeKind> {
-    match file_name.to_ascii_lowercase().as_str() {
-        "hd2ds_sabresquadron.exe" => Some(ExeKind::SabreSquadron),
-        "hd2ds.exe" => Some(ExeKind::Hd2),
-        _ => None,
-    }
+    [ExeKind::SabreSquadron, ExeKind::Hd2]
+        .into_iter()
+        .find(|kind| kind.exe_file_name().eq_ignore_ascii_case(file_name))
 }
 
 /// How a folder differs from its manifest.
@@ -549,10 +547,16 @@ mod tests {
         assert!(check_base_name("   ").is_err());
         assert!(check_base_name(&"x".repeat(65)).is_err());
         assert!(check_base_name("tab\there").is_err());
+        #[cfg(windows)]
         assert_eq!(
             exe_kind_of("HD2DS_SABRESQUADRON.EXE"),
             Some(ExeKind::SabreSquadron)
         );
+        #[cfg(not(windows))]
+        {
+            assert_eq!(exe_kind_of("hd2ds_port"), Some(ExeKind::SabreSquadron));
+            assert_eq!(exe_kind_of("HD2DS_SabreSquadron.exe"), None);
+        }
         assert_eq!(exe_kind_of("hd2ds.exe"), Some(ExeKind::Hd2));
         assert_eq!(exe_kind_of("hd2.exe"), None);
     }

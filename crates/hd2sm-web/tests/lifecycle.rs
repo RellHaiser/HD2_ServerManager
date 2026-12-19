@@ -26,13 +26,17 @@ async fn setup(dir: &Path) -> (Rig, Session) {
     .await;
     let base = dir.join("base");
     std::fs::create_dir_all(base.join("maps")).unwrap();
-    std::fs::write(base.join("HD2DS_SabreSquadron.exe"), b"MZ fake").unwrap();
+    std::fs::write(
+        base.join(ExeKind::SabreSquadron.exe_file_name()),
+        b"MZ fake",
+    )
+    .unwrap();
     std::fs::write(base.join("maps").join("Brest.dta"), b"abc").unwrap();
     std::fs::write(base.join("mpmaplist.txt"), MAPLIST).unwrap();
     let files = hd2sm_win::files::scan(&base, |_| {}).unwrap().files;
     let exe = files
         .iter()
-        .find(|f| f.path.ends_with(".exe"))
+        .find(|f| f.path == ExeKind::SabreSquadron.exe_file_name())
         .unwrap()
         .clone();
     rig.store()
@@ -151,7 +155,7 @@ async fn a_new_server_is_built_from_a_base_install() {
     assert!(
         instance
             .join("game")
-            .join("HD2DS_SabreSquadron.exe")
+            .join(ExeKind::SabreSquadron.exe_file_name())
             .exists()
     );
     assert!(

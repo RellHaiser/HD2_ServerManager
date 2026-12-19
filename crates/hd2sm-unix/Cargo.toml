@@ -1,0 +1,21 @@
+[package]
+name = "hd2sm-unix"
+description = "hd2sm host layer for Linux, FreeBSD and macOS: the port's server processes, sealing stored secrets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hd2sm-core.workspace = true
+ring.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+sysinfo = { workspace = true, default-features = false, features = ["system"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

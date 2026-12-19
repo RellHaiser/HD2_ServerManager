@@ -268,7 +268,10 @@ async fn starts_confirms_and_stops_gracefully() {
     assert_eq!(rig.state(), ServerState::Starting { attempt: 1 });
     let script = std::fs::read_to_string(rig.script()).unwrap();
     assert!(
-        script.starts_with("sessionname \"hd2sm test\"\r\n"),
+        script.starts_with(&format!(
+            "sessionname \"hd2sm test\"{}",
+            hd2sm_core::script::LINE_END
+        )),
         "{script}"
     );
     let request = rig.host.server(rig.last_pid()).unwrap().request;
