@@ -12,6 +12,7 @@ hd2sm-core.workspace = true
 ring.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 sysinfo = { workspace = true, default-features = false, features = ["system"] }
 
 [dev-dependencies]
