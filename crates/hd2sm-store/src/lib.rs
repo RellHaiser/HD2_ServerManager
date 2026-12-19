@@ -208,6 +208,34 @@ impl Store {
         })
     }
 
+    /// Opens an existing database file to read only (`hd2sm doctor`, which may run as another account
+    /// than hd2sm's): never created or migrated, and every write refused. Its schema must be this
+    /// build's.
+    pub async fn open_to_read(
+        path: impl AsRef<Path>,
+        sealer: Arc<dyn Sealer>,
+    ) -> Result<Self, StoreError> {
+        let path = path.as_ref().to_owned();
+        let connection = tokio::task::spawn_blocking(move || {
+            let connection = open_existing(&path)?;
+            connection.pragma_update(None, "query_only", true)?;
+            let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if usize::try_from(version).ok() != Some(SCHEMA_VERSION) {
+                return Err(StoreError::Invalid(format!(
+                    "its schema is version {version}, this hd2sm's is {SCHEMA_VERSION}: start hd2sm \
+                     run once to update it"
+                )));
+            }
+            Ok::<_, StoreError>(connection)
+        })
+        .await
+        .map_err(|_| StoreError::Join)??;
+        Ok(Self {
+            connection: Arc::new(Mutex::new(connection)),
+            sealer,
+        })
+    }
+
     /// A private in-memory database (tests, dry runs).
     pub async fn open_in_memory(sealer: Arc<dyn Sealer>) -> Result<Self, StoreError> {
         let mut connection = Connection::open_in_memory()?;

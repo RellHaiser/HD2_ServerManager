@@ -67,8 +67,42 @@ pub enum Command {
     PlanRestart(PlannedRestart),
     /// Call off the pending restart, or skip the next scheduled one.
     CancelRestart,
+    /// Ask the server for its status now, through its backend, and answer with it (`None` when it is
+    /// not running or does not answer). The public site's "next map" gate.
+    QueryStatus(Reply<Option<QueryResult>>),
     /// End the actor and leave the server process running (hd2sm is shutting down).
     Detach,
+}
+
+/// Where a command's answer goes: taken once (a [`Command`] is `Clone`, an answer is not).
+pub struct Reply<T>(Arc<Mutex<Option<tokio::sync::oneshot::Sender<T>>>>);
+
+impl<T> Reply<T> {
+    /// The reply, and where the answer arrives.
+    pub fn new() -> (Self, tokio::sync::oneshot::Receiver<T>) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(sender)))), receiver)
+    }
+
+    fn send(&self, answer: T) {
+        let sender = self.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(sender) = sender {
+            // The asker may have given up waiting.
+            let _ = sender.send(answer);
+        }
+    }
+}
+
+impl<T> Clone for Reply<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> std::fmt::Debug for Reply<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reply")
+    }
 }
 
 /// A restart to happen later or once the server is empty.
@@ -331,6 +365,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
         self.view.next_start = self.next_start.map(|(at, _)| at);
         self.view.next_restart = self.scheduled.map(|(at, _)| at);
         self.view.pending_restart = self.pending.as_ref().map(Pending::view);
+        self.view.capabilities = self.backend.capabilities();
         self.snapshot.send_replace(self.view.clone());
     }
 
@@ -991,6 +1026,19 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
             match event {
                 BackendEvent::PlayersChanged => self.next_players = now,
                 BackendEvent::StatusChanged => self.next_query = now,
+                BackendEvent::Chat {
+                    name,
+                    text,
+                    team_only,
+                } => self.emit(EventKind::Chat {
+                    name,
+                    text,
+                    team_only,
+                }),
+                BackendEvent::RoundEnded { teams } => {
+                    self.emit(EventKind::RoundEnded { teams });
+                    self.next_query = now;
+                }
             }
         }
 
@@ -1502,6 +1550,20 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
             Command::CancelRestart => self.cancel_restart(now).await,
             Command::SetBans(bans) => self.bans = BanMatcher::new(bans.iter().cloned(), now),
             Command::Console(line) => self.admin_command(ServerCommand::Console(line)).await,
+            Command::QueryStatus(reply) => {
+                let answer = if self.process.is_some() {
+                    match self.check_alive().await {
+                        Ok(Some(result)) => {
+                            self.record_status(now, result.clone());
+                            Some(result)
+                        }
+                        Ok(None) | Err(_) => None,
+                    }
+                } else {
+                    None
+                };
+                reply.send(answer);
+            }
             Command::Chat(text) => {
                 if self.view.state.is_up() {
                     self.say(&text).await;

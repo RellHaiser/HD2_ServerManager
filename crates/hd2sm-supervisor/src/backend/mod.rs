@@ -40,9 +40,10 @@ pub use native::{NativeBackend, NativeConfig};
 /// A player as a backend reports them; the same shape whichever backend read them.
 pub type Player = Observed;
 
-/// What a backend can do. The legacy backend's set is fixed; a native one will learn its set from the
-/// server when it connects. Pages can grey out what a server's backend cannot do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// What a backend can do. The legacy backend's set is fixed; a native one learns its set from the
+/// server when it connects. In every server's snapshot, so pages and the API can tell what a server's
+/// backend cannot do (all `false` until hd2sm knows which backend a server has).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct Capabilities {
     /// It can manage a server on another machine (legacy: only processes on this computer).
     pub remote: bool,
@@ -125,13 +126,23 @@ impl ServerCommand {
 }
 
 /// Something the server told its backend, for the actor to act on. A backend without pushed events has
-/// none, and the actor finds the same things at its next poll.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// none, and the actor finds the same things at its next poll (but never chat or round ends).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
     /// Someone joined, finished loading or left: read the players now.
     PlayersChanged,
     /// The map changed: ask for the status now.
     StatusChanged,
+    /// A player said something (with the `chat` capability).
+    Chat {
+        name: String,
+        text: String,
+        team_only: bool,
+    },
+    /// A round ended, with the team scores.
+    RoundEnded {
+        teams: Vec<hd2sm_core::management::Team>,
+    },
 }
 
 /// Why a command was not delivered.

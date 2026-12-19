@@ -1,5 +1,5 @@
 //! The bootstrap config file, `hd2sm.toml` (`docs/02-plan.md` §14). Everything else lives in the
-//! database. A missing file means all defaults.
+//! database. A missing file means all defaults, unless `--config` named it.
 //!
 //! ```toml
 //! [paths]

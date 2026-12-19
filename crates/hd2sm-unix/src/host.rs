@@ -7,13 +7,16 @@
 //! - in its game folder, with the start script's switches and the management switches the backend adds;
 //! - in a process group of its own, so a Ctrl+C at hd2sm's terminal, or a service stop that ends hd2sm,
 //!   leaves it running for the next hd2sm to take over (as the console windows do on Windows);
-//! - with standard input a pipe: [`UnixConsole`] types lines into it. When the hd2sm that started the
-//!   server ends, the server reads the input's end and runs on without a console;
+//! - with standard input the named pipe [`CONSOLE_FIFO`](crate::CONSOLE_FIFO) in its game folder, opened
+//!   for reading and writing: [`UnixConsole`] types lines into it, and as the server holds a writing end
+//!   itself its input never ends. The next hd2sm opens the same pipe to type into a server it takes
+//!   over. Where no named pipe can be made, an anonymous pipe as before, which ends with this hd2sm;
 //! - with standard output and error in [`CONSOLE_LOG`](crate::CONSOLE_LOG), made anew at each launch (a
 //!   pipe would end the server at its next line once hd2sm is gone).
 //!
-//! A server is taken over by pid, start time and executable, like on Windows; one taken over has no
-//! console (its commands go over the management protocol) and no exit code. There is no player table to
+//! A server is taken over by pid, start time and executable, like on Windows; one taken over has its
+//! console through the named pipe (its commands go over the management protocol anyway) and no exit
+//! code. There is no player table to
 //! read and no code to patch: those are the official Windows server's.
 
 use std::fs::File;
@@ -33,7 +36,7 @@ use sysinfo::{
     Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, Signal, System, UpdateKind,
 };
 
-use crate::CONSOLE_LOG;
+use crate::{CONSOLE_FIFO, CONSOLE_LOG};
 
 /// Why the co-op limit and the CD-key check are not changed here.
 const NO_PATCHES: &str =
@@ -73,19 +76,29 @@ impl DsHost for UnixHost {
         let errors = log
             .try_clone()
             .map_err(os_error("creating the console log"))?;
+        let fifo = make_fifo(&request.game_dir.join(CONSOLE_FIFO));
+        let stdin = match &fifo {
+            Some(fifo) => Stdio::from(
+                fifo.try_clone()
+                    .map_err(os_error("opening the console's pipe"))?,
+            ),
+            None => Stdio::piped(),
+        };
         let mut child = Command::new(&exe)
             .args(&request.args)
             .current_dir(&request.game_dir)
-            .stdin(Stdio::piped())
+            .stdin(stdin)
             .stdout(log)
             .stderr(errors)
             .process_group(0)
             .spawn()
             .map_err(os_error("starting the server"))?;
-        let input = child
-            .stdin
-            .take()
-            .map(|stdin| File::from(OwnedFd::from(stdin)));
+        let input = fifo.or_else(|| {
+            child
+                .stdin
+                .take()
+                .map(|stdin| File::from(OwnedFd::from(stdin)))
+        });
         let record = ProcessRecord {
             pid: child.id(),
             creation_time: 0,
@@ -97,7 +110,11 @@ impl DsHost for UnixHost {
     }
 
     fn adopt(&self, record: &ProcessRecord) -> Result<Option<UnixProcess>, HostError> {
-        let mut process = UnixProcess::new(record.clone(), None, None, new_system()?);
+        let input = record
+            .exe_path
+            .parent()
+            .and_then(|game_dir| open_fifo(&game_dir.join(CONSOLE_FIFO)));
+        let mut process = UnixProcess::new(record.clone(), None, input, new_system()?);
         if process.start_time() != Some(record.creation_time) {
             return Ok(None);
         }
@@ -116,6 +133,42 @@ impl DsHost for UnixHost {
         };
         Ok(same.then_some(process))
     }
+}
+
+/// Makes the console's named pipe afresh (only hd2sm's account may use it) and opens it for reading and
+/// writing, which neither waits for the other end nor lets the server's input end; `None` if it cannot.
+fn make_fifo(path: &Path) -> Option<File> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let made = Command::new("mkfifo")
+        .arg("-m")
+        .arg("600")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if made { open_fifo(path) } else { None }
+}
+
+/// The console's named pipe of a running server, if it is one: a pipe of this account's, not some other
+/// file put in its place.
+fn open_fifo(path: &Path) -> Option<File> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.file_type().is_fifo() || metadata.uid() != crate::access::effective_uid() {
+        return None;
+    }
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .ok()
 }
 
 fn new_system() -> Result<System, HostError> {
@@ -228,7 +281,10 @@ impl DsProcess for UnixProcess {
         }
         let input = self.input.as_ref().ok_or_else(|| HostError::Os {
             operation: "reaching the server's console",
-            message: "its input was the hd2sm that started it, which has ended".into(),
+            message:
+                "its input was the hd2sm that started it, which has ended (an older hd2sm, or \
+                      a folder where no named pipe could be made)"
+                    .into(),
         })?;
         Ok(UnixConsole {
             input: input

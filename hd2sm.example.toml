@@ -1,6 +1,7 @@
 # hd2sm.toml: hd2sm's bootstrap settings. Copy this file to hd2sm.toml next to hd2sm.exe and change what
 # you need; everything else (servers, profiles, users, bans, schedules) lives in the database and is
-# edited on the admin site or with the hd2sm commands. A missing file means all defaults.
+# edited on the admin site or with the hd2sm commands. A missing file means all defaults
+# (unless --config names it: then hd2sm refuses to start).
 # Lines starting with # are comments; uncomment a line to use it.
 
 [paths]

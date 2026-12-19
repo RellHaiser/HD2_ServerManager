@@ -363,7 +363,8 @@ disconnect instead of signing out.
 
 On Linux and FreeBSD hd2sm runs the port's dedicated server, which uses stdin and stdout for its console,
 so no desktop session is needed: hd2sm runs as a system service, from boot, as an account of its own.
-`hd2sm setup` prepares that; it changes nothing on the system itself.
+`hd2sm setup` says what that needs and where each part stands; `hd2sm setup --apply`, as root, makes
+it.
 
 Each release has an archive for each: `hd2sm-<version>-linux-x64.tar.gz` (built on Ubuntu 24.04, so glibc
 2.39 or later), `-linux-arm64.tar.gz` and `-freebsd-x64.tar.gz` (FreeBSD 14 or later). They hold `hd2sm`
@@ -381,8 +382,27 @@ folder, which hd2sm's account cannot reach, so the service could not start. Then
 hd2sm setup
 ```
 
-It writes the service file into the data folder's `setup` folder and prints the steps, to run as root.
-If hd2sm's account could not reach hd2sm, its config file or its folders, it says so first.
+It writes the service file into the data folder's `setup` folder and prints the steps, to run as root,
+then where each stands (`ok`, `change`, `skipped`). If hd2sm's account could not reach hd2sm, its config
+file or its folders, it says so first, and `--apply` changes nothing until the installation is moved.
+
+```bash
+sudo ./hd2sm setup --apply
+```
+
+makes each change, then looks at each step again:
+- the account (`useradd --system` on Linux, `pw useradd` on FreeBSD), with no shell;
+- the GameSpy names in `/etc/hosts`, keeping the old file in the data folder's `setup` folder;
+- on Linux with ufw on, `ufw allow` for each server's ports and the sites' that ufw does not let in yet
+  (none with `[setup] firewall = false`).
+  pf's rules on FreeBSD, and firewalld or your own nftables rules, are left to you: setup prints the
+  rules to add;
+- the folders, made, closed to others and given to the account (base install and mod files linked into
+  instances stay their owner's);
+- the service file installed, enabled and started, or restarted when it changed (the game servers keep
+  running).
+
+Running it again changes nothing that is already done. The steps it makes:
 
 1. **An account** for hd2sm, not root: `hd2sm` unless `[setup] account` names another.
 2. **Its folders** (data, instances, mods), owned by that account and closed to others (mode 700). The
@@ -416,8 +436,26 @@ How the service behaves:
 hd2sm's account exists, can run hd2sm, read its config file and write in its folders and what is in them
 (a file root made there, such as a database from a command run as root, shuts the service out). It also
 checks the data folder, the key for stored passwords, the admin site's certificate and the GameSpy names
-in `/etc/hosts`. The firewall and the servers are not checked there (doctor leaves the database alone, as it
-is often run as root). `hd2sm autostart` is for Windows only.
+in `/etc/hosts`, and:
+- **the firewall**: ufw on Linux, pf on FreeBSD, for each server's UDP ports and the sites' TCP ports
+  (reading their rules needs root); firewalld and ipfw are named but not read;
+- **the base installs**: that hd2sm's account can read them (instances are built from them as that
+  account), and whether instances get hard links to their files or copies (below);
+- **each server**: its instance, game folder, `HD2DS_Port`, map list, profile and ports.
+
+**Hard links or copies.** An instance links only a base file that nobody may write: a link to a writable
+file would let a server change the base install, and every other instance, through it. Writable files
+are copied instead, which works but takes the space of a whole copy. So keep a base install read-only:
+- on FreeBSD, owned by root and read-only (`chown -R root:wheel <folder>`, then
+  `chmod -R a-w,a+rX <folder>`): hd2sm links its files, and no server can make them writable again;
+- on Linux, most systems turn on `fs.protected_hardlinks`, which lets an account link only files it owns.
+  A base owned by root is then copied into each instance (the safer choice), and one owned by hd2sm's
+  account and read-only is linked (a server could make those files writable again).
+
+Then rebuild the servers' instances (`hd2sm instance build <server>`). Doctor says which applies.
+
+From the command line it only reads the database (it never makes, updates or writes it, so it is safe to
+run as root); the admin site's Doctor page has the same checks. `hd2sm autostart` is for Windows only.
 
 **The game servers.** Only the port's server runs here, and only for Sabre Squadron (`--exe sabre`, the
 default):
@@ -430,10 +468,12 @@ default):
   `<game port>` and on this computer only (status, players, chat, kicks, next map, settings, quit). A new
   token is made for every start, in a file only hd2sm's account can read.
 - **Its console** output goes to `hd2sm_console.log` in its game folder, made anew at each start. Lines
-  typed in the admin site's console go to its standard input.
+  typed in the admin site's console go over the management connection (`console.exec`); its standard
+  input is the named pipe `hd2sm_console.fifo` in the same folder, which hd2sm uses when the management
+  connection cannot be reached.
 - **Stopping hd2sm** (`hd2sm stop`, the service's stop, Ctrl+C or SIGTERM) leaves the servers running.
   The next start takes them over (by process id, start time and executable) and reaches them with the
-  token left in their folders; a server taken over has no console input until it is restarted.
+  token and the named pipe left in their folders.
 - **Not here:** lifting the co-op limit and skipping the CD-key check (changes to the official Windows
   server's code; the port's server checks no CD keys), and the hung-window check. Players' addresses come
   from the server when it reports them.

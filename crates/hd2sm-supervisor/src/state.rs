@@ -150,6 +150,9 @@ pub struct ServerSnapshot {
     pub next_start: Option<Timestamp>,
     pub crashes_recent: u32,
     pub last_error: Option<String>,
+    /// What its backend can do: `structured_commands` for a server managed over the management
+    /// protocol (the port's), `player_slots` for kicks by slot, `chat_events` for chat in the event log.
+    pub capabilities: crate::backend::Capabilities,
 }
 
 impl ServerSnapshot {
@@ -178,6 +181,7 @@ impl ServerSnapshot {
             next_start: None,
             crashes_recent: 0,
             last_error: None,
+            capabilities: crate::backend::Capabilities::default(),
         }
     }
 
@@ -256,6 +260,16 @@ pub enum EventKind {
     MapChanged {
         from: String,
         to: String,
+    },
+    /// A player said something (servers that tell: the port's, over the management protocol).
+    Chat {
+        name: String,
+        text: String,
+        team_only: bool,
+    },
+    /// A round ended, with the team scores (servers that tell).
+    RoundEnded {
+        teams: Vec<hd2sm_core::management::Team>,
     },
     /// A map began: the first after the server started hosting, or the next one. `index` is its place in
     /// the rotation (`None` for a map the rotation does not hold).
@@ -338,6 +352,8 @@ impl EventKind {
             Self::KickFailed { .. } => "kick_failed",
             Self::ClanWarned { .. } => "clan_warned",
             Self::MapChanged { .. } => "map_changed",
+            Self::Chat { .. } => "chat",
+            Self::RoundEnded { .. } => "round_ended",
             Self::MapStarted { .. } => "map_started",
             Self::MapTrouble { .. } => "map_trouble",
             Self::RotationResumed { .. } => "rotation_resumed",

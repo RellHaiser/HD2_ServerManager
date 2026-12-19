@@ -1,7 +1,7 @@
 //! `hd2sm setup` and `hd2sm doctor` on Linux and FreeBSD (`docs/07-operator-guide.md` §3): hd2sm as a
 //! system service, a systemd unit or an rc.d script, with directions for its account, folders, firewall
-//! and the GameSpy names. Setup writes the service file into hd2sm's own data folder and prints what to
-//! run; it changes nothing on the system itself (there is no `--apply` here yet).
+//! and the GameSpy names. Setup writes the service file into hd2sm's own data folder, prints what to
+//! run and where each step stands; `--apply`, as root, makes the changes (`crate::unix_setup`).
 //!
 //! On Windows the game servers need a desktop session, so hd2sm starts at logon (`crate::autostart`).
 //! The port's server on these systems uses stdin and stdout for its console, so hd2sm can run from boot
@@ -57,6 +57,15 @@ impl ServiceOs {
         match self {
             Self::Linux => "Linux",
             Self::FreeBsd => "FreeBSD",
+        }
+    }
+
+    /// root and its group, as `chown` takes them.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn root_group(self) -> &'static str {
+        match self {
+            Self::Linux => "root:root",
+            Self::FreeBsd => "root:wheel",
         }
     }
 
@@ -247,9 +256,15 @@ run_rc_command \"$1\"
     }
 }
 
-/// `hd2sm setup` on Linux and FreeBSD: the directions, and the service file written into the data
-/// folder.
-pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
+/// `hd2sm setup` on Linux and FreeBSD: the directions, the service file written into the data folder,
+/// and where each step stands (`crate::unix_setup`); with `make_changes`, the changes, as root. The
+/// firewall must let in the stored `servers`' ports.
+pub fn setup(
+    settings: &Settings,
+    make_changes: bool,
+    servers: &[hd2sm_store::ServerRecord],
+    lan: &[hd2sm_core::model::ServerId],
+) -> anyhow::Result<()> {
     let Some(os) = ServiceOs::current() else {
         bail!(
             "hd2sm setup knows Windows, Linux and FreeBSD; on this system, see docs/07-operator-guide.md"
@@ -261,7 +276,8 @@ pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
         Ok(text) => {
             let path = service.data.join("setup").join(os.file_name());
             let saved = std::fs::create_dir_all(service.data.join("setup"))
-                .and_then(|()| std::fs::write(&path, &text));
+                .and_then(|()| std::fs::write(&path, &text))
+                .and_then(|()| give_to_data_owner(&service.data, &path));
             match saved {
                 Ok(()) => Ok(path),
                 Err(error) => Err((
@@ -273,12 +289,46 @@ pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
         Err(why) => Err((why, None)),
     };
     print!("{}", directions(os, settings, &service, &written, &blocked));
-    if make_changes {
+    if make_changes && !blocked.is_empty() {
         bail!(
-            "hd2sm setup --apply makes no changes on {} yet: follow the steps above",
-            os.name()
+            "hd2sm setup --apply changes nothing while the account cannot reach this installation: \
+             move it first (see \"First\" above)"
         );
     }
+    #[cfg(unix)]
+    {
+        let setup = crate::unix_setup::Setup {
+            os,
+            settings,
+            service: &service,
+            openings: crate::unix_firewall::wanted(settings, servers, lan),
+        };
+        crate::unix_setup::run_steps(&setup, make_changes)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (servers, lan);
+        if make_changes {
+            bail!("hd2sm setup --apply works on Windows, Linux and FreeBSD");
+        }
+        Ok(())
+    }
+}
+
+/// Run as root, gives what setup wrote in the data folder (its `setup` folder and `file`) to the data
+/// folder's owner, so files root made there do not shut hd2sm's account out.
+fn give_to_data_owner(data: &Path, file: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if hd2sm_unix::access::effective_uid() == 0 {
+        use std::os::unix::fs::MetadataExt;
+        let owner = std::fs::metadata(data)?;
+        if owner.uid() != 0 {
+            for path in [data.join("setup").as_path(), file] {
+                std::os::unix::fs::chown(path, Some(owner.uid()), Some(owner.gid()))?;
+            }
+        }
+    }
+    let _ = (data, file);
     Ok(())
 }
 
@@ -349,7 +399,7 @@ fn run_as(os: Option<ServiceOs>, account: &str, command: &[String]) -> String {
 }
 
 /// `text` as one word for sh: as it is if it is plain, else in single quotes.
-fn shell_quote(text: &str) -> String {
+pub fn shell_quote(text: &str) -> String {
     if !text.is_empty()
         && text
             .chars()
@@ -383,7 +433,7 @@ fn directions(
         .join(" ");
     let name = os.name();
     say(format!(
-        "hd2sm setup on {name}: nothing is changed here; run these steps as root."
+        "hd2sm setup on {name}: run these steps as root, or hd2sm setup --apply as root to have them made."
     ));
     say(String::new());
     say(format!(
@@ -749,9 +799,14 @@ fn key_check(path: &Path) -> Check {
     }
 }
 
-/// `hd2sm doctor`'s checks on Linux and FreeBSD. They leave the database alone: doctor is often run as
-/// root, and files SQLite or the sealer made for root would shut hd2sm's own account out.
-pub async fn checks(settings: &Settings) -> Vec<Check> {
+/// `hd2sm doctor`'s host checks on Linux and FreeBSD, for the stored `servers` (the firewall must let
+/// their ports in). The caller reads the servers: [`crate::doctor::HostDoctor`] from a database it
+/// opens only to read, as doctor is often run as root.
+pub async fn checks(
+    settings: &Settings,
+    servers: &[hd2sm_store::ServerRecord],
+    lan: &[hd2sm_core::model::ServerId],
+) -> Vec<Check> {
     let os = ServiceOs::current();
     let system = os.map_or("this system", ServiceOs::name);
     let mut checks = vec![key_check(&settings.data_dir.join(hd2sm_unix::KEY_FILE))];
@@ -795,12 +850,14 @@ pub async fn checks(settings: &Settings) -> Vec<Check> {
             format!("{HOSTS_FILE}: {error}"),
         ),
     });
-    checks.push(Check::new(
-        "network",
-        "Firewall",
-        Status::Unknown,
-        format!("not checked on {system}: hd2sm setup lists the ports to let in"),
-    ));
+    let openings = crate::unix_firewall::wanted(settings, servers, lan);
+    checks.push(
+        tokio::task::spawn_blocking(move || crate::unix_firewall::check(&openings))
+            .await
+            .unwrap_or_else(|error| {
+                Check::new("network", "Firewall", Status::Unknown, error.to_string())
+            }),
+    );
     checks.push(match os {
         Some(os) => {
             let service = Service::new(settings);
@@ -818,6 +875,195 @@ pub async fn checks(settings: &Settings) -> Vec<Check> {
         ),
     });
     checks
+}
+
+/// Whether hd2sm's account can read each base install (`(name, folder)`): instances are built from its
+/// files, as that account.
+#[cfg(unix)]
+pub fn base_checks(settings: &Settings, bases: &[(String, PathBuf)]) -> Vec<Check> {
+    use hd2sm_unix::access::{Account, Need, blocked};
+
+    let service = Service::new(settings);
+    let Ok(Some(account)) = Account::lookup(&service.account) else {
+        return Vec::new();
+    };
+    let protected_hardlinks = std::fs::read_to_string("/proc/sys/fs/protected_hardlinks")
+        .is_ok_and(|value| value.trim() == "1");
+    bases
+        .iter()
+        .flat_map(|(name, folder)| {
+            let title = format!("{name} readable");
+            match blocked(folder, Some(&account), Need::Run) {
+                None => vec![
+                    Check::new(
+                        "hd2sm",
+                        &title,
+                        Status::Ok,
+                        format!("{} can read {}", account.name, folder.display()),
+                    ),
+                    link_check(&LinkInputs {
+                        name,
+                        folder,
+                        account: &account.name,
+                        files: count_base_files(folder, account.uid),
+                        protected_hardlinks,
+                        root_group: ServiceOs::current().map_or("root", ServiceOs::root_group),
+                    }),
+                ],
+                Some(found) => vec![Check::new(
+                    "hd2sm",
+                    &title,
+                    Status::Problem,
+                    format!(
+                        "{} cannot read the base install {}: {found}; instances cannot be built from it",
+                        account.name,
+                        folder.display()
+                    ),
+                )
+                .fix(format!(
+                    "move it to a folder every account may enter (such as /usr/local/hd2sm/games), then \
+                     as {0}: hd2sm base remove {name}; hd2sm base add {name} <new folder>",
+                    account.name
+                ))],
+            }
+        })
+        .collect()
+}
+
+/// A base install's files, as hard links see them: instances link only read-only files (a link to a
+/// writable one would let a server change the base, and every instance, through it), and Linux with
+/// `fs.protected_hardlinks` lets an account link only files it owns.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BaseFiles {
+    pub total: usize,
+    /// Files with any write bit.
+    pub writable: usize,
+    /// Read-only files that hd2sm's account owns (it could make them writable again).
+    pub own: usize,
+    /// Read-only files that another account owns.
+    pub others: usize,
+}
+
+/// Counts the files under `folder` (links not followed) for [`link_check`].
+#[cfg(unix)]
+fn count_base_files(folder: &Path, uid: u32) -> BaseFiles {
+    use std::os::unix::fs::MetadataExt;
+
+    fn walk(path: &Path, uid: u32, files: &mut BaseFiles) {
+        let Ok(metadata) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+                walk(&entry.path(), uid, files);
+            }
+        } else if metadata.is_file() {
+            files.total += 1;
+            if metadata.mode() & 0o222 != 0 {
+                files.writable += 1;
+            } else if metadata.uid() == uid {
+                files.own += 1;
+            } else {
+                files.others += 1;
+            }
+        }
+    }
+    let mut files = BaseFiles::default();
+    walk(folder, uid, &mut files);
+    files
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+pub struct LinkInputs<'a> {
+    pub name: &'a str,
+    pub folder: &'a Path,
+    pub account: &'a str,
+    pub files: BaseFiles,
+    /// Linux's `fs.protected_hardlinks` is on.
+    pub protected_hardlinks: bool,
+    /// `root` and its group, for the `chown` in a fix.
+    pub root_group: &'a str,
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+/// Whether instances built from a base install get hard links to its files or copies of them.
+pub fn link_check(inputs: &LinkInputs<'_>) -> Check {
+    let LinkInputs {
+        name,
+        folder,
+        account,
+        files,
+        protected_hardlinks,
+        root_group,
+    } = *inputs;
+    let title = format!("{name} links");
+    let path = shell_quote(&folder.display().to_string());
+    let read_only = format!("chmod -R a-w,a+rX {path}");
+    let rebuild =
+        "then rebuild its servers' instances (hd2sm instance build <server>, as hd2sm's account)";
+    if files.writable > 0 {
+        let check = Check::new(
+            "hd2sm",
+            &title,
+            Status::Warning,
+            format!(
+                "{} of its {} files can be written, so instances get copies of them: hd2sm links only \
+                 read-only files, so that a server cannot change the base install through a link",
+                files.writable, files.total
+            ),
+        );
+        return check.fix(if protected_hardlinks {
+            format!(
+                "as root: {read_only} && chown -R {account} {path} (Linux's fs.protected_hardlinks lets \
+                 hd2sm link only its own files); {rebuild}. Or leave them copies"
+            )
+        } else {
+            format!("as root: chown -R {root_group} {path} && {read_only}; {rebuild}")
+        });
+    }
+    if protected_hardlinks && files.others > 0 {
+        return Check::new(
+            "hd2sm",
+            &title,
+            Status::Warning,
+            format!(
+                "{} of its {} files are not {account}'s, and Linux (fs.protected_hardlinks) lets an \
+                 account link only its own files: instances get copies of them",
+                files.others, files.total
+            ),
+        )
+        .fix(format!(
+            "leave them copies (safer: no server can change them), or as root: chown -R {account} \
+             {path}; {rebuild}"
+        ));
+    }
+    if files.own > 0 && !protected_hardlinks {
+        return Check::new(
+            "hd2sm",
+            &title,
+            Status::Warning,
+            format!(
+                "hard links, but {} of its files are {account}'s: a server, running as {account}, could \
+                 make them writable again and change every instance through its links",
+                files.own
+            ),
+        )
+        .fix(format!("as root: chown -R {root_group} {path}"));
+    }
+    Check::new(
+        "hd2sm",
+        &title,
+        Status::Ok,
+        if files.own > 0 {
+            format!(
+                "hard links: its files are read-only and {account}'s (Linux links only an account's own \
+                 files)"
+            )
+        } else {
+            format!("hard links: its files are read-only and not {account}'s")
+        },
+    )
 }
 
 /// Whether the service starts with the system: `systemctl is-enabled`, or `sysrc` for `hd2sm_enable`.
@@ -895,6 +1141,60 @@ fn service_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instances_link_only_read_only_files_hd2sm_may_link() {
+        let check = |files: BaseFiles, protected_hardlinks: bool| {
+            link_check(&LinkInputs {
+                name: "default",
+                folder: Path::new("/usr/local/HD2"),
+                account: "hd2sm",
+                files,
+                protected_hardlinks,
+                root_group: "root:wheel",
+            })
+        };
+        let files = |writable, own, others| BaseFiles {
+            total: writable + own + others,
+            writable,
+            own,
+            others,
+        };
+
+        let writable = check(files(589, 0, 0), false);
+        assert_eq!(writable.status, Status::Warning);
+        assert!(
+            writable
+                .detail
+                .starts_with("589 of its 589 files can be written"),
+            "{}",
+            writable.detail
+        );
+        assert!(
+            writable.fix.as_deref().unwrap().starts_with(
+                "as root: chown -R root:wheel /usr/local/HD2 && chmod -R a-w,a+rX /usr/local/HD2;"
+            ),
+            "{:?}",
+            writable.fix
+        );
+        let on_linux = check(files(1, 0, 588), true);
+        assert!(
+            on_linux
+                .fix
+                .unwrap()
+                .contains("chown -R hd2sm /usr/local/HD2")
+        );
+
+        let theirs = check(files(0, 0, 589), true);
+        assert_eq!(theirs.status, Status::Warning);
+        assert!(theirs.detail.contains("fs.protected_hardlinks"));
+        assert_eq!(check(files(0, 0, 589), false).status, Status::Ok);
+
+        let own = check(files(0, 589, 0), false);
+        assert_eq!(own.status, Status::Warning);
+        assert!(own.detail.contains("could make them writable again"));
+        assert_eq!(check(files(0, 589, 0), true).status, Status::Ok);
+    }
 
     fn service() -> Service {
         Service {
