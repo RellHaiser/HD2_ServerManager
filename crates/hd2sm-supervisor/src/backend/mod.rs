@@ -125,13 +125,23 @@ impl ServerCommand {
 }
 
 /// Something the server told its backend, for the actor to act on. A backend without pushed events has
-/// none, and the actor finds the same things at its next poll.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// none, and the actor finds the same things at its next poll (but never chat or round ends).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
     /// Someone joined, finished loading or left: read the players now.
     PlayersChanged,
     /// The map changed: ask for the status now.
     StatusChanged,
+    /// A player said something (with the `chat` capability).
+    Chat {
+        name: String,
+        text: String,
+        team_only: bool,
+    },
+    /// A round ended, with the team scores.
+    RoundEnded {
+        teams: Vec<hd2sm_core::management::Team>,
+    },
 }
 
 /// Why a command was not delivered.

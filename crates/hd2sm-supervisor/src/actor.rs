@@ -996,6 +996,19 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
             match event {
                 BackendEvent::PlayersChanged => self.next_players = now,
                 BackendEvent::StatusChanged => self.next_query = now,
+                BackendEvent::Chat {
+                    name,
+                    text,
+                    team_only,
+                } => self.emit(EventKind::Chat {
+                    name,
+                    text,
+                    team_only,
+                }),
+                BackendEvent::RoundEnded { teams } => {
+                    self.emit(EventKind::RoundEnded { teams });
+                    self.next_query = now;
+                }
             }
         }
 
