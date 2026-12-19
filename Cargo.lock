@@ -583,6 +583,7 @@ dependencies = [
  "hd2sm-query",
  "hd2sm-store",
  "hd2sm-supervisor",
+ "hd2sm-unix",
  "hd2sm-web",
  "hd2sm-win",
  "jiff",
@@ -776,6 +777,7 @@ dependencies = [
  "hd2sm-query",
  "hd2sm-store",
  "hd2sm-supervisor",
+ "hd2sm-unix",
  "hd2sm-web",
  "hd2sm-win",
  "ipnet",
@@ -841,6 +843,16 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "hd2sm-unix"
+version = "0.3.0"
+dependencies = [
+ "hd2sm-core",
+ "ring",
+ "sysinfo",
+ "tempfile",
 ]
 
 [[package]]

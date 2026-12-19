@@ -36,5 +36,8 @@ tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "macros"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+hd2sm-unix.workspace = true
+
 [lints]
 workspace = true

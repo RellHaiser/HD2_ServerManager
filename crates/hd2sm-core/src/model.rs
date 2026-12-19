@@ -51,10 +51,17 @@ pub enum ExeKind {
 }
 
 impl ExeKind {
-    /// The file name must stay unchanged in instance folders: the DirectPlay registry fix is keyed by it.
+    /// The server's file name in a game folder: what hd2sm starts and what marks a base install.
+    ///
+    /// On Windows the official servers' names (or the port's server copied in under one). They must stay
+    /// unchanged in instance folders: the DirectPlay registry fix is keyed by them. Elsewhere only the
+    /// port's server runs, and only for Sabre Squadron: `HD2DS_Port`, its name in the port's packages.
     pub fn exe_file_name(self) -> &'static str {
         match self {
+            #[cfg(windows)]
             Self::SabreSquadron => "HD2DS_SabreSquadron.exe",
+            #[cfg(not(windows))]
+            Self::SabreSquadron => "HD2DS_Port",
             Self::Hd2 => "HD2DS.exe",
         }
     }

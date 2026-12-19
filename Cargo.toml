@@ -4,6 +4,7 @@ members = [
     "crates/hd2sm-core",
     "crates/hd2sm-query",
     "crates/hd2sm-win",
+    "crates/hd2sm-unix",
     "crates/hd2sm-store",
     "crates/hd2sm-supervisor",
     "crates/hd2sm-web",
@@ -35,6 +36,7 @@ publish = false
 hd2sm-core = { path = "crates/hd2sm-core" }
 hd2sm-query = { path = "crates/hd2sm-query" }
 hd2sm-win = { path = "crates/hd2sm-win" }
+hd2sm-unix = { path = "crates/hd2sm-unix" }
 hd2sm-store = { path = "crates/hd2sm-store" }
 hd2sm-supervisor = { path = "crates/hd2sm-supervisor" }
 hd2sm-web = { path = "crates/hd2sm-web" }
@@ -73,6 +75,8 @@ rand = "0.10"
 sha2 = "0.11"
 hmac = "0.13"
 subtle = "2.6"
+# sealing stored secrets off Windows (already built for rustls and rcgen)
+ring = "0.17"
 ammonia = "4.2"
 pulldown-cmark = "0.13"
 # Deflate (pure-Rust zlib-rs) and deflate64 (Windows Explorer's "compressed folder") only.

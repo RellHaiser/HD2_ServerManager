@@ -30,6 +30,14 @@ pub enum ScriptError {
     EmptyRotation,
 }
 
+/// The line end of a start script: CRLF on Windows, as the official servers' own scripts have; LF
+/// elsewhere, where the port's server reads a CR as part of the line (`style objectives\r` is not a
+/// command, and `mapname Africa1\r` names no map).
+#[cfg(windows)]
+pub const LINE_END: &str = "\r\n";
+#[cfg(not(windows))]
+pub const LINE_END: &str = "\n";
+
 /// The lines of a start script. It contains passwords: the file should be removed once the server runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartScript {
@@ -41,13 +49,13 @@ impl StartScript {
         &self.lines
     }
 
-    /// File contents: CRLF line ends, no leading blank line, a newline after the last line (the server
-    /// does not run a last line without one).
+    /// File contents: [`LINE_END`] after every line, no leading blank line, and one after the last line too
+    /// (the server does not run a last line without one).
     pub fn file_contents(&self) -> String {
         let mut contents = String::new();
         for line in &self.lines {
             contents.push_str(line.as_str());
-            contents.push_str("\r\n");
+            contents.push_str(LINE_END);
         }
         contents
     }
@@ -231,7 +239,7 @@ mod tests {
         }
         let contents = script.file_contents();
         assert!(contents.starts_with("sessionname"));
-        assert!(contents.ends_with("server\r\n"));
+        assert!(contents.ends_with(&format!("server{LINE_END}")));
         assert!(
             contents
                 .lines()
