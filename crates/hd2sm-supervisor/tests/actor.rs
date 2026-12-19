@@ -1212,6 +1212,34 @@ async fn admin_commands_reach_the_console() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_status_asked_now_comes_from_the_server() {
+    let mut rig = Rig::new();
+    rig.add(rig.spec()).await;
+    run_for(3).await;
+    rig.world.set(|w| {
+        w.map = "Brest".into();
+        w.players = vec!["Alpha".into(), "Bravo".into()];
+    });
+    let (reply, answer) = hd2sm_supervisor::Reply::new();
+    rig.send(Command::QueryStatus(reply));
+    let status = answer
+        .await
+        .unwrap()
+        .expect("a running server answers")
+        .status;
+    assert_eq!((status.map.as_str(), status.num_players), ("Brest", 2));
+
+    rig.send(Command::Stop);
+    run_for(30).await;
+    let (reply, answer) = hd2sm_supervisor::Reply::new();
+    rig.send(Command::QueryStatus(reply));
+    assert!(
+        answer.await.unwrap().is_none(),
+        "a stopped server answers nothing"
+    );
+}
+
 fn when_empty(rig: &Rig, wait_minutes: u64) -> Command {
     Command::PlanRestart(PlannedRestart {
         at: rig.clock.now(),
