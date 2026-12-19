@@ -422,10 +422,12 @@ default):
   `<game port>` and on this computer only (status, players, chat, kicks, next map, settings, quit). A new
   token is made for every start, in a file only hd2sm's account can read.
 - **Its console** output goes to `hd2sm_console.log` in its game folder, made anew at each start. Lines
-  typed in the admin site's console go to its standard input.
+  typed in the admin site's console go over the management connection (`console.exec`); its standard
+  input is the named pipe `hd2sm_console.fifo` in the same folder, which hd2sm uses when the management
+  connection cannot be reached.
 - **Stopping hd2sm** (`hd2sm stop`, the service's stop, Ctrl+C or SIGTERM) leaves the servers running.
   The next start takes them over (by process id, start time and executable) and reaches them with the
-  token left in their folders; a server taken over has no console input until it is restarted.
+  token and the named pipe left in their folders.
 - **Not here:** lifting the co-op limit (a change to the official Windows server's code) and the
   hung-window check. Players' addresses come from the server when it reports them.
 

@@ -199,9 +199,13 @@ name in the port's packages, so base installs, instances, doctor and launches al
 - **Launch**: the exe (made absolute) in the game folder with the request's switches, in a process group
   of its own: Ctrl+C at hd2sm's terminal, or a service stop (systemd's `KillMode=process`, FreeBSD's
   `daemon`, which signals hd2sm alone) leaves it running, as a console window does on Windows.
-- **Console**: standard input is a pipe and `UnixConsole` writes one line per command. When the hd2sm
-  that started the server ends, the server reads the input's end and runs on (the port's reader thread
-  ends; nothing else changes). Standard output and error go to `hd2sm_console.log` in the game folder,
+- **Console**: standard input is the named pipe `hd2sm_console.fifo` in the game folder (mode 600, made
+  anew at each launch with `mkfifo`), opened for reading and writing, and `UnixConsole` writes one line
+  per command. As the server holds a writing end itself, its input never ends when hd2sm does; the next
+  hd2sm opens the same pipe for a server it takes over, if it is a pipe of its own account's. Where none
+  can be made it is an anonymous pipe, as before: the server then reads the input's end when that hd2sm
+  ends, and runs on without it. Lines typed on the admin site go over `console.exec` anyway; the pipe
+  carries the fallback (a quit before the management connection answered). Standard output and error go to `hd2sm_console.log` in the game folder,
   made anew at each launch: a pipe would end the server with SIGPIPE at its next line once hd2sm is gone.
 - **Record and takeover**: pid, start time and the canonical exe path. The start time is the one unit
   that never changes for a process: on Linux the clock ticks from boot (`/proc/<pid>/stat`, field 22),
