@@ -22,7 +22,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
-  # FreeBSD 14 in a VM, as in package.yml: the oldest supported 14.x.
+  # FreeBSD 14 in a VM, as in package.yml: the oldest supported 14.x. The VM's commands run as root, who
+  # can write to read-only files; the tests that check base installs stay read-only need an ordinary
+  # account, as hd2sm's service has (`hd2sm setup`).
   freebsd:
     name: test (freebsd-14.3)
     runs-on: ubuntu-24.04
@@ -35,11 +37,15 @@ jobs:
           prepare: pkg install -y curl
           run: |
             set -e
+            pw useradd ci -m -s /bin/sh
+            chown -R ci .
+            su ci -c 'sh -e' <<'SCRIPT'
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
             . "$HOME/.cargo/env"
-            export CARGO_TARGET_DIR=/root/target
+            export CARGO_TARGET_DIR="$HOME/target"
             cargo clippy --workspace --all-targets -- -D warnings
             cargo test --workspace
+            SCRIPT
 
   deny:
     runs-on: ubuntu-latest

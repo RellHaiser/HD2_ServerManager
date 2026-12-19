@@ -76,6 +76,7 @@ jobs:
       - uses: actions/checkout@v5
       # Built on the oldest supported 14.x, so that it runs on every later 14 and on 15. The target folder
       # and rustup stay outside the workspace, which is copied back: only the program comes back with it.
+      # Tested as an ordinary account, not root (see ci.yml).
       - name: Test and build in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
@@ -83,13 +84,17 @@ jobs:
           prepare: pkg install -y curl
           run: |
             set -e
+            pw useradd ci -m -s /bin/sh
+            chown -R ci .
+            su ci -c 'sh -e' <<'SCRIPT'
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
             . "$HOME/.cargo/env"
-            export CARGO_TARGET_DIR=/root/target
+            export CARGO_TARGET_DIR="$HOME/target"
             cargo test --workspace --locked
             CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked -p hd2sm
             mkdir -p freebsd-build
-            cp /root/target/release/hd2sm freebsd-build/
+            cp "$HOME/target/release/hd2sm" freebsd-build/
+            SCRIPT
       # The notices come from `cargo metadata` for the FreeBSD target, which any host can read.
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
