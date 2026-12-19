@@ -212,6 +212,22 @@ fn yes() -> bool {
     true
 }
 
+/// `event.chat`'s parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ChatEvent {
+    pub name: String,
+    pub text: String,
+    #[serde(default)]
+    pub team_only: bool,
+}
+
+/// `event.round_ended`'s parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RoundEndedEvent {
+    #[serde(default)]
+    pub teams: Vec<Team>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Team {
     pub name: String,

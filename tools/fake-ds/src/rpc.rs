@@ -168,9 +168,14 @@ fn hello(request: &Request, token: &str) -> Result<Value, Failure> {
         protocol: PROTOCOL,
         server: "fake-ds".to_owned(),
         game: "sabresquadron".to_owned(),
-        capabilities: [capability::EVENTS, capability::SLOTS, capability::ADDRESSES]
-            .map(str::to_owned)
-            .to_vec(),
+        capabilities: [
+            capability::EVENTS,
+            capability::CHAT,
+            capability::SLOTS,
+            capability::ADDRESSES,
+        ]
+        .map(str::to_owned)
+        .to_vec(),
         game_port: fake::game_port(),
     }))
 }
@@ -263,11 +268,13 @@ fn dispatch(
         }
         method::EVENTS_SUBSCRIBE | method::EVENTS_UNSUBSCRIBE => {
             let wanted: wire::Events = params(request)?;
-            const KNOWN: [&str; 4] = [
+            const KNOWN: [&str; 6] = [
                 event::PLAYER_JOINED,
                 event::PLAYER_IN_GAME,
                 event::PLAYER_LEFT,
                 event::MAP_CHANGED,
+                event::CHAT,
+                event::ROUND_ENDED,
             ];
             for name in wanted.events {
                 if request.method == method::EVENTS_UNSUBSCRIBE {

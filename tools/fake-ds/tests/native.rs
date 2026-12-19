@@ -181,6 +181,23 @@ async fn manages_fake_ds_over_the_management_protocol() {
         line: "nextmap".into()
     }));
 
+    // What players say and how rounds end reach the event log, as the server tells them.
+    console.type_raw("fake_chat Visitor good game all").unwrap();
+    console.type_raw("fake_round_end").unwrap();
+    watch
+        .until("the chat line and the round's end", |w| {
+            let chat = w.seen.contains(&EventKind::Chat {
+                name: "Visitor".into(),
+                text: "good game all".into(),
+                team_only: false,
+            });
+            let round = w.seen.iter().any(
+                |e| matches!(e, EventKind::RoundEnded { teams } if teams.len() == 2 && teams[0].score == 2),
+            );
+            (chat && round).then_some(())
+        })
+        .await;
+
     // Stopping asks the server to quit; it ends by itself.
     supervisor.send(SERVER, Command::Stop).unwrap();
     watch

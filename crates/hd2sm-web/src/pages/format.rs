@@ -88,7 +88,8 @@ pub fn detail(value: &serde_json::Value) -> String {
 }
 
 /// One value of a detail object. Nested objects the supervisor sends get a short form: a state
-/// (`starting (attempt 2)`), a process (`pid 1234`); others stay JSON.
+/// (`starting (attempt 2)`), a process (`pid 1234`), a team's score (`Axis 2`), a list of them
+/// (`Axis 2, Allies 1`); others stay JSON.
 fn scalar(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::String(s) => s.clone(),
@@ -100,10 +101,16 @@ fn scalar(value: &serde_json::Value) -> String {
                 }
             } else if let Some(pid) = fields.get("pid").and_then(serde_json::Value::as_u64) {
                 format!("pid {pid}")
+            } else if let (Some(name), Some(score)) = (
+                fields.get("name").and_then(|n| n.as_str()),
+                fields.get("score").and_then(serde_json::Value::as_i64),
+            ) {
+                format!("{name} {score}")
             } else {
                 value.to_string()
             }
         }
+        serde_json::Value::Array(items) => items.iter().map(scalar).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }
 }
@@ -202,6 +209,12 @@ mod tests {
         assert_eq!(
             detail(&serde_json::json!({ "record": { "pid": 42, "exe_path": "C:\\x.exe" } })),
             "record: pid 42"
+        );
+        assert_eq!(
+            detail(&serde_json::json!({
+                "teams": [{ "name": "Axis", "score": 2 }, { "name": "Allies", "score": 1 }]
+            })),
+            "teams: Axis 2, Allies 1"
         );
     }
 

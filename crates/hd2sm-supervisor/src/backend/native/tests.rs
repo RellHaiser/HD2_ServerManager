@@ -22,8 +22,8 @@ pub(crate) struct World {
     players: Vec<wire::Player>,
     /// Every request after `hello`, in order.
     pub(crate) calls: Vec<(String, Value)>,
-    /// Events to push just before the next response.
-    push: Vec<String>,
+    /// Events to push just before the next response, with their parameters.
+    push: Vec<(String, Value)>,
     pub(crate) hellos: u32,
 }
 
@@ -83,8 +83,8 @@ async fn serve(stream: tokio::net::TcpStream, world: Arc<Mutex<World>>) {
             (pushed, response, close)
         };
         let mut out = String::new();
-        for event in pushed {
-            let note = Request::notification(&format!("event.{event}"), json!({}));
+        for (event, params) in pushed {
+            let note = Request::notification(&format!("event.{event}"), params);
             out += &serde_json::to_string(&note).unwrap();
             out.push('\n');
         }
@@ -368,20 +368,54 @@ async fn pushed_events_ask_for_a_fresh_look() {
 
     server.with(|w| {
         w.push = vec![
-            "player_joined".into(),
-            "player_in_game".into(),
-            "chat".into(),
+            ("player_joined".into(), json!({})),
+            (
+                "chat".into(),
+                json!({"name": "Bob", "text": "gg", "team_only": false}),
+            ),
+            ("player_in_game".into(), json!({})),
+            (
+                "chat".into(),
+                json!({"name": "Bob", "text": "gg", "team_only": true}),
+            ),
+            ("chat".into(), json!({"text": "no name"})),
+            (
+                "round_ended".into(),
+                json!({"teams": [{"name": "Axis", "score": 3}, {"name": "Allies", "score": 1}]}),
+            ),
+            ("shutdown".into(), json!({})),
         ];
     });
     ServerBackend::<()>::status(&mut backend, target())
         .await
         .unwrap();
+    let chat = |team_only| BackendEvent::Chat {
+        name: "Bob".into(),
+        text: "gg".into(),
+        team_only,
+    };
     assert_eq!(
         ServerBackend::<()>::take_events(&mut backend),
-        [BackendEvent::PlayersChanged],
-        "once, however many players moved; chat is not acted on"
+        [
+            BackendEvent::PlayersChanged,
+            chat(false),
+            chat(true),
+            BackendEvent::RoundEnded {
+                teams: vec![
+                    hd2sm_core::management::Team {
+                        name: "Axis".into(),
+                        score: 3
+                    },
+                    hd2sm_core::management::Team {
+                        name: "Allies".into(),
+                        score: 1
+                    },
+                ]
+            },
+        ],
+        "one fresh look however many players moved; every chat line, unreadable ones dropped"
     );
-    server.with(|w| w.push = vec!["map_changed".into()]);
+    server.with(|w| w.push = vec![("map_changed".into(), json!({}))]);
     ServerBackend::<()>::players(&mut backend, None).await;
     assert_eq!(
         ServerBackend::<()>::take_events(&mut backend),
