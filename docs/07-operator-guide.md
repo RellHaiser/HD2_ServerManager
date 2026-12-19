@@ -432,8 +432,19 @@ in `/etc/hosts`, and:
 - **the firewall**: ufw on Linux, pf on FreeBSD, for each server's UDP ports and the sites' TCP ports
   (reading their rules needs root); firewalld and ipfw are named but not read;
 - **the base installs**: that hd2sm's account can read them (instances are built from them as that
-  account), and whether instances can be hard links;
+  account), and whether instances get hard links to their files or copies (below);
 - **each server**: its instance, game folder, `HD2DS_Port`, map list, profile and ports.
+
+**Hard links or copies.** An instance links only a base file that nobody may write: a link to a writable
+file would let a server change the base install, and every other instance, through it. Writable files
+are copied instead, which works but takes the space of a whole copy. So keep a base install read-only:
+- on FreeBSD, owned by root and read-only (`chown -R root:wheel <folder>`, then
+  `chmod -R a-w,a+rX <folder>`): hd2sm links its files, and no server can make them writable again;
+- on Linux, most systems turn on `fs.protected_hardlinks`, which lets an account link only files it owns.
+  A base owned by root is then copied into each instance (the safer choice), and one owned by hd2sm's
+  account and read-only is linked (a server could make those files writable again).
+
+Then rebuild the servers' instances (`hd2sm instance build <server>`). Doctor says which applies.
 
 From the command line it only reads the database (it never makes, updates or writes it, so it is safe to
 run as root); the admin site's Doctor page has the same checks. `hd2sm autostart` is for Windows only.

@@ -60,6 +60,15 @@ impl ServiceOs {
         }
     }
 
+    /// root and its group, as `chown` takes them.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn root_group(self) -> &'static str {
+        match self {
+            Self::Linux => "root:root",
+            Self::FreeBsd => "root:wheel",
+        }
+    }
+
     /// Where the service file is installed.
     pub fn installed_path(self) -> &'static str {
         match self {
@@ -878,18 +887,30 @@ pub fn base_checks(settings: &Settings, bases: &[(String, PathBuf)]) -> Vec<Chec
     let Ok(Some(account)) = Account::lookup(&service.account) else {
         return Vec::new();
     };
+    let protected_hardlinks = std::fs::read_to_string("/proc/sys/fs/protected_hardlinks")
+        .is_ok_and(|value| value.trim() == "1");
     bases
         .iter()
-        .map(|(name, folder)| {
+        .flat_map(|(name, folder)| {
             let title = format!("{name} readable");
             match blocked(folder, Some(&account), Need::Run) {
-                None => Check::new(
-                    "hd2sm",
-                    &title,
-                    Status::Ok,
-                    format!("{} can read {}", account.name, folder.display()),
-                ),
-                Some(found) => Check::new(
+                None => vec![
+                    Check::new(
+                        "hd2sm",
+                        &title,
+                        Status::Ok,
+                        format!("{} can read {}", account.name, folder.display()),
+                    ),
+                    link_check(&LinkInputs {
+                        name,
+                        folder,
+                        account: &account.name,
+                        files: count_base_files(folder, account.uid),
+                        protected_hardlinks,
+                        root_group: ServiceOs::current().map_or("root", ServiceOs::root_group),
+                    }),
+                ],
+                Some(found) => vec![Check::new(
                     "hd2sm",
                     &title,
                     Status::Problem,
@@ -903,10 +924,146 @@ pub fn base_checks(settings: &Settings, bases: &[(String, PathBuf)]) -> Vec<Chec
                     "move it to a folder every account may enter (such as /usr/local/hd2sm/games), then \
                      as {0}: hd2sm base remove {name}; hd2sm base add {name} <new folder>",
                     account.name
-                )),
+                ))],
             }
         })
         .collect()
+}
+
+/// A base install's files, as hard links see them: instances link only read-only files (a link to a
+/// writable one would let a server change the base, and every instance, through it), and Linux with
+/// `fs.protected_hardlinks` lets an account link only files it owns.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BaseFiles {
+    pub total: usize,
+    /// Files with any write bit.
+    pub writable: usize,
+    /// Read-only files that hd2sm's account owns (it could make them writable again).
+    pub own: usize,
+    /// Read-only files that another account owns.
+    pub others: usize,
+}
+
+/// Counts the files under `folder` (links not followed) for [`link_check`].
+#[cfg(unix)]
+fn count_base_files(folder: &Path, uid: u32) -> BaseFiles {
+    use std::os::unix::fs::MetadataExt;
+
+    fn walk(path: &Path, uid: u32, files: &mut BaseFiles) {
+        let Ok(metadata) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        if metadata.is_dir() {
+            for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+                walk(&entry.path(), uid, files);
+            }
+        } else if metadata.is_file() {
+            files.total += 1;
+            if metadata.mode() & 0o222 != 0 {
+                files.writable += 1;
+            } else if metadata.uid() == uid {
+                files.own += 1;
+            } else {
+                files.others += 1;
+            }
+        }
+    }
+    let mut files = BaseFiles::default();
+    walk(folder, uid, &mut files);
+    files
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+pub struct LinkInputs<'a> {
+    pub name: &'a str,
+    pub folder: &'a Path,
+    pub account: &'a str,
+    pub files: BaseFiles,
+    /// Linux's `fs.protected_hardlinks` is on.
+    pub protected_hardlinks: bool,
+    /// `root` and its group, for the `chown` in a fix.
+    pub root_group: &'a str,
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+/// Whether instances built from a base install get hard links to its files or copies of them.
+pub fn link_check(inputs: &LinkInputs<'_>) -> Check {
+    let LinkInputs {
+        name,
+        folder,
+        account,
+        files,
+        protected_hardlinks,
+        root_group,
+    } = *inputs;
+    let title = format!("{name} links");
+    let path = shell_quote(&folder.display().to_string());
+    let read_only = format!("chmod -R a-w,a+rX {path}");
+    let rebuild =
+        "then rebuild its servers' instances (hd2sm instance build <server>, as hd2sm's account)";
+    if files.writable > 0 {
+        let check = Check::new(
+            "hd2sm",
+            &title,
+            Status::Warning,
+            format!(
+                "{} of its {} files can be written, so instances get copies of them: hd2sm links only \
+                 read-only files, so that a server cannot change the base install through a link",
+                files.writable, files.total
+            ),
+        );
+        return check.fix(if protected_hardlinks {
+            format!(
+                "as root: {read_only} && chown -R {account} {path} (Linux's fs.protected_hardlinks lets \
+                 hd2sm link only its own files); {rebuild}. Or leave them copies"
+            )
+        } else {
+            format!("as root: chown -R {root_group} {path} && {read_only}; {rebuild}")
+        });
+    }
+    if protected_hardlinks && files.others > 0 {
+        return Check::new(
+            "hd2sm",
+            &title,
+            Status::Warning,
+            format!(
+                "{} of its {} files are not {account}'s, and Linux (fs.protected_hardlinks) lets an \
+                 account link only its own files: instances get copies of them",
+                files.others, files.total
+            ),
+        )
+        .fix(format!(
+            "leave them copies (safer: no server can change them), or as root: chown -R {account} \
+             {path}; {rebuild}"
+        ));
+    }
+    if files.own > 0 && !protected_hardlinks {
+        return Check::new(
+            "hd2sm",
+            &title,
+            Status::Warning,
+            format!(
+                "hard links, but {} of its files are {account}'s: a server, running as {account}, could \
+                 make them writable again and change every instance through its links",
+                files.own
+            ),
+        )
+        .fix(format!("as root: chown -R {root_group} {path}"));
+    }
+    Check::new(
+        "hd2sm",
+        &title,
+        Status::Ok,
+        if files.own > 0 {
+            format!(
+                "hard links: its files are read-only and {account}'s (Linux links only an account's own \
+                 files)"
+            )
+        } else {
+            format!("hard links: its files are read-only and not {account}'s")
+        },
+    )
 }
 
 /// Whether the service starts with the system: `systemctl is-enabled`, or `sysrc` for `hd2sm_enable`.
@@ -984,6 +1141,60 @@ fn service_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instances_link_only_read_only_files_hd2sm_may_link() {
+        let check = |files: BaseFiles, protected_hardlinks: bool| {
+            link_check(&LinkInputs {
+                name: "default",
+                folder: Path::new("/usr/local/HD2"),
+                account: "hd2sm",
+                files,
+                protected_hardlinks,
+                root_group: "root:wheel",
+            })
+        };
+        let files = |writable, own, others| BaseFiles {
+            total: writable + own + others,
+            writable,
+            own,
+            others,
+        };
+
+        let writable = check(files(589, 0, 0), false);
+        assert_eq!(writable.status, Status::Warning);
+        assert!(
+            writable
+                .detail
+                .starts_with("589 of its 589 files can be written"),
+            "{}",
+            writable.detail
+        );
+        assert!(
+            writable.fix.as_deref().unwrap().starts_with(
+                "as root: chown -R root:wheel /usr/local/HD2 && chmod -R a-w,a+rX /usr/local/HD2;"
+            ),
+            "{:?}",
+            writable.fix
+        );
+        let on_linux = check(files(1, 0, 588), true);
+        assert!(
+            on_linux
+                .fix
+                .unwrap()
+                .contains("chown -R hd2sm /usr/local/HD2")
+        );
+
+        let theirs = check(files(0, 0, 589), true);
+        assert_eq!(theirs.status, Status::Warning);
+        assert!(theirs.detail.contains("fs.protected_hardlinks"));
+        assert_eq!(check(files(0, 0, 589), false).status, Status::Ok);
+
+        let own = check(files(0, 589, 0), false);
+        assert_eq!(own.status, Status::Warning);
+        assert!(own.detail.contains("could make them writable again"));
+        assert_eq!(check(files(0, 589, 0), true).status, Status::Ok);
+    }
 
     fn service() -> Service {
         Service {

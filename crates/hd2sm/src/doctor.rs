@@ -262,7 +262,7 @@ impl HostDoctor {
                     &name,
                     Status::Ok,
                     format!(
-                        "hard links: {root} is on the same {}volume",
+                        "hard links possible: {root} is on the same {}volume",
                         from.file_system.map(|fs| format!("{fs} ")).unwrap_or_default()
                     ),
                 ),
