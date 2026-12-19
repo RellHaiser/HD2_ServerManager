@@ -1,8 +1,8 @@
-//! The host `hd2sm run` starts and finds the game servers with: `WinHost` on Windows.
+//! The host `hd2sm run` starts and finds the game servers with: `WinHost` on Windows, `UnixHost` on Linux,
+//! FreeBSD and macOS (the port's server only).
 //!
-//! There is no host for other systems yet, so there `run` stops with an error. [`NoHost`] stands in for
-//! one so that the rest of `run` (the daemon, the control API, the background tasks) is built, linted
-//! and tested on every system, ready for a Unix host to take its place here.
+//! [`NoHost`] stands in on any other system so that the rest of `run` is still built there; `run` stops
+//! with an error.
 
 use std::sync::Arc;
 
@@ -16,19 +16,29 @@ pub fn host(profiles: ExeProfiles) -> anyhow::Result<Arc<Host>> {
     Ok(Arc::new(hd2sm_win::WinHost::new(profiles)))
 }
 
-#[cfg(not(windows))]
+/// The official servers are Windows programs: the profiles' builds never run here, and a build that
+/// is not one of them is tried as a server that speaks the management protocol (`AutoBackend`).
+#[cfg(unix)]
+pub type Host = hd2sm_unix::UnixHost;
+
+#[cfg(unix)]
+pub fn host(_profiles: ExeProfiles) -> anyhow::Result<Arc<Host>> {
+    Ok(Arc::new(hd2sm_unix::UnixHost::new()))
+}
+
+#[cfg(not(any(windows, unix)))]
 pub type Host = NoHost;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub fn host(_profiles: ExeProfiles) -> anyhow::Result<Arc<Host>> {
-    anyhow::bail!("hd2sm run needs Windows: the game servers are Windows programs")
+    anyhow::bail!("hd2sm run has no way to start game servers on this system")
 }
 
 /// No host: it cannot be made, so none of its methods can be called.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 pub enum NoHost {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, unix)))]
 mod no_host {
     use hd2sm_core::console::ConsoleLine;
     use hd2sm_core::host::{

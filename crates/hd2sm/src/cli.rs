@@ -214,9 +214,9 @@ pub enum BaseCommand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ExeArg {
-    /// HD2DS_SabreSquadron.exe
+    /// Sabre Squadron's server: HD2DS_SabreSquadron.exe (on Linux and FreeBSD the port's HD2DS_Port)
     Sabre,
-    /// HD2DS.exe
+    /// HD2DS.exe (Windows only)
     Hd2,
 }
 

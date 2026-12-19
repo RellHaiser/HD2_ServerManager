@@ -32,8 +32,8 @@ tools; it is a new implementation, written in Rust.
 Download the archive for your system from the repository's [Releases](../../releases) page and follow
 the [operator guide](docs/07-operator-guide.md) (also in the archive as `OPERATOR-GUIDE.md`). Each release
 has 64-bit Windows (`windows-x64`, a zip), Linux (`linux-x64`, `linux-arm64`) and FreeBSD (`freebsd-x64`)
-archives, the platforms the port's 64-bit build has packages for; on Linux and FreeBSD hd2sm does not run
-game servers yet, only `setup` and `doctor` for its system service. In short, on Windows:
+archives, the platforms the port's 64-bit build has packages for. On Linux and FreeBSD hd2sm runs the
+port's dedicated server, as a system service (see the operator guide). In short, on Windows:
 
 ```bash
 hd2sm setup

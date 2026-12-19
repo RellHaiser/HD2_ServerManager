@@ -200,6 +200,14 @@ fn place(source: &Path, target: &Path, placement: Placement) -> io::Result<bool>
         .create_new(true)
         .open(target)?;
     io::copy(&mut from, &mut to)?;
+    // Off Windows a new file has no execute bits: the copy takes the source's mode (the port's server and
+    // its libraries must stay runnable), writable for the owner like any copy.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = from.metadata()?.permissions().mode() & 0o777;
+        to.set_permissions(fs::Permissions::from_mode(mode | 0o200))?;
+    }
     Ok(false)
 }
 
@@ -622,5 +630,24 @@ mod tests {
             join(Path::new("root"), "maps/Alps3.dta"),
             Path::new("root").join("maps").join("Alps3.dta")
         );
+    }
+
+    /// A copy (a writable source, or a volume without links) stays runnable: the port's server is a file
+    /// with execute bits.
+    #[cfg(unix)]
+    #[test]
+    fn copies_keep_the_execute_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("HD2DS_Port");
+        fs::write(&source, b"\x7fELF").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).unwrap();
+        let target = dir.path().join("copy");
+        assert!(
+            !place(&source, &target, Placement::Link).unwrap(),
+            "writable: copied"
+        );
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o750);
     }
 }

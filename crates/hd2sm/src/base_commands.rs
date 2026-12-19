@@ -16,7 +16,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use hd2sm_core::instance::{BaseInstall, ExeFound, FileEntry, drift, exe_kind_of};
-use hd2sm_core::model::Actor;
+use hd2sm_core::model::{Actor, ExeKind};
 use hd2sm_store::{NewAudit, Store};
 use hd2sm_win::ExeProfiles;
 use hd2sm_win::exe_profile::parse_hex;
@@ -41,8 +41,10 @@ pub async fn run(settings: &Settings, store: &Store, command: BaseCommand) -> an
             let exes = exes(settings, &scan.files)?;
             if exes.is_empty() {
                 bail!(
-                    "{} has no HD2DS_SabreSquadron.exe or HD2DS.exe at its top level",
-                    folder.display()
+                    "{} has no {} or {} at its top level",
+                    folder.display(),
+                    ExeKind::SabreSquadron.exe_file_name(),
+                    ExeKind::Hd2.exe_file_name()
                 );
             }
             let protected = if no_protect {
@@ -183,14 +185,20 @@ pub fn describe(base: &BaseInstall) -> String {
         if base.protected { ", protected" } else { "" },
         crate::commands::local(base.scanned_at)
     );
+    // An official build hd2sm has no profile for, or a server that speaks the management protocol (the
+    // port's, and off Windows the only one).
+    const UNKNOWN_BUILD: &str = if cfg!(windows) {
+        "build not recognised (player IPs need an exe profile, unless it is the port's server)"
+    } else {
+        "the port's server, managed over its management protocol"
+    };
     for exe in &base.exes {
         out.push_str(&format!(
             "  {}: {}\n",
             exe.file,
-            exe.build.as_deref().map_or(
-                "build not recognised (player IPs need an exe profile)".to_owned(),
-                |b| { format!("build {b}") }
-            )
+            exe.build
+                .as_deref()
+                .map_or(UNKNOWN_BUILD.to_owned(), |b| { format!("build {b}") })
         ));
     }
     out

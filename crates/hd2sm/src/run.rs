@@ -1,4 +1,4 @@
-//! `hd2sm run`: supervise the stored servers with the host (`crate::host`: Windows only for now), and
+//! `hd2sm run`: supervise the stored servers with the host (`crate::host`: Windows, Linux, FreeBSD), and
 //! serve the loopback control API and the admin site (HTTPS) until Ctrl+C. Stopping hd2sm leaves the game
 //! servers running; the next `hd2sm run` takes them over.
 
@@ -122,7 +122,7 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
     std::fs::create_dir_all(&settings.data_dir)
         .with_context(|| format!("cannot create {}", settings.data_dir.display()))?;
     let _lock = app::RunLock::acquire(&settings)?;
-    let sealer = app::sealer()?;
+    let sealer = app::sealer(&settings)?;
     let store = app::open_store(&settings).await?;
     match hd2sm_web::mods::protect(&settings.mods_dir, &store).await {
         Ok(0) => {}
@@ -463,10 +463,15 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
             Ok(Err(error)) => Err(anyhow::Error::from(error).context(format!("the {name} failed"))),
             Err(error) => Err(anyhow::Error::from(error).context(format!("the {name} stopped"))),
         };
-    // Until Ctrl+C or `hd2sm stop`, or until a listener ends on its own (an error).
+    // Until Ctrl+C (SIGINT) or SIGTERM or `hd2sm stop`, or until a listener ends on its own (an error).
     let result = tokio::select! {
         _ = tokio::signal::ctrl_c() => {
             tracing::info!("Ctrl+C: stopping");
+            let _ = stop.send(true);
+            finished("admin site", admin_server.await).and(finished("control API", api_server.await))
+        }
+        () = terminated() => {
+            tracing::info!("SIGTERM: stopping");
             let _ = stop.send(true);
             finished("admin site", admin_server.await).and(finished("control API", api_server.await))
         }
@@ -494,4 +499,24 @@ async fn run_logged(settings: Settings) -> anyhow::Result<()> {
     tracing::info!("stopping supervision; the game servers keep running");
     daemon.shutdown().await;
     result
+}
+
+/// When the process is told to end with SIGTERM, as FreeBSD's `service hd2sm stop` and `kill` do (systemd
+/// sends SIGINT, which is Ctrl+C's). Never on Windows.
+async fn terminated() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(error) => {
+                tracing::warn!("cannot watch for SIGTERM: {error}");
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    std::future::pending::<()>().await;
 }
