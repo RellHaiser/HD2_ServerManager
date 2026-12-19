@@ -29,3 +29,7 @@ pub use sealer::{KEY_FILE, KeyFileSealer};
 /// The file the port's server writes its console to, in its game folder (`UnixHost`). Made anew at each
 /// launch.
 pub const CONSOLE_LOG: &str = "hd2sm_console.log";
+
+/// The named pipe the port's server reads its console from, in its game folder (`UnixHost`, Unix only).
+/// Made anew at each launch, for hd2sm's account alone.
+pub const CONSOLE_FIFO: &str = "hd2sm_console.fifo";
