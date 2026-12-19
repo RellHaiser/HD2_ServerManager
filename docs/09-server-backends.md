@@ -240,8 +240,8 @@ stops `hd2sm run` as Ctrl+C does.
 2. **Try an unknown official build for real**: a patched `HD2DS*.exe` without a profile, started with
    the extra switches, to see it ignore them and fall back as described above.
 3. **`hd2sm setup --apply` on Linux and FreeBSD with a real install**: the account, folders, service,
-   `/etc/hosts` and ufw steps are written and their plan was tried on Linux and FreeBSD, but they have
-   not yet been applied as root.
+   `/etc/hosts` and ufw steps were applied on FreeBSD (an existing install: the rc.d script replaced and
+   the service started), but not yet on Linux, nor from a machine with no account or folders yet.
 4. **Server-side bans** once the port's server has them, and a page that greys out what a server's
    backend cannot do (its capabilities are in its snapshot now).
 
