@@ -164,6 +164,25 @@ What it showed and what to know:
   start script sets `autorestart 0`.
 - Not tried: players (joins, `in_game`, kicks, bans, chat events), which need a game client.
 
+### On FreeBSD
+
+The same test, and `hd2sm run` end to end, on FreeBSD 14.5 with the port's server built from `devel64`
+at `4dde68c3` (2026-12-18; a build from before the management protocol takes `-rpc …` as part of the
+start script's file name): hosting after 3 s, status, the token, chat, next map, a takeover by a second
+supervisor, and a stop by `server.quit`. With `hd2sm run`: a base install, a built instance, the server
+running 3 s after the start, SIGTERM leaving it running, a second `run` refused by the lock, the next
+`run` taking it over within a second, and `hd2sm server stop`. The server holds none of hd2sm's files or
+sockets (`procstat fds`): only its input pipe, the console log, the archives and its own sockets.
+
+What it showed:
+
+- **Line ends.** The port's server off Windows keeps a CR as part of each script line (`style
+  objectives\r` is an unknown command, `mapname Africa1\r` no map), so start scripts end their lines with
+  LF there (`script::LINE_END`); Windows keeps CRLF. A `ServerConfigs` file with CRLF is misread the same
+  way by the port's server on its own.
+- **Copies.** An instance file that is copied rather than linked (a writable base install, a mod, a volume
+  without links) is made with the source's mode bits, so `HD2DS_Port` and its libraries stay runnable.
+
 ## UnixHost
 
 `crates/hd2sm-unix` (no `unsafe`: the standard library and `sysinfo`), what `hd2sm run` uses off Windows,

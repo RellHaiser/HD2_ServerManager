@@ -185,14 +185,20 @@ pub fn describe(base: &BaseInstall) -> String {
         if base.protected { ", protected" } else { "" },
         crate::commands::local(base.scanned_at)
     );
+    // An official build hd2sm has no profile for, or a server that speaks the management protocol (the
+    // port's, and off Windows the only one).
+    const UNKNOWN_BUILD: &str = if cfg!(windows) {
+        "build not recognised (player IPs need an exe profile, unless it is the port's server)"
+    } else {
+        "the port's server, managed over its management protocol"
+    };
     for exe in &base.exes {
         out.push_str(&format!(
             "  {}: {}\n",
             exe.file,
-            exe.build.as_deref().map_or(
-                "build not recognised (player IPs need an exe profile)".to_owned(),
-                |b| { format!("build {b}") }
-            )
+            exe.build
+                .as_deref()
+                .map_or(UNKNOWN_BUILD.to_owned(), |b| { format!("build {b}") })
         ));
     }
     out
