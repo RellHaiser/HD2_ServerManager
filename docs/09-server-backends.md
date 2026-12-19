@@ -182,6 +182,13 @@ What it showed:
   way by the port's server on its own.
 - **Copies.** An instance file that is copied rather than linked (a writable base install, a mod, a volume
   without links) is made with the source's mode bits, so `HD2DS_Port` and its libraries stay runnable.
+- **The service's account.** Installed as `hd2sm setup` directed, from a release unpacked in `/root` (mode
+  750 on FreeBSD), the rc.d service never started: its account could not enter `/root`, and `daemon -f`
+  sent the error to `/dev/null`, so `daemon` restarted it every 10 s without a word. A database opened by
+  a command run as root was root's too. Now setup and doctor say what stops the account
+  (`hd2sm_unix::access`), the rc.d script sends hd2sm's output to syslog (`daemon -S -T hd2sm`), and
+  commands run as root are refused once the data folder is the account's, with the `su`/`runuser` line
+  to type instead.
 
 ## UnixHost
 

@@ -366,11 +366,15 @@ sha256sum -c hd2sm-0.3.0-linux-x64.tar.gz.sha256
 tar -xzf hd2sm-0.3.0-linux-x64.tar.gz
 ```
 
+Unpack it where every account may enter, such as `/usr/local/hd2sm`: not in `/root` or a private home
+folder, which hd2sm's account cannot reach, so the service could not start. Then, from there:
+
 ```bash
 hd2sm setup
 ```
 
-It writes the service file into the data folder's `setup` folder and prints the steps, to run as root:
+It writes the service file into the data folder's `setup` folder and prints the steps, to run as root.
+If hd2sm's account could not reach hd2sm, its config file or its folders, it says so first.
 
 1. **An account** for hd2sm, not root: `hd2sm` unless `[setup] account` names another.
 2. **Its folders** (data, instances, mods), owned by that account and closed to others (mode 700). The
@@ -384,18 +388,27 @@ It writes the service file into the data folder's `setup` folder and prints the 
 4. **The firewall**: each server's four UDP ports and the sites' TCP ports when they listen beyond this
    computer, with an example for ufw or pf.
 5. **The GameSpy names** for `/etc/hosts`, when `[setup] gamespy_host` is set.
+6. **hd2sm's other commands** (`server`, `user`, `base`, `backup` and the rest) run as hd2sm's account,
+   so what they write stays its own: `runuser -u hd2sm -- <command>` on Linux, `su -m hd2sm -c
+   '<command>'` on FreeBSD. As root they are refused once the data folder is the account's, with the
+   command to type instead; `setup`, `doctor` and `stop` run as root too.
 
 How the service behaves:
 - it runs `hd2sm --config <file> run` with the paths of the hd2sm that wrote it, so run `hd2sm setup`
   from the installed copy. Paths with spaces are refused;
 - it is started again 10 s after a failure (systemd's `Restart=on-failure`, FreeBSD's `daemon -r`);
+- what hd2sm prints, such as why it could not start, goes to the journal on Linux (`journalctl -u hd2sm`)
+  and to syslog on FreeBSD (`/var/log/messages`, tagged `hd2sm`); its own log is the daily files in the
+  data folder's `logs`;
 - stopping it stops hd2sm only: the game servers keep running, and the next start takes them over
   (systemd's `KillMode=process`);
 - files are made private to the account (umask 077).
 
-`hd2sm doctor` checks that the service file is installed, runs this hd2sm and is enabled. It also checks
-the data folder, the key for stored passwords, the admin site's certificate and the GameSpy names in
-`/etc/hosts`. The firewall and the servers are not checked there (doctor leaves the database alone, as it
+`hd2sm doctor` checks that the service file is installed, runs this hd2sm and is enabled, and that
+hd2sm's account exists, can run hd2sm, read its config file and write in its folders and what is in them
+(a file root made there, such as a database from a command run as root, shuts the service out). It also
+checks the data folder, the key for stored passwords, the admin site's certificate and the GameSpy names
+in `/etc/hosts`. The firewall and the servers are not checked there (doctor leaves the database alone, as it
 is often run as root). `hd2sm autostart` is for Windows only.
 
 **The game servers.** Only the port's server runs here, and only for Sabre Squadron (`--exe sabre`, the
