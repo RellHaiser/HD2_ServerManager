@@ -29,8 +29,11 @@ tools; it is a new implementation, written in Rust.
 
 ## Getting it
 
-Download the zip from the repository's [Releases](../../releases) page and follow
-the [operator guide](docs/07-operator-guide.md) (also in the zip as `OPERATOR-GUIDE.md`). In short:
+Download the archive for your system from the repository's [Releases](../../releases) page and follow
+the [operator guide](docs/07-operator-guide.md) (also in the archive as `OPERATOR-GUIDE.md`). Each release
+has 64-bit Windows (`windows-x64`, a zip), Linux (`linux-x64`, `linux-arm64`) and FreeBSD (`freebsd-x64`)
+archives, the platforms the port's 64-bit build has packages for; on Linux and FreeBSD hd2sm does not run
+game servers yet, only `setup` and `doctor` for its system service. In short, on Windows:
 
 ```bash
 hd2sm setup
@@ -102,15 +105,19 @@ cargo fmt --all --check
 cargo deny check
 ```
 
-CI (`.github/workflows/ci.yml`) runs these on Windows and Linux; `cargo deny` needs `cargo install
-cargo-deny` locally. To build the zip yourself:
+CI (`.github/workflows/ci.yml`) runs these on Windows, Linux (x86-64 and ARM64) and FreeBSD; `cargo
+deny` needs `cargo install cargo-deny` locally. `.github/workflows/package.yml` builds every release
+archive (run it from the Actions tab for any branch), and `release.yml` publishes them for a `v*` tag. To
+build this computer's archive yourself (`--platform` is `windows-x64`, `linux-x64`, `linux-arm64` or
+`freebsd-x64`; it goes into `dist`; on Linux and FreeBSD set `CARGO_PROFILE_RELEASE_STRIP=debuginfo` for
+the build, as the workflow does):
 
 ```bash
 cargo build --release --locked -p hd2sm
 ```
 
 ```bash
-python tools/release/package.py
+python tools/release/package.py --platform windows-x64
 ```
 
 hd2sm is a reimplementation: no code is copied from spectre (GPL-3.0) or ServerManager. The working rules

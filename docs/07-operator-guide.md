@@ -47,8 +47,10 @@ PowerShell window in hd2sm's folder.
 
 ## 2. Install
 
-1. Download `hd2sm-<version>-windows-x64.zip` from the release page. Check its SHA-256 against the
-   release notes or the `.sha256` file:
+1. Download `hd2sm-<version>-windows-x64.zip` from the release page. (The release also has archives for
+   Linux and FreeBSD, `hd2sm-<version>-linux-x64.tar.gz`, `-linux-arm64.tar.gz` and
+   `-freebsd-x64.tar.gz`; see [Linux and FreeBSD](#linux-and-freebsd-a-system-service).) Check its
+   SHA-256 against the release notes or the `.sha256` file:
 
    ```bash
    certutil -hashfile hd2sm-0.1.0-windows-x64.zip SHA256
@@ -363,6 +365,15 @@ hd2sm does not manage game servers on Linux or FreeBSD yet: `hd2sm run` refuses 
 `hd2sm doctor` says so. The port's dedicated server runs on both systems and uses stdin and stdout for its
 console, so no desktop session is needed there: hd2sm will run as a system service, from boot, as an
 account of its own. `hd2sm setup` already prepares that; it changes nothing on the system itself.
+
+Each release has an archive for each: `hd2sm-<version>-linux-x64.tar.gz` (built on Ubuntu 24.04, so glibc
+2.39 or later), `-linux-arm64.tar.gz` and `-freebsd-x64.tar.gz` (FreeBSD 14 or later). They hold `hd2sm`
+and the same files as the zip, without `hd2smw.exe`. Check and unpack one with, for example:
+
+```bash
+sha256sum -c hd2sm-0.3.0-linux-x64.tar.gz.sha256
+tar -xzf hd2sm-0.3.0-linux-x64.tar.gz
+```
 
 ```bash
 hd2sm setup
