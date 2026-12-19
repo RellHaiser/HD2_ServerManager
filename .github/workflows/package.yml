@@ -1,0 +1,111 @@
+name: Package
+
+# Tests, builds and packages hd2sm for each platform the port's 64-bit build (HD2_SabreSquadron's
+# `devel64`) has packages for, with tools/release/package.py, and uploads each archive (with its .sha256)
+# as an artifact named hd2sm-<platform>:
+#
+# - windows-x64 (zip), linux-x64 and linux-arm64 (tar.gz), on GitHub's runners;
+# - freebsd-x64 (tar.gz), built and tested in a FreeBSD 14 VM and packaged on the Linux runner.
+#
+# release.yml runs it for a tag and publishes what it uploads; run it from the Actions tab (Run workflow)
+# to get the archives of any branch.
+#
+# Off Windows the release profile's line tables would be in the program itself (134 MB on Linux instead of
+# 32): they are stripped there (CARGO_PROFILE_RELEASE_STRIP=debuginfo), keeping the symbols. On Windows
+# they go to the PDB, which the zip leaves out.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # On a tag, package.py checks it against the workspace version.
+  TAG_ARG: ${{ github.ref_type == 'tag' && format('--tag {0}', github.ref_name) || '' }}
+
+jobs:
+  native:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            strip: none
+          - platform: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            strip: debuginfo
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            strip: debuginfo
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p hd2sm --target ${{ matrix.target }}
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.strip }}
+      - name: Package
+        shell: bash
+        run: python tools/release/package.py --platform ${{ matrix.platform }} --out dist $TAG_ARG
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hd2sm-${{ matrix.platform }}
+          path: |
+            dist/hd2sm-*.zip
+            dist/hd2sm-*.tar.gz
+            dist/hd2sm-*.sha256
+          if-no-files-found: error
+
+  freebsd:
+    name: freebsd-x64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      # Built on the oldest supported 14.x, so that it runs on every later 14 and on 15. The target folder
+      # and rustup stay outside the workspace, which is copied back: only the program comes back with it.
+      # Tested as an ordinary account, not root (see ci.yml).
+      - name: Test and build in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          prepare: pkg install -y curl
+          run: |
+            set -e
+            pw useradd ci -m -s /bin/sh
+            chown -R ci .
+            su ci -c 'sh -e' <<'SCRIPT'
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            . "$HOME/.cargo/env"
+            export CARGO_TARGET_DIR="$HOME/target"
+            cargo test --workspace --locked
+            CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked -p hd2sm
+            mkdir -p freebsd-build
+            cp "$HOME/target/release/hd2sm" freebsd-build/
+            SCRIPT
+      # The notices come from `cargo metadata` for the FreeBSD target, which any host can read.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Package
+        run: python tools/release/package.py --platform freebsd-x64 --target-dir freebsd-build --out dist $TAG_ARG
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hd2sm-freebsd-x64
+          path: |
+            dist/hd2sm-*.tar.gz
+            dist/hd2sm-*.sha256
+          if-no-files-found: error

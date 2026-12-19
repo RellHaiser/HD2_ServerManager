@@ -1,36 +1,80 @@
 name: Release
 
-# On a version tag (`v0.1.0`, matching `[workspace.package] version`): test, build, package the zip with
-# tools/release/package.py and attach it to a GitHub release (docs/02-plan.md, step 6k).
+# On a version tag (`v0.1.0`, matching `[workspace.package] version`): test, build and package hd2sm for
+# 64-bit Windows, Linux (x86-64 and ARM64) and FreeBSD with package.yml (tools/release/package.py), then
+# attach every archive and its .sha256 to a GitHub release (docs/02-plan.md, step 6k). Every platform
+# must build: a release goes out with all of them or not at all.
+#
+# Run it by pushing a tag, or from the Actions tab (Run workflow) with the tag chosen as the ref. Running it
+# again for the same tag replaces that release's archives and leaves its text alone.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: windows-latest
+  check:
+    name: Tag matches the version
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p hd2sm
-      - name: Package
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check
         env:
+          REF_TYPE: ${{ github.ref_type }}
           TAG: ${{ github.ref_name }}
-        shell: bash
-        run: python tools/release/package.py --target-dir target/release --out dist --tag "$TAG"
-      - name: Publish
-        env:
-          TAG: ${{ github.ref_name }}
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: >-
-          gh release create "$TAG"
-          dist/*.zip dist/*.zip.sha256
-          --title "hd2sm $TAG"
-          --notes-file dist/RELEASE-NOTES.md
-          --verify-tag
+        run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::error::Run this workflow on a tag (choose it as the ref), not on $TAG."
+            exit 1
+          fi
+          python tools/release/package.py --check-tag "$TAG"
+
+  package:
+    name: Package
+    needs: check
+    uses: ./.github/workflows/package.yml
+    permissions:
+      contents: read
+
+  release:
+    name: Publish
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download the archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: hd2sm-*
+          path: dist
+          merge-multiple: true
+      - name: Release notes
+        run: python tools/release/package.py --notes-only --out dist
+      - name: Create the release, or replace its archives
+        run: |
+          ls -l dist
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip dist/*.tar.gz dist/*.sha256 --clobber
+          else
+            gh release create "$TAG" dist/*.zip dist/*.tar.gz dist/*.sha256 \
+              --title "hd2sm $TAG" --notes-file dist/RELEASE-NOTES.md --verify-tag
+          fi
