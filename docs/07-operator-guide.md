@@ -361,10 +361,9 @@ disconnect instead of signing out.
 
 ### Linux and FreeBSD: a system service
 
-hd2sm does not manage game servers on Linux or FreeBSD yet: `hd2sm run` refuses to start there, and
-`hd2sm doctor` says so. The port's dedicated server runs on both systems and uses stdin and stdout for its
-console, so no desktop session is needed there: hd2sm will run as a system service, from boot, as an
-account of its own. `hd2sm setup` already prepares that; it changes nothing on the system itself.
+On Linux and FreeBSD hd2sm runs the port's dedicated server, which uses stdin and stdout for its console,
+so no desktop session is needed: hd2sm runs as a system service, from boot, as an account of its own.
+`hd2sm setup` prepares that; it changes nothing on the system itself.
 
 Each release has an archive for each: `hd2sm-<version>-linux-x64.tar.gz` (built on Ubuntu 24.04, so glibc
 2.39 or later), `-linux-arm64.tar.gz` and `-freebsd-x64.tar.gz` (FreeBSD 14 or later). They hold `hd2sm`
@@ -403,8 +402,33 @@ How the service behaves:
 - files are made private to the account (umask 077).
 
 `hd2sm doctor` checks that the service file is installed, runs this hd2sm and is enabled. It also checks
-the data folder, the admin site's certificate and the GameSpy names in `/etc/hosts`. The firewall is not
-checked there. `hd2sm autostart` is for Windows only.
+the data folder, the key for stored passwords, the admin site's certificate and the GameSpy names in
+`/etc/hosts`. The firewall and the servers are not checked there (doctor leaves the database alone, as it
+is often run as root). `hd2sm autostart` is for Windows only.
+
+**The game servers.** Only the port's server runs here, and only for Sabre Squadron (`--exe sabre`, the
+default):
+- **A base install** is a game folder with the port's server package copied in: `HD2DS_Port`,
+  `libls3drf.so` and `librw_data.so`, beside the game's `.dta` archives (real files, not symbolic links),
+  `Maps`, `Missions` and `mpmaplist.txt`. `hd2sm base add` knows it by `HD2DS_Port`; instances are built
+  from it with hard links, as on Windows.
+- **Started** in its game folder with hd2sm's start script, plus `-rpc 127.0.0.1:<game port>
+  -rpctokenfile hd2sm_rpc_token.txt`: hd2sm manages it over the port's management protocol, on TCP
+  `<game port>` and on this computer only (status, players, chat, kicks, next map, settings, quit). A new
+  token is made for every start, in a file only hd2sm's account can read.
+- **Its console** output goes to `hd2sm_console.log` in its game folder, made anew at each start. Lines
+  typed in the admin site's console go to its standard input.
+- **Stopping hd2sm** (`hd2sm stop`, the service's stop, Ctrl+C or SIGTERM) leaves the servers running.
+  The next start takes them over (by process id, start time and executable) and reaches them with the
+  token left in their folders; a server taken over has no console input until it is restarted.
+- **Not here:** lifting the co-op limit and skipping the CD-key check (changes to the official Windows
+  server's code; the port's server checks no CD keys), and the hung-window check. Players' addresses come
+  from the server when it reports them.
+
+**Stored passwords** (the servers' join and admin passwords, two-step keys, the certificate's key) are
+sealed with a key in the data folder, `hd2sm.key`, made at the first start and readable by hd2sm's account
+alone; hd2sm refuses a key file other accounts can read. Backups do not hold it: keep a copy somewhere
+safe. A database without its key keeps everything but those secrets.
 
 ## 9. Backups and restore
 
@@ -433,7 +457,9 @@ hd2sm restore data\backups\daily-20261112-043000.zip
 
 **Restoring on another computer.** Stored secrets (game passwords, two-step keys, the certificate's key)
 are sealed with Windows DPAPI for this computer. They cannot be opened elsewhere. On a new computer, set
-the game passwords again, and users set up two-step sign-in again.
+the game passwords again, and users set up two-step sign-in again. On Linux and FreeBSD they are sealed
+with the data folder's `hd2sm.key` instead: copy that file along (mode 600, owned by hd2sm's account) and
+they open on the new computer too.
 
 **Keep backups private:** they hold the password hashes and sealed secrets. Only restore backups you made
 yourself.

@@ -15,7 +15,7 @@ trait, `ServerBackend` (`crates/hd2sm-supervisor/src/backend/`), with two implem
 
 | Concern | Goes through | Why |
 |---|---|---|
-| Launch, take over after a restart, notice the exit, CPU and memory samples, end the process | the host: `DsHost` / `DsProcess` (`hd2sm-core::host`, `hd2sm-win`) | About the process, whatever the server speaks. A native server on Linux still needs launching and watching; that will be a Unix host, not a backend. |
+| Launch, take over after a restart, notice the exit, CPU and memory samples, end the process | the host: `DsHost` / `DsProcess` (`hd2sm-core::host`; `WinHost` in `hd2sm-win`, `UnixHost` in `hd2sm-unix`) | About the process, whatever the server speaks. A native server on Linux still needs launching and watching: that is `UnixHost`, not a backend. |
 | The hung-window check, lifting the co-op limit at launch | the host | Specific to the official exe's process; they stay where they were. |
 | Is it hosting, and what is it playing (status, liveness) | `ServerBackend::status` | Legacy: the UDP query (or, for a LAN server, its open port). Native: the protocol. |
 | Who is on it | `ServerBackend::players` | Legacy: the memory player table, checked against the query, or the query's names alone. |
@@ -137,7 +137,7 @@ types are in `hd2sm-core::management`; `rpc.rs` is the client end of one connect
   `settings.set`, `maps.add`, `maps.remove`, `console.exec`). A server's refusal comes back as
   `SendError::Refused` with its message; a broken connection as `Unreachable`.
 - **Process.** Launching, taking over, watching and ending the process stay with the host. On Windows
-  that is `WinHost`, which works for any exe; there is no host for other systems yet.
+  that is `WinHost`, which works for any exe; on Linux, FreeBSD and macOS it is `UnixHost` (below).
 
 Tests: `backend/native/tests.rs` (a stand-in server in the test's process, any OS) and
 `tools/fake-ds/tests/native.rs` (fake-ds started with `-rpc` by the real supervisor and `WinHost`: launch
@@ -164,18 +164,54 @@ What it showed and what to know:
   start script sets `autorestart 0`.
 - Not tried: players (joins, `in_game`, kicks, bans, chat events), which need a game client.
 
+## UnixHost
+
+`crates/hd2sm-unix` (no `unsafe`: the standard library and `sysinfo`), what `hd2sm run` uses off Windows,
+where only the port's server runs. `ExeKind::exe_file_name` is `HD2DS_Port` there for Sabre Squadron, the
+name in the port's packages, so base installs, instances, doctor and launches all look for that file.
+
+- **Launch**: the exe (made absolute) in the game folder with the request's switches, in a process group
+  of its own: Ctrl+C at hd2sm's terminal, or a service stop (systemd's `KillMode=process`, FreeBSD's
+  `daemon`, which signals hd2sm alone) leaves it running, as a console window does on Windows.
+- **Console**: standard input is a pipe and `UnixConsole` writes one line per command. When the hd2sm
+  that started the server ends, the server reads the input's end and runs on (the port's reader thread
+  ends; nothing else changes). Standard output and error go to `hd2sm_console.log` in the game folder,
+  made anew at each launch: a pipe would end the server with SIGPIPE at its next line once hd2sm is gone.
+- **Record and takeover**: pid, start time and the canonical exe path. The start time is the one unit
+  that never changes for a process: on Linux the clock ticks from boot (`/proc/<pid>/stat`, field 22),
+  since the seconds since 1970 that `sysinfo` gives move with the boot time Linux reports; elsewhere the
+  seconds the kernel keeps for it. The exe must match too, or, where the system cannot say (FreeBSD can
+  lose a path from its name cache), the process's name, cut as the system cuts it. A zombie is gone.
+- **Exit**: for a process it started, `try_wait` (the exit code, or none after a signal); for one taken
+  over, the pid with that start time gone (no code: not its parent).
+- **Samples**: `sysinfo` for the one pid: CPU time, resident size (also given as private bytes, which
+  has no equivalent here), open files as handles, threads (Linux only), bytes read and written.
+- **End**: SIGKILL, like `TerminateProcess`; a stop asks the server to quit first, as on Windows.
+- **Not here**: the player table in memory (`PlayerTable::Unavailable`: players come over the protocol),
+  the co-op and CD-key patches (an error, so the actor warns only when a profile asks for them), the
+  window check (`None`) and the UDP port list (an error; only the legacy backend's LAN rule needs it).
+
+Its tests (`host/tests.rs`) use copies of `cat` and `sleep` as the server: console lines, the exit code,
+a server left running and taken over, records that must not match, SIGKILL. `tools/fake-ds/tests/
+port_server.rs` now runs with the host of the system it is built on, and also stops and starts the
+supervisor in the middle to check a takeover reaches the server with the token left in its folder.
+
+**Sealing.** DPAPI has no counterpart here, so `hd2sm_unix::KeyFileSealer` seals with ChaCha20-Poly1305
+(`ring`, already built for rustls) and a key in the data folder's `hd2sm.key`: 64 hex digits, made at
+first use (written aside, then hard-linked in, so two commands starting at once agree on one key), mode
+600, given to the data folder's owner when root made it, and refused when other accounts can read it.
+**Run lock**: `flock` on the lock file (`File::try_lock`); Windows keeps its no-sharing open. **SIGTERM**
+stops `hd2sm run` as Ctrl+C does.
+
 ## Next
 
 1. **Players on the port's server**: joins, `in_game`, a ban's kick and chat, with a game client
-   connected. And the server on Linux and FreeBSD, where hd2sm has no host yet.
+   connected, on Windows and on Linux or FreeBSD.
 2. **Try an unknown official build for real**: a patched `HD2DS*.exe` without a profile, started with
    the extra switches, to see it ignore them and fall back as described above.
-3. **`hd2sm run` on Linux, FreeBSD and macOS**: a Unix host (`DsHost`), so hd2sm can launch and watch
-   native servers off Windows (`hd2sm-win` is Windows-only by name and by content), and a sealer for
-   stored passwords in place of DPAPI (without one the database cannot be opened there). It must stop
-   cleanly on SIGTERM as on Ctrl+C: FreeBSD's rc.d script stops it with SIGTERM (systemd's unit sends
-   SIGINT). `hd2sm setup` and `hd2sm doctor` already know these systems (`crates/hd2sm/src/unix_service.rs`,
-   operator guide §8).
+3. **Off Windows, what is left**: doctor's server checks (they need the database, which doctor leaves
+   alone there because it is often run as root), and a console for a server taken over after hd2sm
+   restarted (a named pipe in its folder instead of an anonymous one would do).
 4. **Using more of the protocol**: chat in the event log, round ends, server-side bans once the server
    has them, and a token set by hand in hd2sm's settings for a server it does not launch.
 5. Show a server's backend and capabilities in its snapshot, so pages can grey out what it cannot do.
