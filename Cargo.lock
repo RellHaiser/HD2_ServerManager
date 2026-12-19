@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "fake-ds"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "hd2sm"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -795,7 +795,7 @@ dependencies = [
 
 [[package]]
 name = "hd2sm-core"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "serde",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "hd2sm-query"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "hd2sm-core",
  "serde",
@@ -815,7 +815,7 @@ dependencies = [
 
 [[package]]
 name = "hd2sm-store"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "hd2sm-core",
  "jiff",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "hd2sm-supervisor"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "hd2sm-core",
  "hd2sm-query",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "hd2sm-web"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "hd2sm-win"
-version = "0.2.3"
+version = "0.3.0"
 dependencies = [
  "hd2sm-core",
  "serde",
