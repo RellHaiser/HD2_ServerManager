@@ -36,7 +36,7 @@ pub mod state;
 pub mod supervisor;
 pub mod watchdog;
 
-pub use actor::{Command, Environment, PlannedRestart, ServerHandle};
+pub use actor::{Command, Environment, PlannedRestart, Reply, ServerHandle};
 pub use backend::{
     AutoBackend, BackendEvent, BuildCheck, Capabilities, LegacyBackend, NativeBackend,
     NativeConfig, Player, PlayerRead, SendError, ServerBackend, ServerCommand, Target,

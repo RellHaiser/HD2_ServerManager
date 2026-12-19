@@ -2,6 +2,11 @@
 //! game servers need from this host. Nothing here changes the system; `hd2sm setup --apply` makes the
 //! changes, and the firewall and folder checks are its own plan (`crate::setup`). Under `hd2sm run` the
 //! checks know which servers are running; from the command line they go by the stored process records.
+//!
+//! On Linux and FreeBSD the host checks are [`crate::unix_service::checks`] (the account, the key, the
+//! service, the firewall) and the base installs' and servers' checks are the same as on Windows; from
+//! the command line the database is only read ([`crate::app::open_store_to_read`]), as doctor is often
+//! run as root there.
 
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -51,6 +56,9 @@ impl HostDoctor {
     }
 
     pub async fn checks(&self) -> Vec<Check> {
+        if !cfg!(windows) {
+            return self.unix_checks().await;
+        }
         let mut checks = Vec::new();
         checks.push(session_check());
         checks.push(match probes::directplay_installed() {
@@ -127,6 +135,38 @@ impl HostDoctor {
         checks
     }
 
+    /// Linux and FreeBSD: the host's checks, then the base installs' (that hd2sm's account can read
+    /// them, and whether instances can be links) and each server's.
+    async fn unix_checks(&self) -> Vec<Check> {
+        let servers = self.store.servers().await.unwrap_or_default();
+        let lan = self.store.lan_servers().await.unwrap_or_default();
+        let mut checks = crate::unix_service::checks(&self.settings, &servers, &lan).await;
+        #[cfg(unix)]
+        {
+            let bases: Vec<(String, std::path::PathBuf)> = self
+                .store
+                .base_installs()
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|base| (base.name, base.path))
+                .collect();
+            let settings = self.settings.clone();
+            checks.extend(
+                tokio::task::spawn_blocking(move || {
+                    crate::unix_service::base_checks(&settings, &bases)
+                })
+                .await
+                .unwrap_or_default(),
+            );
+        }
+        checks.extend(self.instance_volume_checks().await);
+        for server in &servers {
+            checks.extend(self.server_checks(server, lan.contains(&server.id)).await);
+        }
+        checks
+    }
+
     /// The firewall rules and folder permissions, from `hd2sm setup`'s plan.
     async fn setup_checks(&self, servers: &[ServerRecord]) -> Vec<Check> {
         let lan = self.store.lan_servers().await.unwrap_or_default();
@@ -154,7 +194,8 @@ impl HostDoctor {
                 Ok::<_, std::io::Error>((instances::volume(&from)?, instances::volume(&to)?))
             })
             .await;
-            if base.protected {
+            // Denying changes is a Windows permission; elsewhere protected is read-only alone.
+            if base.protected && cfg!(windows) {
                 let folder = base.path.clone();
                 let denied =
                     tokio::task::spawn_blocking(move || hd2sm_win::files::changes_denied(&folder))
@@ -211,13 +252,17 @@ impl HostDoctor {
                         from.file_system.as_deref().unwrap_or("unknown file system")
                     ),
                 )
-                .fix("keep base installs and instances on an NTFS volume"),
+                .fix(if cfg!(windows) {
+                    "keep base installs and instances on an NTFS volume"
+                } else {
+                    "keep base installs and instances on a file system with hard links (not FAT or exFAT)"
+                }),
                 Ok(Ok((from, _))) => Check::new(
                     "hd2sm",
                     &name,
                     Status::Ok,
                     format!(
-                        "hard links: {root} is on the same {}volume",
+                        "hard links possible: {root} is on the same {}volume",
                         from.file_system.map(|fs| format!("{fs} ")).unwrap_or_default()
                     ),
                 ),
@@ -236,7 +281,7 @@ impl HostDoctor {
                 );
             }
         }
-        if !versions.is_empty() {
+        if !versions.is_empty() && cfg!(windows) {
             let total = versions.len();
             let open = tokio::task::spawn_blocking(move || {
                 versions
@@ -385,6 +430,17 @@ impl HostDoctor {
             tokio::task::spawn_blocking(move || sha256_file(&exe)).await
         };
         checks.push(match identified {
+            // Off Windows only the port's server runs, managed over its management protocol: no build
+            // profile is needed for its players.
+            Ok(Ok(_)) if !cfg!(windows) => Check::new(
+                area,
+                "Server build",
+                Status::Ok,
+                format!(
+                    "{}: the port's server, managed over its management protocol",
+                    server.settings.exe.exe_file_name()
+                ),
+            ),
             Ok(Ok(hash)) => match self.profiles.identify(&hash) {
                 Some(profile) if profile.players.is_some() => Check::new(
                     area,
@@ -714,8 +770,8 @@ fn setup_checks(steps: &[Step]) -> Vec<Check> {
     checks
 }
 
-/// `hd2sm doctor`: prints the checks; fails if any found a problem. Off Windows, the checks that need no
-/// database ([`crate::unix_service::checks`]).
+/// `hd2sm doctor`: prints the checks; fails if any found a problem. Off Windows the database is only
+/// read, and without one (nothing set up yet) there are only the host's checks.
 pub async fn print(settings: Settings) -> anyhow::Result<()> {
     let checks = if cfg!(windows) {
         let store = crate::app::open_store(&settings).await?;
@@ -724,7 +780,15 @@ pub async fn print(settings: Settings) -> anyhow::Result<()> {
             .checks()
             .await
     } else {
-        crate::unix_service::checks(&settings).await
+        match crate::app::open_store_to_read(&settings).await? {
+            Some(store) => {
+                let profiles = crate::app::exe_profiles(&settings)?;
+                HostDoctor::new(settings, store, profiles, None)
+                    .checks()
+                    .await
+            }
+            None => crate::unix_service::checks(&settings, &[], &[]).await,
+        }
     };
     for check in &checks {
         println!(

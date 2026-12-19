@@ -163,5 +163,7 @@ optional through `capabilities`.
 `NativeBackend` (`crates/hd2sm-supervisor/src/backend/native/`): `hello`, `status.get`, `players.list`,
 `players.kick`, `chat.say`, `map.next`, `round.restart`, `server.quit`, `settings.set`, `maps.add`,
 `maps.remove`, `console.exec`, and `events.subscribe` for the player and map events, which make it read
-the player list or the status at once instead of at its next poll. It does not use `chat`, `round_ended`
-or `bans` yet.
+the player list or the status at once instead of at its next poll. It also subscribes to `round_ended`,
+and to `chat` when the server has the `chat` capability: each goes into the event log (`round_ended`
+with the scores, `chat` with the name, the text and whether it was for the team). It does not use `bans`
+yet.

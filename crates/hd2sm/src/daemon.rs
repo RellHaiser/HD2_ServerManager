@@ -25,7 +25,6 @@ use hd2sm_core::rotation::RotationPosition;
 use hd2sm_store::{NewEvent, Store, StoreError, VisitEnd};
 use hd2sm_supervisor::{
     Clock, Command, Event, EventKind, ServerBackend, ServerSnapshot, Supervisor, SupervisorError,
-    Target,
 };
 use hd2sm_web::{Backend, BoxFuture};
 use jiff::Timestamp;
@@ -36,6 +35,8 @@ use tokio::task::JoinHandle;
 const RECONCILE_EVERY: Duration = Duration::from_secs(5);
 const BANS_EVERY: Duration = Duration::from_secs(30);
 const EVENT_BATCH: usize = 256;
+/// How long the public "next map" gate waits for a server's status.
+const QUERY_NOW_WAIT: Duration = Duration::from_secs(5);
 
 /// Makes the backend a server is reached through (today always the legacy one).
 type BackendFactory<B> = Arc<dyn Fn() -> B + Send + Sync>;
@@ -297,12 +298,14 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Backend for Daemon<H, B> {
 
     fn query_now(&self, id: ServerId) -> BoxFuture<'_, Option<hd2sm_web::backend::FreshStatus>> {
         Box::pin(async move {
-            let port = self.store.server(id).await.ok()?.settings.port;
-            // Asked of the port, as a status query (a LAN server answers none, so gives `None`).
-            let mut backend = (self.backends)();
-            let reply = backend
-                .status(Target { port, lan: false })
+            // Asked of the server's actor, through its backend: a status query for the official
+            // server, `status.get` over the management connection for the port's (a LAN server
+            // answers none, so gives `None`).
+            let (reply, answer) = hd2sm_supervisor::Reply::new();
+            self.send(id, Command::QueryStatus(reply)).await.ok()?;
+            let reply = tokio::time::timeout(QUERY_NOW_WAIT, answer)
                 .await
+                .ok()?
                 .ok()
                 .flatten()?;
             Some(hd2sm_web::backend::FreshStatus {

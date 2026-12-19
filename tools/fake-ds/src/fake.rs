@@ -144,6 +144,17 @@ impl Fake {
                     }
                 }
             }
+            ["chat", name, text @ ..] if !text.is_empty() => {
+                let chat = json!({ "name": name, "text": text.join(" "), "team_only": false });
+                rpc::broadcast(wire::event::CHAT, chat);
+            }
+            ["round_end"] => {
+                let teams = json!({ "teams": [
+                    { "name": "Axis", "score": 2 },
+                    { "name": "Allies", "score": 1 },
+                ] });
+                rpc::broadcast(wire::event::ROUND_ENDED, teams);
+            }
             ["crash"] => return After::Crash,
             ["hang"] => return After::Hang,
             _ => self.log(&format!("ERROR: unknown fake command {command}")),

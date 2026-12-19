@@ -91,6 +91,42 @@ async fn opens_migrates_and_reopens() {
 }
 
 #[tokio::test]
+async fn a_database_opened_to_read_is_not_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hd2sm.sqlite");
+    assert!(matches!(
+        Store::open_to_read(&path, sealer()).await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(!path.exists(), "never made");
+    {
+        let store = Store::open(&path, sealer()).await.unwrap();
+        store.create_server(server("alpha", 11001)).await.unwrap();
+    }
+    let reader = Store::open_to_read(&path, sealer()).await.unwrap();
+    assert_eq!(reader.servers().await.unwrap().len(), 1);
+    assert!(
+        reader.create_server(server("beta", 11005)).await.is_err(),
+        "writes are refused"
+    );
+    drop(reader);
+    let store = Store::open(&path, sealer()).await.unwrap();
+    assert_eq!(store.servers().await.unwrap().len(), 1);
+
+    let old = dir.path().join("old.sqlite");
+    {
+        let connection = rusqlite::Connection::open(&old).unwrap();
+        connection
+            .pragma_update(None, "user_version", 3i64)
+            .unwrap();
+    }
+    assert!(matches!(
+        Store::open_to_read(&old, sealer()).await,
+        Err(StoreError::Invalid(message)) if message.contains("version 3")
+    ));
+}
+
+#[tokio::test]
 async fn servers_validate_names_and_port_ranges() {
     let store = memory().await;
     let alpha = store.create_server(server("alpha", 11001)).await.unwrap();

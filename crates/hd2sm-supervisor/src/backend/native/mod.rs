@@ -199,15 +199,18 @@ impl NativeBackend {
             ..Self::BASE_CAPABILITIES
         };
         if self.capabilities.native_events {
+            let mut events = vec![
+                event::PLAYER_JOINED,
+                event::PLAYER_IN_GAME,
+                event::PLAYER_LEFT,
+                event::MAP_CHANGED,
+                event::ROUND_ENDED,
+            ];
+            if self.capabilities.chat_events {
+                events.push(event::CHAT);
+            }
             let wanted = wire::Events {
-                events: [
-                    event::PLAYER_JOINED,
-                    event::PLAYER_IN_GAME,
-                    event::PLAYER_LEFT,
-                    event::MAP_CHANGED,
-                ]
-                .map(str::to_owned)
-                .to_vec(),
+                events: events.into_iter().map(str::to_owned).collect(),
             };
             let wait = deadline.saturating_duration_since(Instant::now());
             let _: wire::Events = connection
@@ -246,7 +249,9 @@ impl NativeBackend {
         result
     }
 
-    /// Turns the events a connection received into what the actor should do about them.
+    /// Turns the events a connection received into what the actor should do about them: a fresh look
+    /// once however many arrived, and every chat line and round end, in order. An event with
+    /// parameters it cannot read is dropped.
     fn note(&mut self, connection: &mut Connection) {
         for notification in connection.take_notifications() {
             let event = match notification.event.as_str() {
@@ -254,9 +259,28 @@ impl NativeBackend {
                     BackendEvent::PlayersChanged
                 }
                 event::MAP_CHANGED => BackendEvent::StatusChanged,
+                event::CHAT => match serde_json::from_value::<wire::ChatEvent>(notification.params)
+                {
+                    Ok(chat) => BackendEvent::Chat {
+                        name: chat.name,
+                        text: chat.text,
+                        team_only: chat.team_only,
+                    },
+                    Err(_) => continue,
+                },
+                event::ROUND_ENDED => {
+                    match serde_json::from_value::<wire::RoundEndedEvent>(notification.params) {
+                        Ok(round) => BackendEvent::RoundEnded { teams: round.teams },
+                        Err(_) => continue,
+                    }
+                }
                 _ => continue,
             };
-            if !self.events.contains(&event) {
+            let fresh_look = matches!(
+                event,
+                BackendEvent::PlayersChanged | BackendEvent::StatusChanged
+            );
+            if !fresh_look || !self.events.contains(&event) {
                 self.events.push(event);
             }
         }

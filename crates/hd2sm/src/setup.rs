@@ -127,7 +127,12 @@ fn outcome_detail(outcome: &Outcome) -> String {
 /// `hd2sm setup [--apply]`. Off Windows: directions and a service file ([`crate::unix_service`]).
 pub async fn run(settings: Settings, make_changes: bool) -> anyhow::Result<()> {
     if !cfg!(windows) {
-        return crate::unix_service::setup(&settings, make_changes);
+        // Only read: setup runs as root there, and the account must keep the database its own.
+        let (servers, lan) = match crate::app::open_store_to_read(&settings).await? {
+            Some(store) => (store.servers().await?, store.lan_servers().await?),
+            None => (Vec::new(), Vec::new()),
+        };
+        return crate::unix_service::setup(&settings, make_changes, &servers, &lan);
     }
     let store = crate::app::open_store(&settings).await?;
     let servers = store.servers().await?;
