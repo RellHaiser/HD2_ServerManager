@@ -26,6 +26,8 @@ mod tests;
 #[allow(dead_code)]
 mod unix_firewall;
 mod unix_service;
+#[cfg(unix)]
+mod unix_setup;
 mod user_commands;
 
 use clap::Parser;

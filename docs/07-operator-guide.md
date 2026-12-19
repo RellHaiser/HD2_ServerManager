@@ -355,7 +355,8 @@ disconnect instead of signing out.
 
 On Linux and FreeBSD hd2sm runs the port's dedicated server, which uses stdin and stdout for its console,
 so no desktop session is needed: hd2sm runs as a system service, from boot, as an account of its own.
-`hd2sm setup` prepares that; it changes nothing on the system itself.
+`hd2sm setup` says what that needs and where each part stands; `hd2sm setup --apply`, as root, makes
+it.
 
 Each release has an archive for each: `hd2sm-<version>-linux-x64.tar.gz` (built on Ubuntu 24.04, so glibc
 2.39 or later), `-linux-arm64.tar.gz` and `-freebsd-x64.tar.gz` (FreeBSD 14 or later). They hold `hd2sm`
@@ -373,8 +374,26 @@ folder, which hd2sm's account cannot reach, so the service could not start. Then
 hd2sm setup
 ```
 
-It writes the service file into the data folder's `setup` folder and prints the steps, to run as root.
-If hd2sm's account could not reach hd2sm, its config file or its folders, it says so first.
+It writes the service file into the data folder's `setup` folder and prints the steps, to run as root,
+then where each stands (`ok`, `change`, `skipped`). If hd2sm's account could not reach hd2sm, its config
+file or its folders, it says so first, and `--apply` changes nothing until the installation is moved.
+
+```bash
+sudo ./hd2sm setup --apply
+```
+
+makes each change, then looks at each step again:
+- the account (`useradd --system` on Linux, `pw useradd` on FreeBSD), with no shell;
+- the GameSpy names in `/etc/hosts`, keeping the old file in the data folder's `setup` folder;
+- on Linux with ufw on, `ufw allow` for each server's ports and the sites' that ufw does not let in yet.
+  pf's rules on FreeBSD, and firewalld or your own nftables rules, are left to you: setup prints the
+  rules to add;
+- the folders, made, closed to others and given to the account (base install and mod files linked into
+  instances stay their owner's);
+- the service file installed, enabled and started, or restarted when it changed (the game servers keep
+  running).
+
+Running it again changes nothing that is already done. The steps it makes:
 
 1. **An account** for hd2sm, not root: `hd2sm` unless `[setup] account` names another.
 2. **Its folders** (data, instances, mods), owned by that account and closed to others (mode 700). The

@@ -1,7 +1,7 @@
 //! `hd2sm setup` and `hd2sm doctor` on Linux and FreeBSD (`docs/07-operator-guide.md` §3): hd2sm as a
 //! system service, a systemd unit or an rc.d script, with directions for its account, folders, firewall
-//! and the GameSpy names. Setup writes the service file into hd2sm's own data folder and prints what to
-//! run; it changes nothing on the system itself (there is no `--apply` here yet).
+//! and the GameSpy names. Setup writes the service file into hd2sm's own data folder, prints what to
+//! run and where each step stands; `--apply`, as root, makes the changes (`crate::unix_setup`).
 //!
 //! On Windows the game servers need a desktop session, so hd2sm starts at logon (`crate::autostart`).
 //! The port's server on these systems uses stdin and stdout for its console, so hd2sm can run from boot
@@ -247,9 +247,15 @@ run_rc_command \"$1\"
     }
 }
 
-/// `hd2sm setup` on Linux and FreeBSD: the directions, and the service file written into the data
-/// folder.
-pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
+/// `hd2sm setup` on Linux and FreeBSD: the directions, the service file written into the data folder,
+/// and where each step stands (`crate::unix_setup`); with `make_changes`, the changes, as root. The
+/// firewall must let in the stored `servers`' ports.
+pub fn setup(
+    settings: &Settings,
+    make_changes: bool,
+    servers: &[hd2sm_store::ServerRecord],
+    lan: &[hd2sm_core::model::ServerId],
+) -> anyhow::Result<()> {
     let Some(os) = ServiceOs::current() else {
         bail!(
             "hd2sm setup knows Windows, Linux and FreeBSD; on this system, see docs/07-operator-guide.md"
@@ -261,7 +267,8 @@ pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
         Ok(text) => {
             let path = service.data.join("setup").join(os.file_name());
             let saved = std::fs::create_dir_all(service.data.join("setup"))
-                .and_then(|()| std::fs::write(&path, &text));
+                .and_then(|()| std::fs::write(&path, &text))
+                .and_then(|()| give_to_data_owner(&service.data, &path));
             match saved {
                 Ok(()) => Ok(path),
                 Err(error) => Err((
@@ -273,12 +280,46 @@ pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
         Err(why) => Err((why, None)),
     };
     print!("{}", directions(os, settings, &service, &written, &blocked));
-    if make_changes {
+    if make_changes && !blocked.is_empty() {
         bail!(
-            "hd2sm setup --apply makes no changes on {} yet: follow the steps above",
-            os.name()
+            "hd2sm setup --apply changes nothing while the account cannot reach this installation: \
+             move it first (see \"First\" above)"
         );
     }
+    #[cfg(unix)]
+    {
+        let setup = crate::unix_setup::Setup {
+            os,
+            settings,
+            service: &service,
+            openings: crate::unix_firewall::wanted(settings, servers, lan),
+        };
+        crate::unix_setup::run_steps(&setup, make_changes)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (servers, lan);
+        if make_changes {
+            bail!("hd2sm setup --apply works on Windows, Linux and FreeBSD");
+        }
+        Ok(())
+    }
+}
+
+/// Run as root, gives what setup wrote in the data folder (its `setup` folder and `file`) to the data
+/// folder's owner, so files root made there do not shut hd2sm's account out.
+fn give_to_data_owner(data: &Path, file: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if hd2sm_unix::access::effective_uid() == 0 {
+        use std::os::unix::fs::MetadataExt;
+        let owner = std::fs::metadata(data)?;
+        if owner.uid() != 0 {
+            for path in [data.join("setup").as_path(), file] {
+                std::os::unix::fs::chown(path, Some(owner.uid()), Some(owner.gid()))?;
+            }
+        }
+    }
+    let _ = (data, file);
     Ok(())
 }
 
@@ -383,7 +424,7 @@ fn directions(
         .join(" ");
     let name = os.name();
     say(format!(
-        "hd2sm setup on {name}: nothing is changed here; run these steps as root."
+        "hd2sm setup on {name}: run these steps as root, or hd2sm setup --apply as root to have them made."
     ));
     say(String::new());
     say(format!(
