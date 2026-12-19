@@ -1,5 +1,5 @@
 //! hd2sm's host layer off Windows: Linux, FreeBSD and macOS (`docs/09-server-backends.md`). No `unsafe`:
-//! the standard library and `sysinfo` do the system calls.
+//! the standard library, `sysinfo` and `rustix` do the system calls.
 //!
 //! - `UnixHost` / `UnixProcess` / `UnixConsole` (Unix only) — [`hd2sm_core::host::DsHost`] for the port's
 //!   dedicated server (`HD2DS_Port`), which hd2sm manages over the management protocol: started in the
@@ -11,9 +11,13 @@
 //! - [`KeyFileSealer`] — seals stored passwords and TOTP secrets where there is no DPAPI: ChaCha20-Poly1305
 //!   with a key in a file of its own in hd2sm's data folder, readable by hd2sm's account alone. Portable
 //!   (its tests run everywhere); `hd2sm` uses it off Windows.
+//! - [`access`] (Unix only) — whether hd2sm's account can reach its files, for `hd2sm setup` and
+//!   `hd2sm doctor`, and the user id hd2sm runs with (`rustix`).
 
 #![deny(unsafe_code)]
 
+#[cfg(unix)]
+pub mod access;
 #[cfg(unix)]
 mod host;
 mod sealer;
