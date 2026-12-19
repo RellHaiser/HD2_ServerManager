@@ -29,6 +29,8 @@ use clap::Parser;
 fn main() -> anyhow::Result<()> {
     let cli = cli::Cli::parse();
     let settings = config::Settings::load(&cli.config_file())?;
+    #[cfg(unix)]
+    unix_service::refuse_root(&settings, &cli.command)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

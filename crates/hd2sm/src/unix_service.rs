@@ -10,6 +10,10 @@
 //! `hd2sm run` manages the port's server here (`hd2sm_unix::UnixHost`), over the management protocol,
 //! and seals stored passwords with a key in the data folder (`hd2sm_unix::KeyFileSealer`), which doctor
 //! checks is the account's alone.
+//!
+//! The account must reach hd2sm, its config file and its folders: setup and doctor say what stops it
+//! (`hd2sm_unix::access`), such as an install in `/root`. Commands run as root are refused once the data
+//! folder is the account's ([`refuse_root`]): what they made there would shut the service out.
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +31,9 @@ pub const SERVICE: &str = "hd2sm";
 const DEFAULT_ACCOUNT: &str = "hd2sm";
 /// Where the GameSpy names go.
 const HOSTS_FILE: &str = "/etc/hosts";
+/// What to do about an install the account cannot reach.
+const MOVE: &str = "move hd2sm, its config file and its folders to a folder every account may enter, such as \
+                    /usr/local/hd2sm (not /root or a private home folder), and run hd2sm setup again from there";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceOs {
@@ -223,9 +230,10 @@ load_rc_config $name
 
 # daemon(8) keeps hd2sm running: it starts it again 10 s after it ends, and passes the stop's SIGTERM on.
 # Only hd2sm itself is stopped: the game servers keep running, and the next start takes them over.
+# What hd2sm prints, such as why it could not start, goes to syslog (/var/log/messages), tagged hd2sm.
 pidfile=\"/var/run/${{name}}/daemon.pid\"
 command=\"/usr/sbin/daemon\"
-command_args=\"-f -r -R 10 -P ${{pidfile}} -t ${{name}} {exe} --config ${{hd2sm_config}} run\"
+command_args=\"-f -S -T ${{name}} -r -R 10 -P ${{pidfile}} -t ${{name}} {exe} --config ${{hd2sm_config}} run\"
 start_precmd=\"hd2sm_prestart\"
 
 hd2sm_prestart()
@@ -248,6 +256,7 @@ pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
         );
     };
     let service = Service::new(settings);
+    let blocked = setup_obstacles(&service);
     let written = match service.file(os) {
         Ok(text) => {
             let path = service.data.join("setup").join(os.file_name());
@@ -263,7 +272,7 @@ pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
         }
         Err(why) => Err((why, None)),
     };
-    print!("{}", directions(os, settings, &service, &written));
+    print!("{}", directions(os, settings, &service, &written, &blocked));
     if make_changes {
         bail!(
             "hd2sm setup --apply makes no changes on {} yet: follow the steps above",
@@ -276,7 +285,89 @@ pub fn setup(settings: &Settings, make_changes: bool) -> anyhow::Result<()> {
 /// The service file's place, or why there is none (and its text, if it could not be written).
 type Written = Result<PathBuf, (String, Option<String>)>;
 
-fn directions(os: ServiceOs, settings: &Settings, service: &Service, written: &Written) -> String {
+/// What stops the account reaching this installation, for the directions: hd2sm, its config file and
+/// the folders above its own folders (which the steps make and hand to it).
+#[cfg(unix)]
+fn setup_obstacles(service: &Service) -> Vec<String> {
+    let account = hd2sm_unix::access::Account::lookup(&service.account)
+        .ok()
+        .flatten();
+    obstacles(service, account.as_ref(), false)
+        .into_iter()
+        .map(|(what, blocked)| format!("{what}: {blocked}"))
+        .collect()
+}
+
+#[cfg(not(unix))]
+fn setup_obstacles(_: &Service) -> Vec<String> {
+    Vec::new()
+}
+
+/// What stops `account` (`None`: not made yet) reaching hd2sm, its config file and its folders, with
+/// what each is. A folder itself is left out unless `folders_themselves`: the steps make it its own.
+#[cfg(unix)]
+fn obstacles(
+    service: &Service,
+    account: Option<&hd2sm_unix::access::Account>,
+    folders_themselves: bool,
+) -> Vec<(String, hd2sm_unix::access::Blocked)> {
+    use hd2sm_unix::access::{Need, blocked};
+    let files = [
+        ("hd2sm itself".to_owned(), &service.exe, Need::Run),
+        ("its config file".to_owned(), &service.config, Need::Read),
+    ];
+    let folders = service.folders.iter().map(|folder| {
+        (
+            format!("the folder {}", folder.display()),
+            folder,
+            Need::Write,
+        )
+    });
+    files
+        .into_iter()
+        .chain(folders)
+        .filter_map(|(what, path, need)| {
+            blocked(path, account, need)
+                .filter(|found| folders_themselves || need != Need::Write || found.path != *path)
+                .map(|found| (what, found))
+        })
+        .collect()
+}
+
+/// `command` run as `account`, for root to type.
+fn run_as(os: Option<ServiceOs>, account: &str, command: &[String]) -> String {
+    let command = command
+        .iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    match os {
+        Some(ServiceOs::Linux) => format!("runuser -u {account} -- {command}"),
+        Some(ServiceOs::FreeBsd) => format!("su -m {account} -c {}", shell_quote(&command)),
+        None => format!("sudo -u {account} -- {command}"),
+    }
+}
+
+/// `text` as one word for sh: as it is if it is plain, else in single quotes.
+fn shell_quote(text: &str) -> String {
+    if !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-=:@,+".contains(c))
+    {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+fn directions(
+    os: ServiceOs,
+    settings: &Settings,
+    service: &Service,
+    written: &Written,
+    blocked: &[String],
+) -> String {
     let Service {
         account, folders, ..
     } = service;
@@ -303,6 +394,17 @@ fn directions(os: ServiceOs, settings: &Settings, service: &Service, written: &W
         hd2sm_unix::KEY_FILE
     ));
     say(String::new());
+
+    if !blocked.is_empty() {
+        say(format!(
+            "First: the account {account} cannot reach this installation, so the service could not start:"
+        ));
+        for line in blocked {
+            say(format!("   - {line}"));
+        }
+        say(format!("   To fix: {MOVE}."));
+        say(String::new());
+    }
 
     say(format!("1. An account for hd2sm (not root): {account}"));
     say(match os {
@@ -359,7 +461,8 @@ fn directions(os: ServiceOs, settings: &Settings, service: &Service, written: &W
                     say("   sysrc hd2sm_enable=YES".to_owned());
                     say("   service hd2sm start".to_owned());
                     say(
-                        "   Status: service hd2sm status. Log: the daily files in the data folder's logs."
+                        "   Status: service hd2sm status. Log: /var/log/messages (why it could not start), and \
+                         the daily files in the data folder's logs."
                             .to_owned(),
                     );
                 }
@@ -423,8 +526,182 @@ fn directions(os: ServiceOs, settings: &Settings, service: &Service, written: &W
         ),
     }
     say(String::new());
+
+    say(format!(
+        "6. hd2sm's other commands (server, user, base, backup and the rest) run as {account}, so what they \
+         write stays its own; as root they are refused once the data folder is {account}'s. For example:"
+    ));
+    say(format!(
+        "   {}",
+        run_as(
+            Some(os),
+            account,
+            &[
+                service.exe.display().to_string(),
+                "--config".to_owned(),
+                service.config.display().to_string(),
+                "user".to_owned(),
+                "create".to_owned(),
+                "alice".to_owned(),
+                "--admin".to_owned(),
+            ]
+        )
+    ));
+    say(String::new());
     say("Then: hd2sm doctor".to_owned());
     out
+}
+
+/// Refuses a command run as root when the data folder belongs to another account (hd2sm's, set up as
+/// the directions say): a database, log or backup root made there would shut the service out of it.
+/// `setup`, `doctor` and `stop` are left to run: they make nothing there that the account needs.
+#[cfg(unix)]
+pub fn refuse_root(settings: &Settings, command: &crate::cli::Command) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    use crate::cli::Command;
+
+    if matches!(
+        command,
+        Command::Setup { .. } | Command::Doctor | Command::Stop
+    ) || hd2sm_unix::access::effective_uid() != 0
+    {
+        return Ok(());
+    }
+    let Ok(metadata) = std::fs::metadata(&settings.data_dir) else {
+        return Ok(());
+    };
+    if metadata.uid() == 0 {
+        return Ok(());
+    }
+    let owner = hd2sm_unix::access::Account::lookup(&metadata.uid().to_string())
+        .ok()
+        .flatten()
+        .map_or_else(|| metadata.uid().to_string(), |account| account.name);
+    let exe = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_or_else(|_| "hd2sm".to_owned(), |exe| exe.display().to_string());
+    let config =
+        std::path::absolute(&settings.config_file).unwrap_or_else(|_| settings.config_file.clone());
+    let mut line = vec![exe, "--config".to_owned(), config.display().to_string()];
+    let mut args = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned());
+    while let Some(arg) = args.next() {
+        if arg == "--config" {
+            args.next();
+        } else if !arg.starts_with("--config=") {
+            line.push(arg);
+        }
+    }
+    bail!(
+        "this is root, and hd2sm's data folder {} belongs to {owner}: what root made there would shut \
+         hd2sm out of it. Run the command as {owner}:\n  {}",
+        settings.data_dir.display(),
+        run_as(ServiceOs::current(), &owner, &line)
+    );
+}
+
+/// The account's checks: that it exists, reaches hd2sm, its config file and its folders, and can write
+/// what is in them.
+#[cfg(unix)]
+fn account_checks(service: &Service, settings: &Settings) -> Vec<Check> {
+    use hd2sm_unix::access::{Account, not_writable};
+
+    const REACH: &str = "Account's access";
+    const FILES: &str = "Files in its folders";
+    let account = match Account::lookup(&service.account) {
+        Ok(Some(account)) => account,
+        Ok(None) => {
+            return vec![
+                Check::new(
+                    "hd2sm",
+                    REACH,
+                    Status::Warning,
+                    format!(
+                        "there is no account named {}: the service runs hd2sm as it",
+                        service.account
+                    ),
+                )
+                .fix("hd2sm setup prints the steps to make it"),
+            ];
+        }
+        Err(error) => {
+            return vec![Check::new(
+                "hd2sm",
+                REACH,
+                Status::Unknown,
+                format!("cannot look up the account {}: {error}", service.account),
+            )];
+        }
+    };
+    let name = &account.name;
+    let folder_list = service
+        .folders
+        .iter()
+        .map(|folder| folder.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let give = format!("chown -R {name}:{name} {folder_list}");
+    let more = |count: usize| match count {
+        0 | 1 => String::new(),
+        n => format!(" (and {} more)", n - 1),
+    };
+
+    let found = obstacles(service, Some(&account), true);
+    let reach = match found.first() {
+        None => Check::new(
+            "hd2sm",
+            REACH,
+            Status::Ok,
+            format!("{name} can run hd2sm, read its config file and write in its folders"),
+        ),
+        Some((what, blocked)) => Check::new(
+            "hd2sm",
+            REACH,
+            Status::Problem,
+            format!("{name} cannot reach {what}: {blocked}{}", more(found.len())),
+        )
+        .fix(if service.folders.contains(&blocked.path) {
+            give.clone()
+        } else {
+            MOVE.to_owned()
+        }),
+    };
+
+    const LIMIT: usize = 20;
+    let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let (instances, mods) = (
+        absolute(&settings.instances_dir),
+        absolute(&settings.mods_dir),
+    );
+    // The data folder a few folders down; the instances' and mods' own folders only: they hold game
+    // files, linked from base installs that may be another account's.
+    let skip = [service.data.join("setup"), instances.clone(), mods.clone()];
+    let mut files = not_writable(&service.data, &account, 3, &skip, LIMIT);
+    for folder in [&instances, &mods] {
+        files.extend(not_writable(folder, &account, 0, &[], LIMIT));
+    }
+    let files_check = match files.first() {
+        None => Check::new(
+            "hd2sm",
+            FILES,
+            Status::Ok,
+            format!("{name} can write what is in them"),
+        ),
+        Some(first) => Check::new(
+            "hd2sm",
+            FILES,
+            Status::Problem,
+            format!(
+                "{name} cannot write {}{}: made by another account, such as root running an hd2sm command",
+                first.display(),
+                more(files.len())
+            ),
+        )
+        .fix(format!("{give}, and run hd2sm's commands as {name}")),
+    };
+    vec![reach, files_check]
 }
 
 /// The key stored passwords are sealed with: there or still to be made, and the account's alone.
@@ -478,6 +755,16 @@ pub async fn checks(settings: &Settings) -> Vec<Check> {
     let os = ServiceOs::current();
     let system = os.map_or("this system", ServiceOs::name);
     let mut checks = vec![key_check(&settings.data_dir.join(hd2sm_unix::KEY_FILE))];
+    #[cfg(unix)]
+    {
+        let service = Service::new(settings);
+        let settings = settings.clone();
+        checks.extend(
+            tokio::task::spawn_blocking(move || account_checks(&service, &settings))
+                .await
+                .unwrap_or_default(),
+        );
+    }
     checks.push(crate::doctor::data_folder_check(settings).await);
     checks.extend(crate::doctor::admin_checks(settings));
     checks.push(match std::fs::read(HOSTS_FILE) {
@@ -639,7 +926,7 @@ mod tests {
         assert!(script.contains(": ${hd2sm_user:=\"hd2sm\"}\n"));
         assert!(script.contains(": ${hd2sm_config:=\"/usr/local/etc/hd2sm/hd2sm.toml\"}\n"));
         assert!(script.contains(
-            "command_args=\"-f -r -R 10 -P ${pidfile} -t ${name} /usr/local/bin/hd2sm --config ${hd2sm_config} run\"\n"
+            "command_args=\"-f -S -T ${name} -r -R 10 -P ${pidfile} -t ${name} /usr/local/bin/hd2sm --config ${hd2sm_config} run\"\n"
         ));
         assert!(
             script.contains("\n\tinstall -d -o \"${hd2sm_user}\" -m 755 \"/var/run/${name}\"\n")
@@ -681,8 +968,12 @@ mod tests {
         let s = service();
         let settings = Settings::parse("", Path::new("/usr/local/etc/hd2sm/hd2sm.toml")).unwrap();
         let written: Written = Ok(PathBuf::from("/var/db/hd2sm/setup/hd2sm"));
-        let text = directions(ServiceOs::FreeBsd, &settings, &s, &written);
+        let text = directions(ServiceOs::FreeBsd, &settings, &s, &written, &[]);
         assert!(text.contains("pw useradd hd2sm -d /var/db/hd2sm"), "{text}");
+        assert!(!text.contains("First:"));
+        assert!(text.contains(
+            "   su -m hd2sm -c '/usr/local/bin/hd2sm --config /usr/local/etc/hd2sm/hd2sm.toml user create alice --admin'\n"
+        ), "{text}");
         assert!(text.contains("install -d -m 700 -o hd2sm -g hd2sm /var/db/hd2sm /srv/hd2"));
         assert!(
             text.contains("install -m 555 /var/db/hd2sm/setup/hd2sm /usr/local/etc/rc.d/hd2sm")
@@ -693,11 +984,102 @@ mod tests {
         )));
         assert!(text.contains("(hd2sm.key)"));
         let failed: Written = Err(("could not write it".into(), Some("[Unit]\n".into())));
-        let text = directions(ServiceOs::Linux, &settings, &s, &failed);
+        let text = directions(ServiceOs::Linux, &settings, &s, &failed, &[]);
         assert!(
             text.contains("Save this as /etc/systemd/system/hd2sm.service:"),
             "{text}"
         );
         assert!(text.contains("[Unit]"));
+        assert!(text.contains(
+            "   runuser -u hd2sm -- /usr/local/bin/hd2sm --config /usr/local/etc/hd2sm/hd2sm.toml user create alice --admin\n"
+        ), "{text}");
+
+        let blocked =
+            ["hd2sm itself: it cannot enter /root (mode 750, owner 0, group 0)".to_owned()];
+        let text = directions(ServiceOs::FreeBsd, &settings, &s, &written, &blocked);
+        assert!(text.contains(
+            "First: the account hd2sm cannot reach this installation, so the service could not start:\n   \
+             - hd2sm itself: it cannot enter /root (mode 750, owner 0, group 0)\n   To fix: move hd2sm"
+        ), "{text}");
+    }
+
+    #[test]
+    fn commands_for_root_to_type_are_quoted_for_sh() {
+        let line = ["/opt/hd2sm/hd2sm", "server", "add", "it's mine"].map(String::from);
+        assert_eq!(
+            run_as(Some(ServiceOs::Linux), "hd2sm", &line),
+            "runuser -u hd2sm -- /opt/hd2sm/hd2sm server add 'it'\\''s mine'"
+        );
+        assert_eq!(
+            run_as(Some(ServiceOs::FreeBsd), "hd2sm", &line[..3]),
+            "su -m hd2sm -c '/opt/hd2sm/hd2sm server add'"
+        );
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(
+            shell_quote("--role=server_operator@alpha"),
+            "--role=server_operator@alpha"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_install_the_account_cannot_enter_is_found() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        use hd2sm_unix::access::Account;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let owner = std::fs::metadata(dir.path()).unwrap();
+        let stranger = Account {
+            name: "hd2sm".into(),
+            uid: owner.uid().wrapping_add(4242),
+            gids: vec![],
+        };
+        if hd2sm_unix::access::blocked(dir.path(), Some(&stranger), hd2sm_unix::access::Need::Read)
+            .is_some()
+        {
+            eprintln!("skipped: the temporary folder is closed to others");
+            return;
+        }
+        let root = dir.path().join("root");
+        let install = root.join("hd2sm");
+        let data = install.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(install.join("hd2sm"), b"").unwrap();
+        std::fs::write(install.join("hd2sm.toml"), b"").unwrap();
+        std::fs::set_permissions(
+            install.join("hd2sm"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let service = Service {
+            exe: install.join("hd2sm"),
+            config: install.join("hd2sm.toml"),
+            data: data.clone(),
+            folders: vec![data.clone()],
+            account: "hd2sm".into(),
+        };
+
+        let found = obstacles(&service, Some(&stranger), false);
+        let what: Vec<_> = found.iter().map(|(what, _)| what.as_str()).collect();
+        assert_eq!(
+            what,
+            [
+                "hd2sm itself",
+                "its config file",
+                &format!("the folder {}", data.display())
+            ]
+        );
+        assert!(found.iter().all(|(_, blocked)| blocked.path == root));
+
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(obstacles(&service, Some(&stranger), false).is_empty());
+        // The data folder itself is not the stranger's: the steps hand it over, doctor says so.
+        let found = obstacles(&service, Some(&stranger), true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.path, data);
     }
 }
