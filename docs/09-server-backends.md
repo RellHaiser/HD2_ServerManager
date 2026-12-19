@@ -239,14 +239,16 @@ stops `hd2sm run` as Ctrl+C does.
    connected, on Windows and on Linux or FreeBSD.
 2. **Try an unknown official build for real**: a patched `HD2DS*.exe` without a profile, started with
    the extra switches, to see it ignore them and fall back as described above.
-3. **Off Windows, what is left**: doctor's server checks (they need the database, which doctor leaves
-   alone there because it is often run as root), and a console for a server taken over after hd2sm
-   restarted (a named pipe in its folder instead of an anonymous one would do).
-4. **Using more of the protocol**: chat in the event log, round ends, server-side bans once the server
-   has them, and a token set by hand in hd2sm's settings for a server it does not launch.
-5. Show a server's backend and capabilities in its snapshot, so pages can grey out what it cannot do.
-6. `Daemon::query_now` (the public site's "next map" gate) makes a throwaway backend, which works for
-   the UDP query but not for a native server (it has no token); it should ask the server's actor.
+3. **`hd2sm setup --apply` on Linux and FreeBSD with a real install**: the account, folders, service,
+   `/etc/hosts` and ufw steps are written and their plan was tried on Linux and FreeBSD, but they have
+   not yet been applied as root.
+4. **Server-side bans** once the port's server has them, and a page that greys out what a server's
+   backend cannot do (its capabilities are in its snapshot now).
+
+Done since: doctor's server, base and firewall checks off Windows (the database read only); a console
+for a server taken over after hd2sm restarted (a named pipe in its folder, `hd2sm_console.fifo`); chat
+and round ends in the event log; each server's capabilities in its snapshot; the public site's next-map
+gate asks the server's actor. A token set by hand was dropped: hd2sm only manages servers it starts.
 
 Open questions carried over: how to name-normalise for bans across both backends, and how duplicate
 names are handled on legacy servers.
