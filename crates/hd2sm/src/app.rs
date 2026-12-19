@@ -35,6 +35,29 @@ pub fn sealer(settings: &Settings) -> anyhow::Result<Arc<dyn Sealer>> {
     }
 }
 
+/// The database as it is, to read only (`hd2sm doctor` off Windows, often run as root): never made,
+/// migrated or written, and no key made for it; `None` if there is none yet.
+pub async fn open_store_to_read(settings: &Settings) -> anyhow::Result<Option<Store>> {
+    let path = settings.database();
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let key = settings.data_dir.join(hd2sm_unix::KEY_FILE);
+    // The key when it is there and sound (doctor says what is wrong with it otherwise); the checks
+    // read nothing sealed.
+    let sealer: Arc<dyn Sealer> = match key
+        .is_file()
+        .then(|| hd2sm_unix::KeyFileSealer::open_or_create(&key))
+    {
+        Some(Ok(sealer)) if !cfg!(windows) => Arc::new(sealer),
+        _ => Arc::new(hd2sm_core::secrets::PlainSealer),
+    };
+    let store = Store::open_to_read(&path, sealer)
+        .await
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    Ok(Some(store))
+}
+
 pub async fn open_store(settings: &Settings) -> anyhow::Result<Store> {
     open_store_with(settings, sealer(settings)?).await
 }
