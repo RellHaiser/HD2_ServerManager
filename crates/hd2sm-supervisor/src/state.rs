@@ -150,6 +150,9 @@ pub struct ServerSnapshot {
     pub next_start: Option<Timestamp>,
     pub crashes_recent: u32,
     pub last_error: Option<String>,
+    /// What its backend can do: `structured_commands` for a server managed over the management
+    /// protocol (the port's), `player_slots` for kicks by slot, `chat_events` for chat in the event log.
+    pub capabilities: crate::backend::Capabilities,
 }
 
 impl ServerSnapshot {
@@ -178,6 +181,7 @@ impl ServerSnapshot {
             next_start: None,
             crashes_recent: 0,
             last_error: None,
+            capabilities: crate::backend::Capabilities::default(),
         }
     }
 

@@ -25,6 +25,8 @@ pub(crate) struct Card {
     pub slug: String,
     pub name: String,
     pub port: u16,
+    /// The port, and how hd2sm reaches the server there.
+    pub port_text: String,
     /// CSS class: a state name, or `unsupervised`.
     pub state: &'static str,
     pub state_text: String,
@@ -102,6 +104,7 @@ fn card(me: &SignedIn, server: &ServerView, now: Timestamp) -> Card {
         slug: server.slug.clone(),
         name: server.name.clone(),
         port: server.port,
+        port_text: format!("{} (query {})", server.port, u32::from(server.port) + 3),
         state: "unsupervised",
         state_text: "Not supervised: it has no active profile".into(),
         desired_running: server.desired == DesiredState::Running,
@@ -126,6 +129,12 @@ fn card(me: &SignedIn, server: &ServerView, now: Timestamp) -> Card {
         ));
         return card;
     };
+    if live.capabilities.structured_commands {
+        card.port_text = format!(
+            "{}, managed over the management protocol (TCP {} on this computer)",
+            server.port, server.port
+        );
+    }
     card.state = live.state.name();
     card.running_game = live.state == ServerState::Running;
     card.state_text = state_text(live.state);

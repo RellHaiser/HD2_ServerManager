@@ -362,6 +362,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
         self.view.next_start = self.next_start.map(|(at, _)| at);
         self.view.next_restart = self.scheduled.map(|(at, _)| at);
         self.view.pending_restart = self.pending.as_ref().map(Pending::view);
+        self.view.capabilities = self.backend.capabilities();
         self.snapshot.send_replace(self.view.clone());
     }
 

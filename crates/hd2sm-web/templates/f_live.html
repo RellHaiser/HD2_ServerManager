@@ -3,7 +3,7 @@
   <div><span class="state {{ live.c.state }}">{{ live.c.state_text }}</span>{% if !live.c.desired_running %} <span class="muted">set to stay stopped</span>{% endif %}</div>
   <div class="grid2">
     <dl class="facts">
-      <dt>Port</dt><dd>{{ live.c.port }} (query {{ live.c.port + 3 }})</dd>
+      <dt>Port</dt><dd>{{ live.c.port_text }}</dd>
       {% if !live.c.map.is_empty() %}<dt>Map</dt><dd>{{ live.c.map }}{% if !live.c.style.is_empty() %} · {{ live.c.style }}{% endif %}</dd>{% endif %}
       {% if !live.c.players.is_empty() %}<dt>Players</dt><dd>{{ live.c.players }}</dd>{% endif %}
       {% if !live.c.uptime.is_empty() %}<dt>Up for</dt><dd>{{ live.c.uptime }}</dd>{% endif %}
