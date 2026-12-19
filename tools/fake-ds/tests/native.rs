@@ -112,6 +112,11 @@ async fn manages_fake_ds_over_the_management_protocol() {
     assert_eq!(unasked["error"]["code"], error_code::HELLO_REQUIRED);
     let welcomed = raw_request(port, &hello(token.trim()));
     assert_eq!(welcomed["result"]["server"], "fake-ds");
+    let capabilities = snapshot().capabilities;
+    assert!(
+        capabilities.structured_commands && capabilities.chat_events && capabilities.player_slots,
+        "{capabilities:?}"
+    );
 
     // A player connects and is still loading: slot, address and state come from `players.list`.
     let first = watch.until("the start record", |w| w.records().pop()).await;

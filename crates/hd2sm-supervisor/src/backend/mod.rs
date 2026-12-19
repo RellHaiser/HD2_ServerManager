@@ -40,9 +40,10 @@ pub use native::{NativeBackend, NativeConfig};
 /// A player as a backend reports them; the same shape whichever backend read them.
 pub type Player = Observed;
 
-/// What a backend can do. The legacy backend's set is fixed; a native one will learn its set from the
-/// server when it connects. Pages can grey out what a server's backend cannot do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// What a backend can do. The legacy backend's set is fixed; a native one learns its set from the
+/// server when it connects. In every server's snapshot, so pages and the API can tell what a server's
+/// backend cannot do (all `false` until hd2sm knows which backend a server has).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct Capabilities {
     /// It can manage a server on another machine (legacy: only processes on this computer).
     pub remote: bool,
