@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(request.window_title, "hd2sm - Coop #1");
         assert_eq!(
             request.exe_path(),
-            PathBuf::from("instances/coop/game").join("HD2DS_SabreSquadron.exe")
+            PathBuf::from("instances/coop/game").join(ExeKind::SabreSquadron.exe_file_name())
         );
     }
 

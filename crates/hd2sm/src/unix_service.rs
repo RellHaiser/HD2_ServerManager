@@ -7,15 +7,16 @@
 //! The port's server on these systems uses stdin and stdout for its console, so hd2sm can run from boot
 //! as a service, as an account of its own.
 //!
-//! `hd2sm run` does not manage servers off Windows yet (no process host, no sealing of stored
-//! passwords): the directions say so, and doctor reports it as a problem.
+//! `hd2sm run` manages the port's server here (`hd2sm_unix::UnixHost`), over the management protocol,
+//! and seals stored passwords with a key in the data folder (`hd2sm_unix::KeyFileSealer`), which doctor
+//! checks is the account's alone.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
 use hd2sm_core::doctor::{Check, GAMESPY_NAMES, Status, hosts_check};
 use hd2sm_core::host::LAN_PORT;
-use hd2sm_core::model::GamePort;
+use hd2sm_core::model::{ExeKind, GamePort};
 
 use crate::base_commands::same_or_inside;
 use crate::config::Settings;
@@ -295,8 +296,11 @@ fn directions(os: ServiceOs, settings: &Settings, service: &Service, written: &W
     ));
     say(String::new());
     say(format!(
-        "Note: hd2sm run does not manage game servers on {name} yet (no process host, and no sealing of \
-         stored passwords here). These steps make hd2sm start with the system once it does."
+        "On {name} hd2sm runs the port's dedicated server ({}, in each server's game folder) and manages it \
+         over its management protocol. Stored passwords are sealed with a key in the data folder ({}): \
+         keep a copy of it with the backups.",
+        ExeKind::SabreSquadron.exe_file_name(),
+        hd2sm_unix::KEY_FILE
     ));
     say(String::new());
 
@@ -423,22 +427,57 @@ fn directions(os: ServiceOs, settings: &Settings, service: &Service, written: &W
     out
 }
 
-/// `hd2sm doctor`'s checks on Linux and FreeBSD, without the database (it cannot be opened here yet).
+/// The key stored passwords are sealed with: there or still to be made, and the account's alone.
+fn key_check(path: &Path) -> Check {
+    const NAME: &str = "Key for stored passwords";
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = metadata.permissions().mode() & 0o777;
+                if mode & 0o077 != 0 {
+                    return Check::new(
+                        "hd2sm",
+                        NAME,
+                        Status::Problem,
+                        format!(
+                            "{} can be read by other accounts (mode {mode:o}); hd2sm refuses it",
+                            path.display()
+                        ),
+                    )
+                    .fix(format!("chmod 600 {}", path.display()));
+                }
+            }
+            let _ = metadata;
+            Check::new(
+                "hd2sm",
+                NAME,
+                Status::Ok,
+                format!("{}: keep a copy with the backups", path.display()),
+            )
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Check::new(
+            "hd2sm",
+            NAME,
+            Status::Ok,
+            format!("{}: made at the first start", path.display()),
+        ),
+        Err(error) => Check::new(
+            "hd2sm",
+            NAME,
+            Status::Unknown,
+            format!("{}: {error}", path.display()),
+        ),
+    }
+}
+
+/// `hd2sm doctor`'s checks on Linux and FreeBSD. They leave the database alone: doctor is often run as
+/// root, and files SQLite or the sealer made for root would shut hd2sm's own account out.
 pub async fn checks(settings: &Settings) -> Vec<Check> {
     let os = ServiceOs::current();
     let system = os.map_or("this system", ServiceOs::name);
-    let mut checks = vec![
-        Check::new(
-            "host",
-            "Game servers",
-            Status::Problem,
-            format!(
-                "hd2sm run does not manage game servers on {system} yet: no process host, and no sealing \
-                 of stored passwords here"
-            ),
-        )
-        .fix("run hd2sm on Windows for now"),
-    ];
+    let mut checks = vec![key_check(&settings.data_dir.join(hd2sm_unix::KEY_FILE))];
     checks.push(crate::doctor::data_folder_check(settings).await);
     checks.extend(crate::doctor::admin_checks(settings));
     checks.push(match std::fs::read(HOSTS_FILE) {
@@ -648,7 +687,11 @@ mod tests {
         assert!(
             text.contains("install -m 555 /var/db/hd2sm/setup/hd2sm /usr/local/etc/rc.d/hd2sm")
         );
-        assert!(text.contains("does not manage game servers on FreeBSD yet"));
+        assert!(text.contains(&format!(
+            "hd2sm runs the port's dedicated server ({}",
+            ExeKind::SabreSquadron.exe_file_name()
+        )));
+        assert!(text.contains("(hd2sm.key)"));
         let failed: Written = Err(("could not write it".into(), Some("[Unit]\n".into())));
         let text = directions(ServiceOs::Linux, &settings, &s, &failed);
         assert!(

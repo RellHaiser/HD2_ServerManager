@@ -18,19 +18,25 @@ use crate::config::Settings;
 /// Days of daily log files kept.
 const LOG_FILES_KEPT: usize = 30;
 
-pub fn sealer() -> anyhow::Result<Arc<dyn Sealer>> {
+/// What seals stored passwords and TOTP secrets: DPAPI on Windows; elsewhere a key in the data folder's
+/// `hd2sm.key`, made at first use (`hd2sm_unix::KeyFileSealer`).
+pub fn sealer(settings: &Settings) -> anyhow::Result<Arc<dyn Sealer>> {
     #[cfg(windows)]
     {
+        let _ = settings;
         Ok(Arc::new(hd2sm_win::DpapiSealer))
     }
     #[cfg(not(windows))]
     {
-        anyhow::bail!("hd2sm seals stored passwords with Windows DPAPI and needs Windows")
+        std::fs::create_dir_all(&settings.data_dir)
+            .with_context(|| format!("cannot create {}", settings.data_dir.display()))?;
+        let key = settings.data_dir.join(hd2sm_unix::KEY_FILE);
+        Ok(Arc::new(hd2sm_unix::KeyFileSealer::open_or_create(&key)?))
     }
 }
 
 pub async fn open_store(settings: &Settings) -> anyhow::Result<Store> {
-    open_store_with(settings, sealer()?).await
+    open_store_with(settings, sealer(settings)?).await
 }
 
 /// Opens the database; when its schema is about to be updated, backs it up as it is first
@@ -90,21 +96,33 @@ impl RunLock {
         let path = settings.run_lock_file();
         match open_exclusive(&path) {
             Ok(file) => Ok(Self { _file: file }),
-            Err(error) if is_sharing_violation(&error) => anyhow::bail!(
+            Err(Locked::ByAnother) => anyhow::bail!(
                 "another hd2sm run uses {} (stop it with `hd2sm stop`)",
                 settings.data_dir.display()
             ),
-            Err(error) => Err(error).with_context(|| format!("cannot open {}", path.display())),
+            Err(Locked::Failed(error)) => {
+                Err(error).with_context(|| format!("cannot open {}", path.display()))
+            }
         }
     }
 
     /// Whether a `run` holds the lock now.
     pub fn held(settings: &Settings) -> bool {
-        open_exclusive(&settings.run_lock_file()).is_err_and(|e| is_sharing_violation(&e))
+        matches!(
+            open_exclusive(&settings.run_lock_file()),
+            Err(Locked::ByAnother)
+        )
     }
 }
 
-fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+enum Locked {
+    ByAnother,
+    Failed(std::io::Error),
+}
+
+/// The lock file, held: on Windows opened with no sharing; elsewhere with an exclusive advisory lock
+/// (`flock`), which ends with the process however it ends.
+fn open_exclusive(path: &std::path::Path) -> Result<std::fs::File, Locked> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(windows)]
@@ -112,12 +130,21 @@ fn open_exclusive(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
         options.share_mode(0);
     }
-    options.open(path)
-}
-
-fn is_sharing_violation(error: &std::io::Error) -> bool {
-    // ERROR_SHARING_VIOLATION
-    cfg!(windows) && error.raw_os_error() == Some(32)
+    let file = options.open(path).map_err(|error| {
+        // ERROR_SHARING_VIOLATION
+        if cfg!(windows) && error.raw_os_error() == Some(32) {
+            Locked::ByAnother
+        } else {
+            Locked::Failed(error)
+        }
+    })?;
+    #[cfg(not(windows))]
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Err(Locked::ByAnother),
+        Err(std::fs::TryLockError::Error(error)) => return Err(Locked::Failed(error)),
+    }
+    Ok(file)
 }
 
 /// The built-in profiles plus the host's file, if configured.
