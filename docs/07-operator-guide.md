@@ -393,7 +393,8 @@ sudo ./hd2sm setup --apply
 makes each change, then looks at each step again:
 - the account (`useradd --system` on Linux, `pw useradd` on FreeBSD), with no shell;
 - the GameSpy names in `/etc/hosts`, keeping the old file in the data folder's `setup` folder;
-- on Linux with ufw on, `ufw allow` for each server's ports and the sites' that ufw does not let in yet.
+- on Linux with ufw on, `ufw allow` for each server's ports and the sites' that ufw does not let in yet
+  (none with `[setup] firewall = false`).
   pf's rules on FreeBSD, and firewalld or your own nftables rules, are left to you: setup prints the
   rules to add;
 - the folders, made, closed to others and given to the account (base install and mod files linked into

@@ -169,6 +169,12 @@ impl Setup<'_> {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        if !self.settings.setup.firewall {
+            return Step::new(
+                TITLE,
+                State::Skipped("[setup] firewall = false: hd2sm makes no firewall rules".into()),
+            );
+        }
         match self.os {
             ServiceOs::Linux => match crate::unix_firewall::ufw() {
                 Some(Err(check)) => Step::new(TITLE, State::Unknown(check.detail)),
