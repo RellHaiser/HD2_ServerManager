@@ -21,6 +21,10 @@ mod setup;
 mod stop;
 #[cfg(test)]
 mod tests;
+// Each system reads its own firewall (ufw on Linux, pf on FreeBSD); the parsing of all of them is tested
+// everywhere.
+#[allow(dead_code)]
+mod unix_firewall;
 mod unix_service;
 mod user_commands;
 

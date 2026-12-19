@@ -416,8 +416,15 @@ How the service behaves:
 hd2sm's account exists, can run hd2sm, read its config file and write in its folders and what is in them
 (a file root made there, such as a database from a command run as root, shuts the service out). It also
 checks the data folder, the key for stored passwords, the admin site's certificate and the GameSpy names
-in `/etc/hosts`. The firewall and the servers are not checked there (doctor leaves the database alone, as it
-is often run as root). `hd2sm autostart` is for Windows only.
+in `/etc/hosts`, and:
+- **the firewall**: ufw on Linux, pf on FreeBSD, for each server's UDP ports and the sites' TCP ports
+  (reading their rules needs root); firewalld and ipfw are named but not read;
+- **the base installs**: that hd2sm's account can read them (instances are built from them as that
+  account), and whether instances can be hard links;
+- **each server**: its instance, game folder, `HD2DS_Port`, map list, profile and ports.
+
+From the command line it only reads the database (it never makes, updates or writes it, so it is safe to
+run as root); the admin site's Doctor page has the same checks. `hd2sm autostart` is for Windows only.
 
 **The game servers.** Only the port's server runs here, and only for Sabre Squadron (`--exe sabre`, the
 default):

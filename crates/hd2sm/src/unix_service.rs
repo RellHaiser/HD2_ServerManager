@@ -349,7 +349,7 @@ fn run_as(os: Option<ServiceOs>, account: &str, command: &[String]) -> String {
 }
 
 /// `text` as one word for sh: as it is if it is plain, else in single quotes.
-fn shell_quote(text: &str) -> String {
+pub fn shell_quote(text: &str) -> String {
     if !text.is_empty()
         && text
             .chars()
@@ -749,9 +749,14 @@ fn key_check(path: &Path) -> Check {
     }
 }
 
-/// `hd2sm doctor`'s checks on Linux and FreeBSD. They leave the database alone: doctor is often run as
-/// root, and files SQLite or the sealer made for root would shut hd2sm's own account out.
-pub async fn checks(settings: &Settings) -> Vec<Check> {
+/// `hd2sm doctor`'s host checks on Linux and FreeBSD, for the stored `servers` (the firewall must let
+/// their ports in). The caller reads the servers: [`crate::doctor::HostDoctor`] from a database it
+/// opens only to read, as doctor is often run as root.
+pub async fn checks(
+    settings: &Settings,
+    servers: &[hd2sm_store::ServerRecord],
+    lan: &[hd2sm_core::model::ServerId],
+) -> Vec<Check> {
     let os = ServiceOs::current();
     let system = os.map_or("this system", ServiceOs::name);
     let mut checks = vec![key_check(&settings.data_dir.join(hd2sm_unix::KEY_FILE))];
@@ -795,12 +800,14 @@ pub async fn checks(settings: &Settings) -> Vec<Check> {
             format!("{HOSTS_FILE}: {error}"),
         ),
     });
-    checks.push(Check::new(
-        "network",
-        "Firewall",
-        Status::Unknown,
-        format!("not checked on {system}: hd2sm setup lists the ports to let in"),
-    ));
+    let openings = crate::unix_firewall::wanted(settings, servers, lan);
+    checks.push(
+        tokio::task::spawn_blocking(move || crate::unix_firewall::check(&openings))
+            .await
+            .unwrap_or_else(|error| {
+                Check::new("network", "Firewall", Status::Unknown, error.to_string())
+            }),
+    );
     checks.push(match os {
         Some(os) => {
             let service = Service::new(settings);
@@ -818,6 +825,47 @@ pub async fn checks(settings: &Settings) -> Vec<Check> {
         ),
     });
     checks
+}
+
+/// Whether hd2sm's account can read each base install (`(name, folder)`): instances are built from its
+/// files, as that account.
+#[cfg(unix)]
+pub fn base_checks(settings: &Settings, bases: &[(String, PathBuf)]) -> Vec<Check> {
+    use hd2sm_unix::access::{Account, Need, blocked};
+
+    let service = Service::new(settings);
+    let Ok(Some(account)) = Account::lookup(&service.account) else {
+        return Vec::new();
+    };
+    bases
+        .iter()
+        .map(|(name, folder)| {
+            let title = format!("{name} readable");
+            match blocked(folder, Some(&account), Need::Run) {
+                None => Check::new(
+                    "hd2sm",
+                    &title,
+                    Status::Ok,
+                    format!("{} can read {}", account.name, folder.display()),
+                ),
+                Some(found) => Check::new(
+                    "hd2sm",
+                    &title,
+                    Status::Problem,
+                    format!(
+                        "{} cannot read the base install {}: {found}; instances cannot be built from it",
+                        account.name,
+                        folder.display()
+                    ),
+                )
+                .fix(format!(
+                    "move it to a folder every account may enter (such as /usr/local/hd2sm/games), then \
+                     as {0}: hd2sm base remove {name}; hd2sm base add {name} <new folder>",
+                    account.name
+                )),
+            }
+        })
+        .collect()
 }
 
 /// Whether the service starts with the system: `systemctl is-enabled`, or `sysrc` for `hd2sm_enable`.
