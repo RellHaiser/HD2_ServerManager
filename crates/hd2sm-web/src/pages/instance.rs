@@ -50,8 +50,8 @@ fn job_row(job: Job) -> JobRow {
 pub(crate) struct BuiltRow {
     pub from: String,
     pub files: u64,
-    pub linked: u64,
-    pub copies: u64,
+    /// "589 hard links", "3 hard links, 586 symbolic links".
+    pub placed: String,
     pub conflicts: u64,
     pub replaced_base: u64,
     pub when: String,
@@ -138,8 +138,7 @@ pub(crate) async fn instance_page(
                 format!("{} + {}", b.base, mods_text(&b.mods))
             },
             files: b.files,
-            linked: b.linked,
-            copies: b.files - b.linked,
+            placed: hd2sm_core::instance::placement_text(b.files, b.linked, b.symlinked),
             conflicts: b.conflicts,
             replaced_base: b.replaced_base,
             when: when(b.built_at),

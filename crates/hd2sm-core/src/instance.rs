@@ -177,8 +177,28 @@ pub struct InstanceFile {
     #[serde(flatten)]
     pub file: FileEntry,
     pub source: FileSource,
-    /// A hard link to the source (else a copy).
+    /// A hard link to the source.
     pub linked: bool,
+    /// A symbolic link to the source (off Windows, where a hard link cannot be made). Neither: a copy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub symlinked: bool,
+}
+
+/// How an instance's files got there, for messages: "589 hard links", "2 hard links, 587 symbolic
+/// links, 1 copy".
+pub fn placement_text(files: u64, linked: u64, symlinked: u64) -> String {
+    let copies = files.saturating_sub(linked + symlinked);
+    let mut text = format!("{linked} hard links");
+    if symlinked > 0 {
+        text.push_str(&format!(", {symlinked} symbolic links"));
+    }
+    if copies > 0 {
+        text.push_str(&format!(
+            ", {copies} {}",
+            if copies == 1 { "copy" } else { "copies" }
+        ));
+    }
+    text
 }
 
 /// The base install an instance was built from, as it was then.
@@ -213,6 +233,10 @@ pub struct Manifest {
 impl Manifest {
     pub fn linked(&self) -> usize {
         self.files.iter().filter(|f| f.linked).count()
+    }
+
+    pub fn symlinked(&self) -> usize {
+        self.files.iter().filter(|f| f.symlinked).count()
     }
 
     pub fn entries(&self) -> Vec<FileEntry> {
@@ -440,11 +464,19 @@ mod tests {
                     file: file("HD2DS_SabreSquadron.exe", 10, "aa"),
                     source: FileSource::Base,
                     linked: true,
+                    symlinked: false,
                 },
                 InstanceFile {
                     file: file("maps/Alps3.dta", 20, "bb"),
                     source: FileSource::Base,
                     linked: false,
+                    symlinked: false,
+                },
+                InstanceFile {
+                    file: file("maps/Pacific1.dta", 30, "cc"),
+                    source: FileSource::Base,
+                    linked: false,
+                    symlinked: true,
                 },
             ],
         };
@@ -455,9 +487,26 @@ mod tests {
             ),
             "{json}"
         );
+        assert!(
+            json.contains(r#""linked":false,"symlinked":true"#),
+            "{json}"
+        );
+        assert!(
+            !json.contains(r#""linked":false,"symlinked":false"#),
+            "left out when false"
+        );
         let back: Manifest = serde_json::from_str(&json).unwrap();
         assert_eq!(back, manifest);
-        assert_eq!(back.linked(), 1);
+        assert_eq!((back.linked(), back.symlinked()), (1, 1));
+        assert_eq!(
+            placement_text(3, 1, 1),
+            "1 hard links, 1 symbolic links, 1 copy"
+        );
+        assert_eq!(placement_text(589, 589, 0), "589 hard links");
+        assert_eq!(
+            placement_text(5, 0, 3),
+            "0 hard links, 3 symbolic links, 2 copies"
+        );
 
         let found = [
             file("hd2sm_start.txt", 5, "ee"),
@@ -465,6 +514,7 @@ mod tests {
             file("HD2DS_SabreSquadron.exe", 10, "aa"),
             file("maps/Alps3.dta", 20, "b0"),
             file("maps/Extra.dta", 1, "11"),
+            file("maps/Pacific1.dta", 30, "cc"),
         ];
         let d = manifest.drift(&found);
         assert!(d.missing.is_empty());

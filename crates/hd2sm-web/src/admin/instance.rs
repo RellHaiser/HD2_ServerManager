@@ -68,6 +68,7 @@ pub struct BuiltView {
     pub mods: Vec<UsedModView>,
     pub files: u64,
     pub linked: u64,
+    pub symlinked: u64,
     pub conflicts: u64,
     pub replaced_base: u64,
     pub built_at: Timestamp,
@@ -150,6 +151,7 @@ pub(crate) async fn view(admin: &Admin, server: &ServerRecord) -> ApiResult<Inst
             mods: b.mods.iter().map(UsedModView::from).collect(),
             files: b.files,
             linked: b.linked,
+            symlinked: b.symlinked,
             conflicts: b.conflicts,
             replaced_base: b.replaced_base,
             built_at: b.built_at,
@@ -482,10 +484,9 @@ async fn run_rebuild(
         Ok(report) => {
             let r = &report.record;
             let mut details = vec![format!(
-                "{} files: {} hard links, {} copies; built in {:.0} s",
+                "{} files: {}; built in {:.0} s",
                 r.files,
-                r.linked,
-                r.files - r.linked,
+                hd2sm_core::instance::placement_text(r.files, r.linked, r.symlinked),
                 report.seconds
             )];
             if !r.mods.is_empty() {

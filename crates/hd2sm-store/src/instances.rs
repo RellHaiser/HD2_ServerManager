@@ -47,8 +47,10 @@ pub struct InstanceRecord {
     pub path: PathBuf,
     pub files: u64,
     pub bytes: u64,
-    /// Files that are hard links (the rest are copies).
+    /// Files that are hard links.
     pub linked: u64,
+    /// Files that are symbolic links (off Windows); the rest are copies.
+    pub symlinked: u64,
     /// Files more than one mod provides.
     pub conflicts: u64,
     /// Base files the mods replace.
@@ -81,6 +83,7 @@ pub struct NewInstance {
     pub files: u64,
     pub bytes: u64,
     pub linked: u64,
+    pub symlinked: u64,
     pub conflicts: u64,
     pub replaced_base: u64,
 }
@@ -90,6 +93,8 @@ struct Data {
     files: u64,
     bytes: u64,
     linked: u64,
+    #[serde(default)]
+    symlinked: u64,
     #[serde(default)]
     conflicts: u64,
     #[serde(default)]
@@ -165,6 +170,7 @@ fn load(
             files: data.files,
             bytes: data.bytes,
             linked: data.linked,
+            symlinked: data.symlinked,
             conflicts: data.conflicts,
             replaced_base: data.replaced_base,
             mods: used_mods(c, "instance_mods", server)?,
@@ -254,6 +260,7 @@ impl Store {
                         files: build.files,
                         bytes: build.bytes,
                         linked: build.linked,
+                        symlinked: build.symlinked,
                         conflicts: build.conflicts,
                         replaced_base: build.replaced_base,
                     })?,

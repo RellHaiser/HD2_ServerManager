@@ -231,6 +231,16 @@ impl HostDoctor {
             }
             let root = self.settings.instances_dir.display();
             checks.push(match volumes {
+                // Off Windows, files that cannot be hard-linked get symbolic links.
+                Ok(Ok((from, to))) if from.id != to.id && !cfg!(windows) => Check::new(
+                    "hd2sm",
+                    &name,
+                    Status::Ok,
+                    format!(
+                        "symbolic links: {} and the instances folder {root} are on different volumes",
+                        base.path.display()
+                    ),
+                ),
                 Ok(Ok((from, to))) if from.id != to.id => Check::new(
                     "hd2sm",
                     &name,
@@ -325,6 +335,12 @@ impl HostDoctor {
             .await;
             let name = "Mod files in instances";
             checks.push(match volumes {
+                Ok(Ok((mods, to))) if mods.id != to.id && !cfg!(windows) => Check::new(
+                    "hd2sm",
+                    name,
+                    Status::Ok,
+                    "symbolic links: the mod library is on another volume than the instances folder",
+                ),
                 Ok(Ok((mods, to))) if mods.id != to.id => Check::new(
                     "hd2sm",
                     name,
@@ -389,14 +405,38 @@ impl HostDoctor {
                     .map(|m| format!(" + {} {}", m.slug, m.version))
                     .collect();
                 let built = format!(
-                    "built from {}{} on {}: {} files, {} hard links",
+                    "built from {}{} on {}: {} files, {}",
                     instance.base_name,
                     mods.concat(),
                     crate::commands::local(instance.built_at),
                     instance.files,
-                    instance.linked
+                    hd2sm_core::instance::placement_text(
+                        instance.files,
+                        instance.linked,
+                        instance.symlinked
+                    )
                 );
+                let base_gone = instance.symlinked > 0
+                    && self
+                        .store
+                        .base_install(instance.base_name.clone())
+                        .await
+                        .is_ok_and(|base| !base.path.is_dir());
                 match self.store.instance_plan(server.id).await {
+                    // Its symbolic links lead into the base install's folder.
+                    _ if base_gone => Check::new(
+                        area,
+                        "Instance",
+                        Status::Problem,
+                        format!(
+                            "{built}; its symbolic links lead into the base install {}, whose folder is gone",
+                            instance.base_name
+                        ),
+                    )
+                    .fix(format!(
+                        "put the base install's folder back where it was, or add it again where it is now and \
+                         rebuild: hd2sm instance build {area} --base <name>"
+                    )),
                     Ok(Some(plan)) if !instance.matches(&plan) => Check::new(
                         area,
                         "Instance",

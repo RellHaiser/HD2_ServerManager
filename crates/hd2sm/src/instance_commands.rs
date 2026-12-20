@@ -9,6 +9,7 @@
 //! Builds and plan changes are written to the audit log as done at the host.
 
 use anyhow::{Context, bail};
+use hd2sm_core::instance::placement_text;
 use hd2sm_core::model::{Actor, DesiredState};
 use hd2sm_store::{InstancePlan, NewAudit, ServerRecord, Store, StoreError};
 use hd2sm_web::instances::{Builder, read_manifest};
@@ -148,17 +149,17 @@ async fn build(
             "path": record.path,
             "files": record.files,
             "linked": record.linked,
+            "symlinked": record.symlinked,
             "conflicts": record.conflicts,
             "previous_game_dir": report.previous_game_dir,
         }),
     )
     .await?;
     println!(
-        "{slug}: built in {:.0} s: {} files, {} hard links, {} copies.",
+        "{slug}: built in {:.0} s: {} files, {}.",
         report.seconds,
         record.files,
-        record.linked,
-        record.files - record.linked
+        placement_text(record.files, record.linked, record.symlinked)
     );
     if !record.mods.is_empty() {
         println!(
@@ -242,7 +243,7 @@ async fn show(store: &Store, slug: &str) -> anyhow::Result<()> {
         .map(|m| format!("{} {}", m.slug, m.version))
         .collect();
     println!(
-        "Built: {}{} on {}: {} files, {} hard links, in {}",
+        "Built: {}{} on {}: {} files, {}, in {}",
         built.base_name,
         if mods.is_empty() {
             String::new()
@@ -251,7 +252,7 @@ async fn show(store: &Store, slug: &str) -> anyhow::Result<()> {
         },
         local(built.built_at),
         built.files,
-        built.linked,
+        placement_text(built.files, built.linked, built.symlinked),
         built.path.display()
     );
     if plan.as_ref().is_some_and(|plan| !built.matches(plan)) {
@@ -340,7 +341,8 @@ async fn list(store: &Store) -> anyhow::Result<()> {
                 (
                     from,
                     i.files.to_string(),
-                    i.linked.to_string(),
+                    // Hard and symbolic links.
+                    (i.linked + i.symlinked).to_string(),
                     local(i.built_at),
                 )
             }

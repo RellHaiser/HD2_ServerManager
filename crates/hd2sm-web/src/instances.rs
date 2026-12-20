@@ -19,6 +19,7 @@ use hd2sm_core::instance::{
 };
 use hd2sm_core::maplist::parse_mpmaplist;
 use hd2sm_core::maplist_check::MAP_LIST_FILE;
+use hd2sm_core::model::ExeKind;
 use hd2sm_core::mods::MOD_FILES_DIR;
 use hd2sm_core::text::{decode_cp1252, encode_cp1252};
 use hd2sm_store::{InstanceRecord, NewInstance, ServerRecord, Store, StoreError};
@@ -186,6 +187,7 @@ impl Builder {
                     // plan_files takes nothing from the server itself.
                     FileSource::Server => PathBuf::new(),
                 },
+                own_file: own_file(&planned.file.path),
                 file: planned.file.clone(),
                 label: planned.source.label(),
             })
@@ -218,6 +220,7 @@ impl Builder {
                     file: placed.file,
                     source: planned.source,
                     linked: placed.linked,
+                    symlinked: placed.symlinked,
                 })
                 .collect(),
         };
@@ -256,6 +259,7 @@ impl Builder {
                     files: entries.len() as u64,
                     bytes: total_bytes(&entries),
                     linked: manifest.linked() as u64,
+                    symlinked: manifest.symlinked() as u64,
                     conflicts: manifest.conflicts.len() as u64,
                     replaced_base: manifest.replaced_base as u64,
                 },
@@ -273,7 +277,8 @@ impl Builder {
         })
     }
 
-    /// Links when the base and the instances folder share a volume that can link.
+    /// Links when the base and the instances folder share a volume that can link (off Windows, always:
+    /// symbolic links where hard links cannot be made).
     fn placement(
         &self,
         base: &BaseInstall,
@@ -288,6 +293,17 @@ impl Builder {
         }
         let from = builder::volume(&base.path).map_err(at(&base.path))?;
         let to = builder::volume(root).map_err(at(root))?;
+        // Off Windows a file that cannot be hard-linked gets a symbolic link instead (builder::place).
+        if !cfg!(windows) {
+            if from.id != to.id {
+                notes.push(format!(
+                    "{} and {} are on different volumes: read-only files get symbolic links instead of hard links",
+                    base.path.display(),
+                    root.display()
+                ));
+            }
+            return Ok(Placement::Link);
+        }
         if with_mods
             && builder::volume(&self.mods_dir)
                 .map(|mods| mods.id != to.id)
@@ -393,6 +409,7 @@ impl Builder {
                 entries.len() as u64,
                 total_bytes(&entries),
                 manifest.linked() as u64,
+                manifest.symlinked() as u64,
             )
             .await?;
         Ok(())
@@ -412,10 +429,19 @@ impl Builder {
         let game = instance.path.join(INSTANCE_GAME_DIR);
         let scan = {
             let folder = game.clone();
-            tokio::task::spawn_blocking(move || hd2sm_win::files::scan(&folder, |_| {}))
-                .await
-                .map_err(|e| InstanceError::Invalid(format!("stopped: {e}")))?
-                .map_err(at(&game))?
+            // The build's symbolic links are followed; any other link is reported.
+            let links: std::collections::HashSet<String> = manifest
+                .files
+                .iter()
+                .filter(|f| f.symlinked)
+                .map(|f| f.file.path.clone())
+                .collect();
+            tokio::task::spawn_blocking(move || {
+                hd2sm_win::files::scan_following(&folder, |path| links.contains(path), |_| {})
+            })
+            .await
+            .map_err(|e| InstanceError::Invalid(format!("stopped: {e}")))?
+            .map_err(at(&game))?
         };
         if !scan.skipped.is_empty() {
             return Err(InstanceError::Invalid(format!(
@@ -427,6 +453,19 @@ impl Builder {
         let drift = manifest.drift(&scan.files);
         Ok((manifest, drift))
     }
+}
+
+/// Whether a file must be the instance's own, never a symbolic link (see `Source::own_file`): the
+/// server's executable, and the libraries beside it, which find their own folder (and the settings
+/// there) through the file they were loaded from.
+fn own_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    !path.contains('/')
+        && ([ExeKind::SabreSquadron, ExeKind::Hd2]
+            .iter()
+            .any(|kind| lower == kind.exe_file_name().to_ascii_lowercase())
+            || lower.ends_with(".so")
+            || lower.contains(".so."))
 }
 
 /// The map list an instance gets from its mods or base install.
@@ -447,6 +486,7 @@ fn list_entry(bytes: &[u8], source: FileSource) -> InstanceFile {
         },
         source,
         linked: false,
+        symlinked: false,
     }
 }
 
@@ -499,4 +539,25 @@ pub async fn map_warnings(
         }
     }
     Ok(warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::own_file;
+
+    #[test]
+    fn the_server_and_its_libraries_are_never_symbolic_links() {
+        let server = hd2sm_core::model::ExeKind::SabreSquadron.exe_file_name();
+        for path in [server, "hd2ds.exe", "libls3drf.so", "librw_data.so.1"] {
+            assert!(own_file(path), "{path}");
+        }
+        for path in [
+            "Maps.dta",
+            "maps/HD2DS_Port",
+            "mpmaplist.txt",
+            "sounds.something",
+        ] {
+            assert!(!own_file(path), "{path}");
+        }
+    }
 }

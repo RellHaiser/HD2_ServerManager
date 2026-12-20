@@ -8,7 +8,7 @@
   <h2>Game folder</h2>
   {% include "f_instance_job.html" %}
   {% if let Some(b) = built %}
-  <p>Built from <strong>{{ b.from }}</strong> on {{ b.when }}: {{ b.files }} files, {{ b.linked }} hard links{% if b.copies > 0 %}, {{ b.copies }} copies{% endif %}.{% if b.replaced_base == 1 %} The mods replace 1 file of the base.{% else if b.replaced_base > 1 %} The mods replace {{ b.replaced_base }} files of the base.{% endif %}{% if b.conflicts == 1 %} 1 file comes from more than one mod (below).{% else if b.conflicts > 1 %} {{ b.conflicts }} files come from more than one mod (below).{% endif %}</p>
+  <p>Built from <strong>{{ b.from }}</strong> on {{ b.when }}: {{ b.files }} files, {{ b.placed }}.{% if b.replaced_base == 1 %} The mods replace 1 file of the base.{% else if b.replaced_base > 1 %} The mods replace {{ b.replaced_base }} files of the base.{% endif %}{% if b.conflicts == 1 %} 1 file comes from more than one mod (below).{% else if b.conflicts > 1 %} {{ b.conflicts }} files come from more than one mod (below).{% endif %}</p>
   <p class="detail mono">{{ b.path }}</p>
   {% if !up_to_date %}<p class="notice warn">What it should be built from has changed since: rebuild to apply it.</p>{% endif %}
   {% else %}
