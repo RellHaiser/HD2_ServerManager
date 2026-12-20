@@ -90,6 +90,7 @@ async fn built_with(rig: &Rig, server: ServerId, base: i64, mods: Vec<i64>) {
                 files: 1,
                 bytes: 1,
                 linked: 1,
+                symlinked: 0,
                 conflicts: 0,
                 replaced_base: 0,
             },

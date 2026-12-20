@@ -443,16 +443,25 @@ in `/etc/hosts`, and:
   account), and whether instances get hard links to their files or copies (below);
 - **each server**: its instance, game folder, `HD2DS_Port`, map list, profile and ports.
 
-**Hard links or copies.** An instance links only a base file that nobody may write: a link to a writable
+**Links or copies.** An instance links only a base file that nobody may write: a link to a writable
 file would let a server change the base install, and every other instance, through it. Writable files
-are copied instead, which works but takes the space of a whole copy. So keep a base install read-only:
-- on FreeBSD, owned by root and read-only (`chown -R root:wheel <folder>`, then
-  `chmod -R a-w,a+rX <folder>`): hd2sm links its files, and no server can make them writable again;
-- on Linux, most systems turn on `fs.protected_hardlinks`, which lets an account link only files it owns.
-  A base owned by root is then copied into each instance (the safer choice), and one owned by hd2sm's
-  account and read-only is linked (a server could make those files writable again).
+are copied instead, which works but takes the space of a whole copy. A read-only file gets a hard link,
+or a symbolic link to it where a hard link cannot be made: on another volume (another ZFS dataset, say),
+or on Linux, where `fs.protected_hardlinks` (on in most systems) lets an account hard-link only files it
+owns. The server's executable and the libraries beside it are always files of their own: the server
+works in the folder its executable is really in, and the libraries read settings beside themselves.
 
-Then rebuild the servers' instances (`hd2sm instance build <server>`). Doctor says which applies.
+So keep a base install owned by root and read-only:
+
+```bash
+chown -R root:wheel <folder>      # root:root on Linux
+chmod -R a-w,a+rX <folder>
+```
+
+Then no server can make its files writable again, and every file but the server and its libraries is
+linked. Rebuild the servers' instances afterwards (`hd2sm instance build <server>`). Doctor says what a
+base install's instances get. Symbolic links lead to the base install's folder: moving it breaks them
+(doctor says so; `hd2sm base remove` is refused while instances use it anyway).
 
 From the command line it only reads the database (it never makes, updates or writes it, so it is safe to
 run as root); the admin site's Doctor page has the same checks. `hd2sm autostart` is for Windows only.
@@ -462,7 +471,7 @@ default):
 - **A base install** is a game folder with the port's server package copied in: `HD2DS_Port`,
   `libls3drf.so` and `librw_data.so`, beside the game's `.dta` archives (real files, not symbolic links),
   `Maps`, `Missions` and `mpmaplist.txt`. `hd2sm base add` knows it by `HD2DS_Port`; instances are built
-  from it with hard links, as on Windows.
+  from it with links (above).
 - **Started** in its game folder with hd2sm's start script, plus `-rpc 127.0.0.1:<game port>
   -rpctokenfile hd2sm_rpc_token.txt`: hd2sm manages it over the port's management protocol, on TCP
   `<game port>` and on this computer only (status, players, chat, kicks, next map, settings, quit). A new

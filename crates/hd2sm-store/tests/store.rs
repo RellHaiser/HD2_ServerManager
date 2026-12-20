@@ -1281,6 +1281,7 @@ async fn instances_move_their_server_and_hold_their_base() {
         files,
         bytes: 100,
         linked,
+        symlinked: files - linked,
         conflicts: 0,
         replaced_base: 0,
     };
@@ -1290,6 +1291,7 @@ async fn instances_move_their_server_and_hold_their_base() {
         .unwrap();
     assert_eq!(first.base_name, "Vanilla");
     assert_eq!((first.files, first.linked, first.built_at), (1, 1, t(10)));
+    assert_eq!(first.symlinked, 0);
     assert_eq!(
         store.server(alpha.id).await.unwrap().settings.game_dir,
         PathBuf::from("D:/hd2sm/instances/alpha/game"),
@@ -1300,7 +1302,11 @@ async fn instances_move_their_server_and_hold_their_base() {
         .save_instance(alpha.id, build(1, 0), t(20))
         .await
         .unwrap();
-    assert_eq!((again.linked, again.built_at), (0, t(20)), "replaced");
+    assert_eq!(
+        (again.linked, again.symlinked, again.built_at),
+        (0, 1, t(20)),
+        "replaced"
+    );
     assert_eq!(store.instances().await.unwrap(), vec![again.clone()]);
     assert_eq!(store.instance(alpha.id).await.unwrap(), Some(again));
 
@@ -1532,6 +1538,7 @@ async fn plans_order_mods_and_keep_them_from_being_deleted() {
                 files: 1,
                 bytes: 1,
                 linked: 1,
+                symlinked: 0,
                 conflicts: 1,
                 replaced_base: 1,
             },

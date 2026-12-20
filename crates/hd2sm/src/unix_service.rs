@@ -930,9 +930,9 @@ pub fn base_checks(settings: &Settings, bases: &[(String, PathBuf)]) -> Vec<Chec
         .collect()
 }
 
-/// A base install's files, as hard links see them: instances link only read-only files (a link to a
+/// A base install's files, as links see them: instances link only read-only files (a link to a
 /// writable one would let a server change the base, and every instance, through it), and Linux with
-/// `fs.protected_hardlinks` lets an account link only files it owns.
+/// `fs.protected_hardlinks` lets an account hard-link only files it owns (others get symbolic links).
 #[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BaseFiles {
@@ -987,7 +987,8 @@ pub struct LinkInputs<'a> {
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
-/// Whether instances built from a base install get hard links to its files or copies of them.
+/// Whether instances built from a base install get links to its files (hard, or symbolic where hard
+/// links cannot be made) or copies of them.
 pub fn link_check(inputs: &LinkInputs<'_>) -> Check {
     let LinkInputs {
         name,
@@ -1013,55 +1014,35 @@ pub fn link_check(inputs: &LinkInputs<'_>) -> Check {
                 files.writable, files.total
             ),
         );
-        return check.fix(if protected_hardlinks {
-            format!(
-                "as root: {read_only} && chown -R {account} {path} (Linux's fs.protected_hardlinks lets \
-                 hd2sm link only its own files); {rebuild}. Or leave them copies"
-            )
-        } else {
-            format!("as root: chown -R {root_group} {path} && {read_only}; {rebuild}")
-        });
-    }
-    if protected_hardlinks && files.others > 0 {
-        return Check::new(
-            "hd2sm",
-            &title,
-            Status::Warning,
-            format!(
-                "{} of its {} files are not {account}'s, and Linux (fs.protected_hardlinks) lets an \
-                 account link only its own files: instances get copies of them",
-                files.others, files.total
-            ),
-        )
-        .fix(format!(
-            "leave them copies (safer: no server can change them), or as root: chown -R {account} \
-             {path}; {rebuild}"
+        return check.fix(format!(
+            "as root: chown -R {root_group} {path} && {read_only}; {rebuild}"
         ));
     }
-    if files.own > 0 && !protected_hardlinks {
+    if files.own > 0 {
         return Check::new(
             "hd2sm",
             &title,
             Status::Warning,
             format!(
-                "hard links, but {} of its files are {account}'s: a server, running as {account}, could \
-                 make them writable again and change every instance through its links",
+                "links, but {} of its files are {account}'s: a server, running as {account}, could make \
+                 them writable again and change every instance through its links",
                 files.own
             ),
         )
-        .fix(format!("as root: chown -R {root_group} {path}"));
+        .fix(format!("as root: chown -R {root_group} {path}; {rebuild}"));
     }
     Check::new(
         "hd2sm",
         &title,
         Status::Ok,
-        if files.own > 0 {
+        if protected_hardlinks {
             format!(
-                "hard links: its files are read-only and {account}'s (Linux links only an account's own \
-                 files)"
+                "symbolic links: its files are read-only and not {account}'s (Linux lets an account \
+                 hard-link only its own files)"
             )
         } else {
-            format!("hard links: its files are read-only and not {account}'s")
+            // Hard links, or symbolic ones from another volume (the volume check says which).
+            format!("linked: its files are read-only and not {account}'s")
         },
     )
 }
@@ -1177,23 +1158,26 @@ mod tests {
             "{:?}",
             writable.fix
         );
-        let on_linux = check(files(1, 0, 588), true);
-        assert!(
-            on_linux
-                .fix
-                .unwrap()
-                .contains("chown -R hd2sm /usr/local/HD2")
-        );
-
         let theirs = check(files(0, 0, 589), true);
-        assert_eq!(theirs.status, Status::Warning);
-        assert!(theirs.detail.contains("fs.protected_hardlinks"));
-        assert_eq!(check(files(0, 0, 589), false).status, Status::Ok);
+        assert_eq!(theirs.status, Status::Ok);
+        assert!(
+            theirs.detail.starts_with("symbolic links:"),
+            "{}",
+            theirs.detail
+        );
+        let theirs = check(files(0, 0, 589), false);
+        assert!(theirs.detail.starts_with("linked:"), "{}", theirs.detail);
 
-        let own = check(files(0, 589, 0), false);
-        assert_eq!(own.status, Status::Warning);
-        assert!(own.detail.contains("could make them writable again"));
-        assert_eq!(check(files(0, 589, 0), true).status, Status::Ok);
+        for protected_hardlinks in [false, true] {
+            let own = check(files(0, 589, 0), protected_hardlinks);
+            assert_eq!(own.status, Status::Warning);
+            assert!(own.detail.contains("could make them writable again"));
+            assert!(
+                own.fix
+                    .unwrap()
+                    .starts_with("as root: chown -R root:wheel /usr/local/HD2;")
+            );
+        }
     }
 
     fn service() -> Service {
