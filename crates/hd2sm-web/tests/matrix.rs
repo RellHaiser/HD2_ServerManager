@@ -154,6 +154,7 @@ async fn world() -> World {
                     files: 1,
                     bytes: 1,
                     linked: 1,
+                    symlinked: 0,
                     conflicts: 0,
                     replaced_base: 0,
                 },

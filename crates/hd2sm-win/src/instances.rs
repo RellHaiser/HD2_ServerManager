@@ -2,7 +2,8 @@
 //! Phases 4b and 4d).
 //!
 //! [`build`] fills `<instance>\game.new` with a hard link to every planned file, from the base or a mod
-//! version's `files` folder (or a copy when the instance folder is on another volume, or when asked),
+//! version's `files` folder (or a copy when the instance folder is on another volume, or when asked;
+//! off Windows a symbolic link where a hard link cannot be made, see [`place`]),
 //! re-reading each file to check it still matches what was recorded. [`swap`] then puts it in place of
 //! `game`, keeping the old folder as `game.old` until the new one is there, and [`finish`] removes
 //! `game.old`. Which source each path comes from is decided beforehand
@@ -26,7 +27,8 @@ use crate::exe_profile::{sha256_file, to_hex};
 /// How files get into an instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
-    /// Hard links, falling back to a copy for a file that cannot be linked (another volume).
+    /// Hard links, falling back to a copy for a file that cannot be linked (another volume); off
+    /// Windows to a symbolic link first.
     Link,
     /// Copies only.
     Copy,
@@ -36,7 +38,18 @@ pub enum Placement {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placed {
     pub file: FileEntry,
+    /// A hard link.
     pub linked: bool,
+    /// A symbolic link (off Windows).
+    pub symlinked: bool,
+}
+
+/// What [`place`] made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Made {
+    HardLink,
+    SymbolicLink,
+    Copy,
 }
 
 /// One file to put into the instance: what it must be (path in the instance, size, hash), where it is
@@ -46,6 +59,10 @@ pub struct Source {
     pub file: FileEntry,
     pub from: PathBuf,
     pub label: String,
+    /// Must be a file of its own in the instance, never a symbolic link: the server's executable, which
+    /// the port's server follows to its real folder and makes its working folder, and the libraries
+    /// beside it, which read settings next to the file they were loaded from.
+    pub own_file: bool,
 }
 
 /// The listed files of a folder as sources.
@@ -56,6 +73,7 @@ pub fn sources(root: &Path, files: &[FileEntry], label: &str) -> Vec<Source> {
             file: file.clone(),
             from: join(root, &file.path),
             label: label.to_owned(),
+            own_file: false,
         })
         .collect()
 }
@@ -144,8 +162,8 @@ fn fill(
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(at(parent))?;
         }
-        let linked = match place(source, &target, placement) {
-            Ok(linked) => linked,
+        let made = match place(source, &target, placement, !item.own_file) {
+            Ok(made) => made,
             Err(error) if error.kind() == io::ErrorKind::NotFound && !source.exists() => {
                 mismatch
                     .missing
@@ -167,7 +185,8 @@ fn fill(
                 size,
                 sha256,
             },
-            linked,
+            linked: made == Made::HardLink,
+            symlinked: made == Made::SymbolicLink,
         });
         if (index + 1) % 500 == 0 {
             progress(index + 1, wanted.len());
@@ -180,20 +199,36 @@ fn fill(
     }
 }
 
-/// Links `target` to `source`, or copies it. Returns whether it is a link.
+/// Links `target` to `source`, or copies it.
 ///
 /// Only a read-only source is linked: a link to a writable file would let a server change the base
 /// install (or the mod) and every other instance with it (security review C2). A copy never replaces a
 /// file that is already there, so a name that Windows takes for an earlier one (an 8.3 short name, for
 /// one) fails instead of writing through that file's link.
-fn place(source: &Path, target: &Path, placement: Placement) -> io::Result<bool> {
+///
+/// Off Windows, where a hard link cannot be made (another volume, or Linux's `fs.protected_hardlinks`
+/// with a file hd2sm's account does not own), a read-only source gets a symbolic link to its absolute
+/// path when `may_symlink`: the server can no more write through it than through a hard link, and one
+/// owned by another account cannot even be made writable again.
+fn place(
+    source: &Path,
+    target: &Path,
+    placement: Placement,
+    may_symlink: bool,
+) -> io::Result<Made> {
     if placement == Placement::Link && fs::metadata(source)?.permissions().readonly() {
         match fs::hard_link(source, target) {
-            Ok(()) => return Ok(true),
+            Ok(()) => return Ok(Made::HardLink),
             Err(error) if cannot_link(&error) => {}
             Err(error) => return Err(error),
         }
+        #[cfg(unix)]
+        if may_symlink {
+            std::os::unix::fs::symlink(std::path::absolute(source)?, target)?;
+            return Ok(Made::SymbolicLink);
+        }
     }
+    let _ = may_symlink;
     let mut from = fs::File::open(source)?;
     let mut to = fs::OpenOptions::new()
         .write(true)
@@ -208,7 +243,7 @@ fn place(source: &Path, target: &Path, placement: Placement) -> io::Result<bool>
         let mode = from.metadata()?.permissions().mode() & 0o777;
         to.set_permissions(fs::Permissions::from_mode(mode | 0o200))?;
     }
-    Ok(false)
+    Ok(Made::Copy)
 }
 
 /// Errors that mean "this volume cannot link here", for which a copy is the answer.
@@ -643,11 +678,106 @@ mod tests {
         fs::write(&source, b"\x7fELF").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).unwrap();
         let target = dir.path().join("copy");
-        assert!(
-            !place(&source, &target, Placement::Link).unwrap(),
+        assert_eq!(
+            place(&source, &target, Placement::Link, true).unwrap(),
+            Made::Copy,
             "writable: copied"
         );
         let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o750);
+    }
+
+    /// A folder on another file system than `near`, where hard links to it fail: tmpfs on Linux, another
+    /// ZFS dataset on FreeBSD. `None` where there is none to write in.
+    #[cfg(unix)]
+    fn other_volume(near: &Path) -> Option<tempfile::TempDir> {
+        use std::os::unix::fs::MetadataExt;
+        let device = fs::metadata(near).ok()?.dev();
+        ["/dev/shm", "/var/tmp", "/tmp"]
+            .iter()
+            .find_map(|candidate| {
+                let dir = tempfile::tempdir_in(candidate).ok()?;
+                (fs::metadata(dir.path()).ok()?.dev() != device).then_some(dir)
+            })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_that_cannot_be_hard_linked_get_symbolic_links_but_the_server_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let Some(other) = other_volume(dir.path()) else {
+            eprintln!("skipped: no folder on another file system to build in");
+            return;
+        };
+        let root = dir.path().join("base");
+        fs::create_dir_all(root.join("maps")).unwrap();
+        fs::write(root.join("HD2DS_Port"), b"\x7fELF").unwrap();
+        fs::write(root.join("maps").join("Alps3.dta"), b"abc").unwrap();
+        fs::write(root.join("writable.txt"), b"w").unwrap();
+        let files = scan(&root, |_| {}).unwrap().files;
+        for (name, mode) in [("HD2DS_Port", 0o555), ("maps/Alps3.dta", 0o444)] {
+            fs::set_permissions(join(&root, name), fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let mut wanted = sources(&root, &files, "base");
+        for source in &mut wanted {
+            source.own_file = source.file.path == "HD2DS_Port";
+        }
+
+        let instance = other.path().join("alpha");
+        let placed = build(&wanted, &instance, Placement::Link, |_, _| {}).unwrap();
+        let how = |path: &str| {
+            let p = placed.iter().find(|p| p.file.path == path).unwrap();
+            (p.linked, p.symlinked)
+        };
+        assert_eq!(
+            how("maps/Alps3.dta"),
+            (false, true),
+            "another volume: a symbolic link"
+        );
+        assert_eq!(
+            how("HD2DS_Port"),
+            (false, false),
+            "the server is a file of its own"
+        );
+        assert_eq!(how("writable.txt"), (false, false), "writable: copied");
+        let new = instance.join(INSTANCE_NEW_DIR);
+        let link = new.join("maps").join("Alps3.dta");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            std::path::absolute(join(&root, "maps/Alps3.dta")).unwrap()
+        );
+        let server = fs::symlink_metadata(new.join("HD2DS_Port")).unwrap();
+        assert!(server.is_file());
+        assert_eq!(server.permissions().mode() & 0o111, 0o111, "still runnable");
+
+        // Only the links the build made are followed.
+        let rogue = new.join("rogue");
+        std::os::unix::fs::symlink(join(&root, "writable.txt"), &rogue).unwrap();
+        let found = crate::files::scan_following(&new, |p| p == "maps/Alps3.dta", |_| {}).unwrap();
+        assert_eq!(found.skipped, ["rogue"]);
+        assert_eq!(
+            found
+                .files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            ["HD2DS_Port", "maps/Alps3.dta", "writable.txt"]
+        );
+        assert_eq!(found.files[1].size, 3, "the linked file's own size");
+
+        // Removing the instance takes the links away, not the base install's files.
+        swap(&instance).unwrap();
+        remove_tree(&instance.join(INSTANCE_GAME_DIR)).unwrap();
+        assert_eq!(fs::read(join(&root, "maps/Alps3.dta")).unwrap(), b"abc");
+        for name in ["HD2DS_Port", "maps/Alps3.dta"] {
+            fs::set_permissions(join(&root, name), fs::Permissions::from_mode(0o644)).unwrap();
+        }
     }
 }

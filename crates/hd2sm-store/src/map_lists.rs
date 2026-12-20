@@ -88,16 +88,19 @@ impl Store {
         files: u64,
         bytes: u64,
         linked: u64,
+        symlinked: u64,
     ) -> Result<(), StoreError> {
         self.run(move |c, _| {
             c.execute(
-                "UPDATE instances SET data = json_set(data, '$.files', ?2, '$.bytes', ?3, '$.linked', ?4)
+                "UPDATE instances SET data = json_set(data, '$.files', ?2, '$.bytes', ?3, '$.linked', ?4,
+                     '$.symlinked', ?5)
                  WHERE server_id = ?1",
                 params![
                     server.0,
                     i64::try_from(files).unwrap_or(i64::MAX),
                     i64::try_from(bytes).unwrap_or(i64::MAX),
-                    i64::try_from(linked).unwrap_or(i64::MAX)
+                    i64::try_from(linked).unwrap_or(i64::MAX),
+                    i64::try_from(symlinked).unwrap_or(i64::MAX)
                 ],
             )?;
             Ok(())

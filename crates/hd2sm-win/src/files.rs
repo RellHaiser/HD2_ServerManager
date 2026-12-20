@@ -38,8 +38,19 @@ fn relative(root: &Path, path: &Path) -> String {
 }
 
 /// Lists and hashes every file under `root`. `progress` is called with the number of files hashed so
-/// far, every 500 files.
-pub fn scan(root: &Path, mut progress: impl FnMut(usize)) -> io::Result<Scan> {
+/// far, every 500 files. Links are listed as skipped, never followed.
+pub fn scan(root: &Path, progress: impl FnMut(usize)) -> io::Result<Scan> {
+    scan_following(root, |_| false, progress)
+}
+
+/// [`scan`], following the symbolic links at the paths (`/`-separated, relative to `root`) that `follow`
+/// accepts when they lead to a file: an instance's links to its base install's files. Any other link
+/// is skipped.
+pub fn scan_following(
+    root: &Path,
+    follow: impl Fn(&str) -> bool,
+    mut progress: impl FnMut(usize),
+) -> io::Result<Scan> {
     let mut scan = Scan::default();
     let mut pending: Vec<PathBuf> = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
@@ -47,12 +58,15 @@ pub fn scan(root: &Path, mut progress: impl FnMut(usize)) -> io::Result<Scan> {
             let entry = entry?;
             let path = entry.path();
             let kind = entry.file_type()?;
-            if kind.is_symlink() {
+            let followed = kind.is_symlink()
+                && follow(&relative(root, &path))
+                && fs::metadata(&path).is_ok_and(|target| target.is_file());
+            if kind.is_symlink() && !followed {
                 scan.skipped.push(relative(root, &path));
             } else if kind.is_dir() {
                 pending.push(path);
-            } else if kind.is_file() {
-                let size = entry.metadata()?.len();
+            } else if kind.is_file() || followed {
+                let size = fs::metadata(&path)?.len();
                 let hash = sha256_file(&path)?;
                 scan.files.push(FileEntry {
                     path: relative(root, &path),
