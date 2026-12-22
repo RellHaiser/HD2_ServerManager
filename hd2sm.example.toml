@@ -65,7 +65,7 @@ keep = 14                           # daily backups kept (1–365); others are n
 # What `hd2sm setup --apply` sets up on this computer.
 # The community master server's IPv4 address, for the GameSpy names in the hosts file. Without it the
 # hosts file is left alone: hd2sm never guesses it.
-# gamespy_host = "198.51.100.7"
+# gamespy_host = "78.47.255.224"
 # The Windows account hd2sm runs as, given access to its folders (default: the account running setup).
 # account = "hd2sm"
 firewall = true                     # false: hd2sm makes no firewall rules
