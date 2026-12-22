@@ -15,11 +15,11 @@ use std::path::{Path, PathBuf};
 
 use hd2sm_core::instance::{
     BaseInstall, Drift, FileEntry, FileSource, INSTANCE_GAME_DIR, INSTANCE_NEW_DIR, InstanceFile,
-    MANIFEST_FILE, MANIFEST_FORMAT, Manifest, ManifestBase, ModRef, plan_files, total_bytes,
+    MANIFEST_FILE, MANIFEST_FORMAT, Manifest, ManifestBase, ModRef, exe_kind_of, plan_files,
+    total_bytes,
 };
 use hd2sm_core::maplist::parse_mpmaplist;
 use hd2sm_core::maplist_check::MAP_LIST_FILE;
-use hd2sm_core::model::ExeKind;
 use hd2sm_core::mods::MOD_FILES_DIR;
 use hd2sm_core::text::{decode_cp1252, encode_cp1252};
 use hd2sm_store::{InstanceRecord, NewInstance, ServerRecord, Store, StoreError};
@@ -461,11 +461,7 @@ impl Builder {
 fn own_file(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     !path.contains('/')
-        && ([ExeKind::SabreSquadron, ExeKind::Hd2]
-            .iter()
-            .any(|kind| lower == kind.exe_file_name().to_ascii_lowercase())
-            || lower.ends_with(".so")
-            || lower.contains(".so."))
+        && (exe_kind_of(path).is_some() || lower.ends_with(".so") || lower.contains(".so."))
 }
 
 /// The map list an instance gets from its mods or base install.
@@ -548,7 +544,7 @@ mod tests {
     #[test]
     fn the_server_and_its_libraries_are_never_symbolic_links() {
         let server = hd2sm_core::model::ExeKind::SabreSquadron.exe_file_name();
-        for path in [server, "hd2ds.exe", "libls3drf.so", "librw_data.so.1"] {
+        for path in [server, "libls3drf.so", "librw_data.so.1"] {
             assert!(own_file(path), "{path}");
         }
         for path in [

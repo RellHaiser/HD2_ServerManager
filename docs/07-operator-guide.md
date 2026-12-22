@@ -470,8 +470,9 @@ run as root); the admin site's Doctor page has the same checks. `hd2sm autostart
 default):
 - **A base install** is a game folder with the port's server package copied in: `HD2DS_Port`,
   `libls3drf.so` and `librw_data.so`, beside the game's `.dta` archives (real files, not symbolic links),
-  `Maps`, `Missions` and `mpmaplist.txt`. `hd2sm base add` knows it by `HD2DS_Port`; instances are built
-  from it with links (above).
+  `Maps`, `Missions` and `mpmaplist.txt`. `hd2sm base add` knows it by `HD2DS_Port`, and passes over
+  the Windows servers (`HD2DS_SabreSquadron.exe`, `HD2DS.exe`), which do not run here; instances are
+  built from it with links (above).
 - **Started** in its game folder with hd2sm's start script, plus `-rpc 127.0.0.1:<game port>
   -rpctokenfile hd2sm_rpc_token.txt`: hd2sm manages it over the port's management protocol, on TCP
   `<game port>` and on this computer only (status, players, chat, kicks, next map, settings, quit). A new
