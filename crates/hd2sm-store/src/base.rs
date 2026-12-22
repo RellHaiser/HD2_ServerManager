@@ -41,7 +41,12 @@ fn load(
             id: row.get(0)?,
             name: row.get(1)?,
             path: PathBuf::from(row.get::<_, String>(2)?),
-            exes: data.exes,
+            // A scan from before off-Windows ones were left out may have recorded them.
+            exes: data
+                .exes
+                .into_iter()
+                .filter(|exe| exe.kind.runs_here())
+                .collect(),
             files: data.files,
             bytes: data.bytes,
             protected: data.protected,
