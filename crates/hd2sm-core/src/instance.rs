@@ -322,10 +322,12 @@ pub fn check_base_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Which dedicated server a file name is, when it is one (any case): [`ExeKind::exe_file_name`].
+/// Which dedicated server a file name is, when it is one this computer can run (any case):
+/// [`ExeKind::exe_file_name`], [`ExeKind::runs_here`].
 pub fn exe_kind_of(file_name: &str) -> Option<ExeKind> {
     [ExeKind::SabreSquadron, ExeKind::Hd2]
         .into_iter()
+        .filter(|kind| kind.runs_here())
         .find(|kind| kind.exe_file_name().eq_ignore_ascii_case(file_name))
 }
 
@@ -598,16 +600,19 @@ mod tests {
         assert!(check_base_name(&"x".repeat(65)).is_err());
         assert!(check_base_name("tab\there").is_err());
         #[cfg(windows)]
-        assert_eq!(
-            exe_kind_of("HD2DS_SABRESQUADRON.EXE"),
-            Some(ExeKind::SabreSquadron)
-        );
+        {
+            assert_eq!(
+                exe_kind_of("HD2DS_SABRESQUADRON.EXE"),
+                Some(ExeKind::SabreSquadron)
+            );
+            assert_eq!(exe_kind_of("hd2ds.exe"), Some(ExeKind::Hd2));
+        }
         #[cfg(not(windows))]
         {
             assert_eq!(exe_kind_of("hd2ds_port"), Some(ExeKind::SabreSquadron));
             assert_eq!(exe_kind_of("HD2DS_SabreSquadron.exe"), None);
+            assert_eq!(exe_kind_of("HD2DS.exe"), None);
         }
-        assert_eq!(exe_kind_of("hd2ds.exe"), Some(ExeKind::Hd2));
         assert_eq!(exe_kind_of("hd2.exe"), None);
     }
 }

@@ -16,7 +16,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use hd2sm_core::instance::{BaseInstall, ExeFound, FileEntry, drift, exe_kind_of};
-use hd2sm_core::model::{Actor, ExeKind};
+use hd2sm_core::model::Actor;
 use hd2sm_store::{NewAudit, Store};
 use hd2sm_win::ExeProfiles;
 use hd2sm_win::exe_profile::parse_hex;
@@ -40,12 +40,7 @@ pub async fn run(settings: &Settings, store: &Store, command: BaseCommand) -> an
             let scan = scan(&folder).await?;
             let exes = exes(settings, &scan.files)?;
             if exes.is_empty() {
-                bail!(
-                    "{} has no {} or {} at its top level",
-                    folder.display(),
-                    ExeKind::SabreSquadron.exe_file_name(),
-                    ExeKind::Hd2.exe_file_name()
-                );
+                bail!("{} has {NO_SERVER}", folder.display());
             }
             let protected = if no_protect {
                 false
@@ -174,6 +169,13 @@ pub async fn run(settings: &Settings, store: &Store, command: BaseCommand) -> an
     Ok(())
 }
 
+/// What a base install without a server hd2sm can run here lacks.
+const NO_SERVER: &str = if cfg!(windows) {
+    "no HD2DS_SabreSquadron.exe or HD2DS.exe at its top level"
+} else {
+    "no HD2DS_Port at its top level (copy the port's server package into it: the Windows servers do not run here)"
+};
+
 /// One base install as text.
 pub fn describe(base: &BaseInstall) -> String {
     let mut out = format!(
@@ -192,6 +194,9 @@ pub fn describe(base: &BaseInstall) -> String {
     } else {
         "the port's server, managed over its management protocol"
     };
+    if base.exes.is_empty() {
+        out.push_str(&format!("  {NO_SERVER}\n"));
+    }
     for exe in &base.exes {
         out.push_str(&format!(
             "  {}: {}\n",

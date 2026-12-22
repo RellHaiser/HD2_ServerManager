@@ -217,6 +217,7 @@ pub enum ExeArg {
     /// Sabre Squadron's server: HD2DS_SabreSquadron.exe (on Linux and FreeBSD the port's HD2DS_Port)
     Sabre,
     /// HD2DS.exe (Windows only)
+    #[cfg(windows)]
     Hd2,
 }
 
