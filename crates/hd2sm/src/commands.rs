@@ -124,6 +124,7 @@ async fn server(settings: &Settings, store: &Store, command: ServerCommand) -> a
             let mut new = NewServer::new(&slug, &name, port, game_dir);
             new.exe = match exe {
                 ExeArg::Sabre => ExeKind::SabreSquadron,
+                #[cfg(windows)]
                 ExeArg::Hd2 => ExeKind::Hd2,
             };
             let record = store.create_server(new).await?;

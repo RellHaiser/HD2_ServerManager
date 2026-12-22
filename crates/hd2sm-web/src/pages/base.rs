@@ -11,6 +11,13 @@ use super::format::{bytes, when};
 use super::{PageMeta, Viewer, error_page, render};
 use crate::admin::Admin;
 
+/// A server without a known build: off Windows it is the port's, which needs none.
+const UNKNOWN_BUILD: &str = if cfg!(windows) {
+    "build not recognised"
+} else {
+    "the port's server"
+};
+
 pub(crate) struct BaseRow {
     pub name: String,
     pub path: String,
@@ -53,9 +60,8 @@ pub(crate) async fn base_installs(State(admin): State<Arc<Admin>>, me: Viewer) -
                     .map(|e| {
                         (
                             e.file,
-                            e.build.map_or("build not recognised".to_owned(), |b| {
-                                format!("build {b}")
-                            }),
+                            e.build
+                                .map_or(UNKNOWN_BUILD.to_owned(), |b| format!("build {b}")),
                         )
                     })
                     .collect(),

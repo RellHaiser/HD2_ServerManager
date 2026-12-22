@@ -65,6 +65,12 @@ impl ExeKind {
             Self::Hd2 => "HD2DS.exe",
         }
     }
+
+    /// Whether this computer can run it: off Windows only the port's server runs, so the official
+    /// servers a game folder also holds are ordinary files there.
+    pub const fn runs_here(self) -> bool {
+        cfg!(windows) || matches!(self, Self::SabreSquadron)
+    }
 }
 
 /// Whether an admin wants the server up. Persisted; the supervisor works towards it.

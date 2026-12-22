@@ -1157,6 +1157,38 @@ async fn whitelists_belong_to_their_server_and_reach_the_spec() {
     assert!(store.whitelist(alpha).await.unwrap().is_empty());
 }
 
+/// Older scans recorded `HD2DS.exe` off Windows too, where it cannot run.
+#[tokio::test]
+async fn base_installs_only_list_the_servers_this_computer_runs() {
+    use hd2sm_core::instance::ExeFound;
+    use hd2sm_core::model::ExeKind;
+
+    let store = memory().await;
+    let found = |kind: ExeKind| ExeFound {
+        kind,
+        file: kind.exe_file_name().into(),
+        sha256: "ab".repeat(32),
+        build: None,
+    };
+    let base = store
+        .add_base_install(
+            "Vanilla".into(),
+            PathBuf::from("/srv/hd2"),
+            vec![found(ExeKind::Hd2), found(ExeKind::SabreSquadron)],
+            Vec::new(),
+            false,
+            t(0),
+        )
+        .await
+        .unwrap();
+    let kinds: Vec<ExeKind> = base.exes.iter().map(|exe| exe.kind).collect();
+    if cfg!(windows) {
+        assert_eq!(kinds, [ExeKind::Hd2, ExeKind::SabreSquadron]);
+    } else {
+        assert_eq!(kinds, [ExeKind::SabreSquadron]);
+    }
+}
+
 #[tokio::test]
 async fn base_installs_keep_their_manifest() {
     use hd2sm_core::instance::{ExeFound, FileEntry};

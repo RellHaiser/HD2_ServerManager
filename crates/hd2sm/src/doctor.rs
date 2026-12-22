@@ -470,6 +470,19 @@ impl HostDoctor {
             tokio::task::spawn_blocking(move || sha256_file(&exe)).await
         };
         checks.push(match identified {
+            _ if !server.settings.exe.runs_here() => Check::new(
+                area,
+                "Server build",
+                Status::Problem,
+                format!(
+                    "it is set to run {}, which runs on Windows only",
+                    server.settings.exe.exe_file_name()
+                ),
+            )
+            .fix(format!(
+                "hd2sm server remove {area}, then add it again (it then runs the port's {})",
+                ExeKind::SabreSquadron.exe_file_name()
+            )),
             // Off Windows only the port's server runs, managed over its management protocol: no build
             // profile is needed for its players.
             Ok(Ok(_)) if !cfg!(windows) => Check::new(

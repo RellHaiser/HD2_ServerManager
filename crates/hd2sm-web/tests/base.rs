@@ -44,7 +44,12 @@ async fn base_installs_are_listed_for_installation_admins() {
     assert_eq!(listed.json[0]["protected"], true);
     let (status, html) = rig.raw("GET", "/admin/base-installs", Some(&admin)).await;
     assert_eq!(status, 200);
-    assert!(html.contains("D:/HD2/Vanilla") && html.contains("build not recognised"));
+    assert!(html.contains("D:/HD2/Vanilla"));
+    assert!(html.contains(if cfg!(windows) {
+        "build not recognised"
+    } else {
+        "the port&#39;s server"
+    }));
 
     let server_admin = rig
         .user(
