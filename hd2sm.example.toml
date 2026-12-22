@@ -1,17 +1,19 @@
-# hd2sm.toml: hd2sm's bootstrap settings. Copy this file to hd2sm.toml next to hd2sm.exe and change what
-# you need; everything else (servers, profiles, users, bans, schedules) lives in the database and is
-# edited on the admin site or with the hd2sm commands. A missing file means all defaults
-# (unless --config names it: then hd2sm refuses to start).
+# hd2sm.toml: hd2sm's bootstrap settings. Copy this file to hd2sm.toml next to the hd2sm program and
+# change what you need; everything else (servers, profiles, users, bans, schedules) lives in the database
+# and is edited on the admin site or with the hd2sm commands. A missing file means all defaults (unless
+# --config names it: then hd2sm refuses to start).
 # Lines starting with # are comments; uncomment a line to use it.
 
 [paths]
 # The data folder: database, logs, backups, certificates. Relative paths are relative to this file.
+# Forward slashes work on every system, Windows included ("D:/hd2sm/data"); a backslash must be doubled.
 data = "data"
-# Servers' own game folders (default "instances" in the data folder). Keep it on the same NTFS volume as
-# the base installs: instances are then hard links instead of full copies.
-# instances = "D:\\hd2sm\\instances"
+# Servers' own game folders (default "instances" in the data folder). Keep it on the same volume (drive or
+# file system) as the base installs, so instances are hard links. Where those cannot be made, such as on
+# another volume, Windows makes full copies, and Linux and FreeBSD symbolic links.
+# instances = "/srv/hd2sm/instances"
 # The mod library (default "mods" in the data folder); the same volume as the instances too.
-# mods = "D:\\hd2sm\\mods"
+# mods = "/srv/hd2sm/mods"
 # Extra server builds hd2sm should recognise (relative to the data folder).
 # exe_profiles = "exe_profiles.toml"
 
@@ -66,7 +68,8 @@ keep = 14                           # daily backups kept (1–365); others are n
 # The community master server's IPv4 address, for the GameSpy names in the hosts file. Without it the
 # hosts file is left alone: hd2sm never guesses it.
 # gamespy_host = "78.47.255.224"
-# The Windows account hd2sm runs as, given access to its folders (default: the account running setup).
+# The account hd2sm runs as, given access to its folders (default: on Windows the account running setup,
+# on Linux and FreeBSD "hd2sm").
 # account = "hd2sm"
 firewall = true                     # false: hd2sm makes no firewall rules
 
