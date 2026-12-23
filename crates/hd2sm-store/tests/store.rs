@@ -134,7 +134,7 @@ async fn servers_validate_names_and_port_ranges() {
 
     assert!(matches!(
         store.create_server(server("alpha", 12001)).await,
-        Err(StoreError::Conflict(_))
+        Err(StoreError::Conflict(m)) if m == "a server with this URL name already exists"
     ));
     match store.create_server(server("bravo", 11003)).await {
         Err(StoreError::Conflict(message)) => assert!(message.contains("overlap"), "{message}"),
@@ -1235,7 +1235,18 @@ async fn base_installs_keep_their_manifest() {
     assert_eq!(store.base_files(base.id).await.unwrap(), files);
     assert_eq!(store.base_install("vanilla".into()).await.unwrap(), base);
 
-    for (name, path) in [("VANILLA", "D:/HD2/Other"), ("Other", "d:/hd2/vanilla")] {
+    for (name, path, taken) in [
+        (
+            "VANILLA",
+            "D:/HD2/Other",
+            "a base install with this name already exists",
+        ),
+        (
+            "Other",
+            "d:/hd2/vanilla",
+            "this folder is already registered as a base install",
+        ),
+    ] {
         assert!(
             matches!(
                 store
@@ -1248,7 +1259,7 @@ async fn base_installs_keep_their_manifest() {
                         t(1)
                     )
                     .await,
-                Err(StoreError::Conflict(_))
+                Err(StoreError::Conflict(m)) if m == taken
             ),
             "{name} {path}"
         );
@@ -1417,7 +1428,7 @@ async fn mods_keep_versions_and_files() {
         store
             .add_mod_version("cmp".into(), None, version("1.0"), t(1))
             .await,
-        Err(StoreError::Conflict(_))
+        Err(StoreError::Conflict(m)) if m == "this mod already has that version"
     ));
     for (slug, v) in [("CMP x", "2.0"), ("cmp", "2 0")] {
         assert!(matches!(
