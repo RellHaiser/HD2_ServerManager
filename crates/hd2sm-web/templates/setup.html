@@ -5,7 +5,7 @@
   <div class="panel">
   {% if open %}
     <p>Create the first installation admin. You set up two-step sign-in right after.</p>
-    <form class="stack" hx-post="/admin/api/setup" hx-swap="none" data-then="go:/admin/login?setup=done">
+    <form class="stack" method="post" hx-post="/admin/api/setup" hx-swap="none" data-then="go:/admin/login?setup=done">
       {% if token.is_empty() %}
       <label>Setup token <input name="token" class="mono" required autocomplete="off">
         <span class="hint">hd2sm run prints it at start and writes it to setup-token.txt in its data folder.</span></label>
