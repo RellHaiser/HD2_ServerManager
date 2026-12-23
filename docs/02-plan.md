@@ -759,7 +759,7 @@ with a rotating salt, retention configurable) and an admin-visible event.
 ### 12.2 Controls checklist
 
 The review of these controls in step 6j, with its findings, fixes and what stays open, is
-[08](08-security-review.md).
+[08](08-security-review.md), with the outside tests of 2026-12-23.
 
 - TLS on the admin listener always (self-signed generated on first run, or provided cert, or ACME); plain
   HTTP only when bound to loopback behind a reverse proxy. HSTS on admin. Public listener may be HTTP or HTTPS.

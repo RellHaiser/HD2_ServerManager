@@ -172,7 +172,8 @@ reachable directly:
 2. Restrict who may connect: `[admin] allow_ips = ["192.0.2.0/24"]`.
 3. Run `hd2sm setup --apply` again for the firewall rule.
 
-Do not put the admin site on the open internet before an outside security review: see section 15.
+Do not put the admin site on the open internet. It has had two short outside tests, but no full outside
+review: see section 15.
 
 **Certificate.**
 - The self-signed one covers localhost, the loopback addresses, the computer name and
@@ -187,6 +188,20 @@ Do not put the admin site on the open internet before an outside security review
   only see the proxy.
 - If the proxy changes the host name, add the public address to `[admin] extra_origins`.
 - Configure the proxy not to log query strings: one-time setup links carry their token there.
+- Let the proxy send HSTS, which makes browsers use HTTPS only. With `tls = "off"` hd2sm does not send it
+  unless `[admin] hsts = true`, and it never does on the public site. In Caddy (the `>` replaces the header if hd2sm sends one too):
+
+  ```caddy
+  hd2.example.org {
+      header >Strict-Transport-Security "max-age=31536000"
+      reverse_proxy 127.0.0.1:8080
+  }
+  ```
+
+  The value is in seconds, here a year; try `86400` (a day) first. More settings are separated by
+  semicolons (`max-age=31536000; includeSubDomains`): with a comma, browsers ignore the whole header.
+- Leave `Cache-Control` to hd2sm, which sets it for each page. A proxy that adds its own to every answer
+  sends it twice and stops browsers from caching images and downloads.
 
 Use a different host name for the admin site than for the public site.
 
@@ -622,8 +637,10 @@ In short:
   its folders.
 - **Use the computer for the game servers only.** Every account signed in on it can use hd2sm's control
   API on 127.0.0.1, which has no accounts of its own.
-- **Keep the admin site private.** Use loopback, a VPN, or `allow_ips`. An outside security review is
-  planned before it is put on the open internet.
+- **Keep the admin site private.** Use loopback, a VPN, or `allow_ips`. Two outside tests on 2026-12-23
+  (a ZAP scan and a short automated pentest by Abacus.AI) found only low-risk problems, now fixed or
+  covered in section 5. They did not test what a user with few rights can reach, or two-step sign-in, so
+  they do not replace a full outside review.
 - **Unknown server builds still run.** Add their exe profile (`[paths] exe_profiles`) so hd2sm can read
   players' addresses for bans.
 
@@ -650,10 +667,10 @@ the server's console):
 
 **Tried on Windows Server 2022** by the owner: with DirectPlay removed in Server Manager, `hd2sm setup`
 reported it off; `hd2sm setup --apply` turned it on, and a server then started (without DirectPlay it
-crashes). `hd2sm setup --apply` also wrote the GameSpy hosts entries there.
+crashes). `hd2sm setup --apply` also wrote the GameSpy hosts entries there. Both sites were reached from the
+internet through Caddy, in the outside security tests (section 15).
 
 **Not tried yet:**
 - the autostart task at a real sign-in, and an auto-logon session that stays locked;
 - a release built by the release workflow;
-- a real Prometheus;
-- the public or admin site reached from the internet.
+- a real Prometheus.

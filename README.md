@@ -60,21 +60,26 @@ has passed. The [plan](docs/02-plan.md) records each step and what was tried.
 - **Tried from the release zip with a stand-in server:** upgrades with takeover, servers created and
   deleted on the admin site, restart all, maintenance, backups and restore, `hd2sm setup --apply`, and the
   start-at-logon task.
-- **Not tried yet:** the task starting at a real sign-in, the release workflow, and sites reached from the
-  internet. The
+- **Tried from the internet:** both sites on Windows Server 2022 behind Caddy, in the outside tests below.
+- **Not tried yet:** the task starting at a real sign-in, and the release workflow. The
   [operator guide's last section](docs/07-operator-guide.md#16-what-has-been-tried-on-a-real-server) has
   the details.
 
 A [security review](docs/08-security-review.md) was done before the first release. The largest open
-item: the game servers run under hd2sm's own account. An outside review is still planned before anyone
-puts the admin site on the open internet.
+item: the game servers run under hd2sm's own account.
+
+On 2026-12-23 hd2sm was also tested from outside, with a ZAP scan and a short automated pentest by
+Abacus.AI. The real problems they found were all low risk: two in hd2sm, now fixed, and two in the proxy's
+settings, now covered in the operator guide. The
+[results](docs/08-security-review.md#outside-tests-2026-12-23) also list what was not tested. Keep the admin
+site off the open internet until it has had a full outside review.
 
 ## Documents
 
 | File | What it covers |
 |---|---|
 | [docs/07-operator-guide.md](docs/07-operator-guide.md) | Installing and running hd2sm: requirements, setup, the first admin, certificates and proxies, base installs, servers and mods, the public site, autostart, backups, upgrades, privacy, Prometheus, troubleshooting |
-| [docs/08-security-review.md](docs/08-security-review.md) | The security review: what was checked, fixed and left open, and why |
+| [docs/08-security-review.md](docs/08-security-review.md) | The security review and the outside tests: what was checked, fixed and left open, and why |
 | [docs/02-plan.md](docs/02-plan.md) | The design: architecture and crates, data model, server integration, supervisor, bans, instances and mods, roles, admin UI, public site, security, HTTP surface, operations, testing, the roadmap with every step as built, risks, open questions |
 | [docs/01-reference-analysis.md](docs/01-reference-analysis.md) | How ServerManager and spectre work, console facts from the HD2 source port, the feature parity matrix |
 | [docs/03-spike-s4-player-table.md](docs/03-spike-s4-player-table.md) | Where the server keeps its player records, per build, and what `listplayers` and `kickplayer` do with them |
