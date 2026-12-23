@@ -23,7 +23,7 @@ default-members = ["crates/hd2sm"]
 # - Made base install properly immutable
 # - Can white label public site
 # - DirectPlay detection was a false positive, fixed
-version = "0.3.0"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
