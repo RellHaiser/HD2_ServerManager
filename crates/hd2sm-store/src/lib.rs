@@ -97,11 +97,38 @@ impl From<rusqlite::Error> for StoreError {
             return if message.contains("FOREIGN KEY") {
                 Self::Invalid("it refers to something that does not exist".into())
             } else {
-                Self::Conflict(format!("already taken ({message})"))
+                Self::Conflict(taken(&message).into())
             };
         }
         Self::Sqlite(error)
     }
+}
+
+/// What to tell the user when a unique value is taken. SQLite's own message names tables and columns, so it
+/// is only used to tell which value it was, never shown.
+fn taken(message: &str) -> &'static str {
+    const KNOWN: [(&str, &str); 7] = [
+        (
+            "profiles.name",
+            "a profile with this name already exists on this server",
+        ),
+        ("servers.slug", "a server with this URL name already exists"),
+        ("servers.port", "another server already uses this port"),
+        (
+            "base_installs.name",
+            "a base install with this name already exists",
+        ),
+        (
+            "base_installs.path",
+            "this folder is already registered as a base install",
+        ),
+        ("mods.slug", "a mod with this URL name already exists"),
+        ("mod_versions.version", "this mod already has that version"),
+    ];
+    KNOWN
+        .iter()
+        .find(|(column, _)| message.contains(column))
+        .map_or("already taken", |(_, text)| text)
 }
 
 /// The database. Cheap to clone; clones share the connection.

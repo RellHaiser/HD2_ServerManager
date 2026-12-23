@@ -272,6 +272,29 @@ async fn bad_profiles_are_refused() {
     assert_eq!(unchanged.json["session_name"], "Test server");
 }
 
+/// A taken name is said in plain words: SQLite's own message names tables and columns.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_profile_name_says_so_without_database_names() {
+    let rig = Rig::relaxed().await;
+    let me = admin(&rig).await;
+    let main = rig.add_profile(rig.alpha, "Main").await;
+    let other = rig.add_profile(rig.alpha, "Other").await;
+    let profiles = "/admin/api/servers/alpha/profiles";
+    let body = Some(json!({ "name": "Main", "rotation": ["Africa2"] }));
+    for (method, path) in [
+        ("POST", profiles.to_owned()),
+        ("PUT", format!("{profiles}/{other}")),
+        ("POST", format!("{profiles}/{main}/duplicate")),
+    ] {
+        let reply = rig.call(method, &path, Some(&me), body.clone()).await;
+        assert_eq!(reply.status, 409, "{method} {path}: {}", reply.json);
+        assert_eq!(
+            reply.json["error"], "a profile with this name already exists on this server",
+            "{method} {path}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn maps_come_from_mpmaplist() {
     let rig = Rig::relaxed().await;
