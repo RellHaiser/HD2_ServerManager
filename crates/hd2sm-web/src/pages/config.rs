@@ -10,7 +10,7 @@ use axum::response::Response;
 use hd2sm_core::access::Side;
 use hd2sm_core::config::AnnounceMode;
 use hd2sm_core::console::{Password, SessionName};
-use hd2sm_core::model::{Difficulty, Domain, Profile, Style, VoiceCodec};
+use hd2sm_core::model::{Difficulty, Domain, HostOption, Profile, Style, VoiceCodec};
 use hd2sm_core::schedule::ScheduleRule;
 use hd2sm_store::ServerRecord;
 use serde::Serialize;
@@ -115,6 +115,28 @@ pub(crate) struct BoolField {
     pub checked: bool,
 }
 
+/// One of OpenHD2's own on/off settings.
+pub(crate) struct OptionField {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub choices: Vec<Choice>,
+}
+
+fn option(key: &'static str, label: &'static str, current: HostOption) -> OptionField {
+    OptionField {
+        key,
+        label,
+        choices: choices(
+            &[
+                (HostOption::Server, "Server's ini file"),
+                (HostOption::On, "On"),
+                (HostOption::Off, "Off"),
+            ],
+            current,
+        ),
+    }
+}
+
 pub(crate) struct CatalogEntry {
     pub style: String,
     pub name: String,
@@ -141,6 +163,9 @@ struct ProfileEditPage {
     codecs: Vec<Choice>,
     numbers: Vec<NumberField>,
     coop_numbers: Vec<NumberField>,
+    /// OpenHD2's own settings, on a server that runs it: the compass, and those of a cooperative game.
+    compass: Option<OptionField>,
+    coop_options: Vec<OptionField>,
     /// Shared respawns in a cooperative game (`teamlives`).
     team_lives: bool,
     limits: Vec<NumberField>,
@@ -196,6 +221,7 @@ async fn edit_page(
         Vec::new()
     };
     let p = profile;
+    let openhd2 = server.settings.exe.is_openhd2();
     let title = match id {
         Some(_) => format!("{} · {}", p.name, server.settings.name),
         None => format!("New profile · {}", server.settings.name),
@@ -287,6 +313,20 @@ async fn edit_page(
             min: -1,
             hint: "respawns, 0–99; -1: no limit",
         }],
+        compass: openhd2.then(|| option("compass", "Compass", p.compass)),
+        coop_options: if openhd2 {
+            vec![
+                option("knife_takedowns", "Knife takedowns", p.knife_takedowns),
+                option("carry_bodies", "Carry bodies", p.carry_bodies),
+                option(
+                    "coop_disguise",
+                    "Uniform disguise and stealth meter",
+                    p.coop_disguise,
+                ),
+            ]
+        } else {
+            Vec::new()
+        },
         team_lives: p.team_lives,
         limits: vec![
             number("max_ping", "Highest ping", p.max_ping, "ms; 0: no limit"),

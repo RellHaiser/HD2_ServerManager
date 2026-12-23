@@ -38,7 +38,8 @@ impl Game {
             dir,
             port: free_game_port(),
         };
-        let script = build_start_script(game.port, &game.profile()).unwrap();
+        let script =
+            build_start_script(game.port, ExeKind::SabreSquadron, &game.profile()).unwrap();
         std::fs::write(
             game.dir.path().join(START_SCRIPT_FILE),
             script.file_contents(),

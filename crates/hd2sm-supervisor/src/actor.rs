@@ -530,7 +530,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
             profile.rotation = starting_at(&profile.rotation, start_index);
         }
         self.start_index = Some(start_index);
-        let script = match build_start_script(self.spec.port, &profile) {
+        let script = match build_start_script(self.spec.port, self.spec.exe, &profile) {
             Ok(script) => script,
             Err(error) => return self.give_up(format!("cannot start: {error}")).await,
         };
@@ -1375,7 +1375,7 @@ impl<H: DsHost, B: ServerBackend<H::Process>> Actor<H, B> {
     }
 
     async fn apply_profile(&mut self, profile: Profile) {
-        let mut diff = diff_profiles(&self.spec.profile, &profile);
+        let mut diff = diff_profiles(self.spec.exe, &self.spec.profile, &profile);
         // More than 6 co-op players needs the limit lifted, which happens only when the server starts.
         if wants_coop_lifted(&profile)
             && self.process.is_some()

@@ -252,6 +252,28 @@ impl Difficulty {
     }
 }
 
+/// One of OpenHD2's own on/off settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostOption {
+    /// Not sent: the `[Game]` setting in the server's ini file decides.
+    #[default]
+    Server,
+    On,
+    Off,
+}
+
+impl HostOption {
+    /// The value to send, if any.
+    pub fn console_value(self) -> Option<i32> {
+        match self {
+            Self::Server => None,
+            Self::On => Some(1),
+            Self::Off => Some(0),
+        }
+    }
+}
+
 /// Voice chat codec, in the order of the console's codec keywords (`vr12` .. `pcm`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -332,6 +354,10 @@ pub enum ProfileField {
     WhitelistOnly,
     ClanMode,
     SkipCdKeyCheck,
+    Compass,
+    KnifeTakedowns,
+    CarryBodies,
+    CoopDisguise,
 }
 
 /// A named set of game settings for one server (ServerManager's `<config>`, spectre's `ServerConfig`).
@@ -391,6 +417,19 @@ pub struct Profile {
     /// ship is rejected as "in use" for a second player. hd2sm-side; not sent to the server.
     #[serde(default)]
     pub skip_cdkey_check: bool,
+    /// The compass in every style, for soldiers who carry one. Like the next three, a setting only
+    /// OpenHD2's server has and is sent.
+    #[serde(default)]
+    pub compass: HostOption,
+    /// Knife takedowns in cooperative games.
+    #[serde(default)]
+    pub knife_takedowns: HostOption,
+    /// Carrying bodies in cooperative games.
+    #[serde(default)]
+    pub carry_bodies: HostOption,
+    /// Enemy uniforms as a disguise, and the stealth meter, in cooperative games.
+    #[serde(default)]
+    pub coop_disguise: HostOption,
 }
 
 impl Profile {
@@ -434,7 +473,24 @@ impl Profile {
             whitelist_only: false,
             clan: None,
             skip_cdkey_check: false,
+            compass: HostOption::Server,
+            knife_takedowns: HostOption::Server,
+            carry_bodies: HostOption::Server,
+            coop_disguise: HostOption::Server,
         }
+    }
+
+    /// The settings only OpenHD2's server has. The server takes the compass at any time, the others only
+    /// before it hosts.
+    pub fn openhd2_settings(&self) -> [(ProfileField, NumericSetting, HostOption); 4] {
+        use NumericSetting as N;
+        use ProfileField as F;
+        [
+            (F::Compass, N::Compass, self.compass),
+            (F::KnifeTakedowns, N::KnifeTakedowns, self.knife_takedowns),
+            (F::CarryBodies, N::CarryBodies, self.carry_bodies),
+            (F::CoopDisguise, N::CoopDisguise, self.coop_disguise),
+        ]
     }
 
     /// The settings typed as `<keyword> <number>`, with the value the profile holds.
@@ -572,6 +628,30 @@ mod tests {
         let json = serde_json::to_string(&profile).unwrap();
         let back: Profile = serde_json::from_str(&json).unwrap();
         assert_eq!(back, profile);
+    }
+
+    #[test]
+    fn profiles_saved_before_openhd2s_settings_leave_them_to_the_server() {
+        let mut profile = Profile::new(
+            "Main",
+            SessionName::new("Test server").unwrap(),
+            Style::Cooperative,
+            vec![MapName::new("Brest").unwrap()],
+        );
+        let mut json = serde_json::to_value(&profile).unwrap();
+        let fields = json.as_object_mut().unwrap();
+        for key in [
+            "compass",
+            "knife_takedowns",
+            "carry_bodies",
+            "coop_disguise",
+        ] {
+            assert_eq!(fields.remove(key).unwrap(), "server");
+        }
+        let old: Profile = serde_json::from_value(json).unwrap();
+        assert_eq!(old, profile);
+        profile.compass = HostOption::On;
+        assert_ne!(old, profile);
     }
 
     #[test]

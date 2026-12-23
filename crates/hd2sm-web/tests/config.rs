@@ -145,6 +145,56 @@ async fn coop_lives_can_be_unlimited_and_team_lives_sit_with_them() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn openhd2s_settings_are_edited_where_its_server_runs() {
+    let rig = Rig::relaxed().await;
+    let me = admin(&rig).await;
+    let main = rig.add_profile(rig.alpha, "Main").await;
+    let path = format!("/admin/api/servers/alpha/profiles/{main}");
+    let saved = rig
+        .call(
+            "PUT",
+            &path,
+            Some(&me),
+            Some(json!({ "compass": "on", "carry_bodies": "off" })),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.json);
+    let profile = &saved.json["profile"];
+    assert_eq!(profile["compass"], "on");
+    assert_eq!(profile["carry_bodies"], "off");
+    assert_eq!(profile["knife_takedowns"], "server");
+    let refused = rig
+        .call("PUT", &path, Some(&me), Some(json!({ "compass": "maybe" })))
+        .await;
+    assert_eq!(refused.status.as_u16() / 100, 4, "{}", refused.json);
+
+    let (status, html) = rig
+        .raw(
+            "GET",
+            &format!("/admin/servers/alpha/profiles/{main}"),
+            Some(&me),
+        )
+        .await;
+    assert_eq!(status, 200);
+    // The rig's server is Sabre Squadron's: the official one on Windows, OpenHD2's elsewhere.
+    for key in [
+        "compass",
+        "knife_takedowns",
+        "carry_bodies",
+        "coop_disguise",
+    ] {
+        assert_eq!(
+            html.contains(&format!(r#"<select name="{key}">"#)),
+            !cfg!(windows),
+            "{key}"
+        );
+    }
+    if !cfg!(windows) {
+        assert!(html.contains(r#"<option value="on" selected>On</option>"#));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn passwords_never_come_back() {
     let rig = Rig::relaxed().await;
     let me = admin(&rig).await;

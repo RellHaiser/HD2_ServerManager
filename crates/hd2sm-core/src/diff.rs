@@ -9,7 +9,7 @@
 //! - Map rotation changes need a restart for now; `mapname`/`removemap` may make them hot after S6.
 
 use crate::console::{ConsoleCmd, Password};
-use crate::model::{Profile, ProfileField};
+use crate::model::{ExeKind, Profile, ProfileField};
 
 /// The effect of replacing one profile with another on a running server.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -32,9 +32,16 @@ impl ProfileDiff {
     }
 }
 
+/// Whether OpenHD2's server takes the setting while it hosts. The others are fixed at its start.
+fn openhd2_hot(field: ProfileField) -> bool {
+    field == ProfileField::Compass
+}
+
 /// Compares two versions of the profile a server is running. If a restart is required and the admin
 /// restarts, the `hot` commands are not needed: the new start script carries everything.
-pub fn diff_profiles(old: &Profile, new: &Profile) -> ProfileDiff {
+///
+/// OpenHD2's own settings mean nothing to an official server (`exe`): there they only change in hd2sm.
+pub fn diff_profiles(exe: ExeKind, old: &Profile, new: &Profile) -> ProfileDiff {
     let mut diff = ProfileDiff::default();
 
     if old.name != new.name {
@@ -78,6 +85,27 @@ pub fn diff_profiles(old: &Profile, new: &Profile) -> ProfileDiff {
         }
     }
 
+    for ((field, setting, old_option), (_, _, new_option)) in old
+        .openhd2_settings()
+        .into_iter()
+        .zip(new.openhd2_settings())
+    {
+        if old_option == new_option {
+            continue;
+        }
+        if !exe.is_openhd2() {
+            diff.manager_only.push(field);
+            continue;
+        }
+        match new_option.console_value() {
+            Some(value) if openhd2_hot(field) => {
+                diff.hot.push((field, ConsoleCmd::Set(setting, value)));
+            }
+            // No command gives a setting back to the server's ini file.
+            _ => diff.restart_required.push(field),
+        }
+    }
+
     secret_change(
         &mut diff,
         ProfileField::Password,
@@ -116,7 +144,7 @@ fn secret_change(
 mod tests {
     use super::*;
     use crate::console::{MapName, SessionName};
-    use crate::model::{Difficulty, Domain, Style};
+    use crate::model::{Difficulty, Domain, HostOption, Style};
     use crate::rules::NumericSetting;
 
     fn profile() -> Profile {
@@ -137,7 +165,7 @@ mod tests {
 
     #[test]
     fn identical_profiles_have_no_diff() {
-        assert!(diff_profiles(&profile(), &profile()).is_empty());
+        assert!(diff_profiles(ExeKind::SabreSquadron, &profile(), &profile()).is_empty());
     }
 
     #[test]
@@ -148,7 +176,7 @@ mod tests {
         new.friendly_fire = false;
         new.coop_difficulty = Difficulty::Easy;
         new.max_inactivity = 300;
-        let diff = diff_profiles(&old, &new);
+        let diff = diff_profiles(ExeKind::SabreSquadron, &old, &new);
         assert!(!diff.needs_restart());
         assert_eq!(
             lines(&diff),
@@ -178,7 +206,7 @@ mod tests {
         new.style = Style::Deathmatch;
         new.rotation.push(MapName::new("Africa1").unwrap());
         new.skip_cdkey_check = !old.skip_cdkey_check;
-        let diff = diff_profiles(&old, &new);
+        let diff = diff_profiles(ExeKind::SabreSquadron, &old, &new);
         assert_eq!(diff.manager_only, [ProfileField::Name]);
         assert_eq!(
             diff.restart_required,
@@ -194,18 +222,43 @@ mod tests {
     }
 
     #[test]
+    fn of_openhd2s_settings_only_the_compass_is_hot() {
+        let old = profile();
+        let mut new = profile();
+        new.compass = HostOption::On;
+        new.knife_takedowns = HostOption::On;
+        new.carry_bodies = HostOption::Off;
+        let diff = diff_profiles(ExeKind::OpenHd2, &old, &new);
+        assert_eq!(lines(&diff), ["compass 1"]);
+        assert_eq!(
+            diff.restart_required,
+            [ProfileField::KnifeTakedowns, ProfileField::CarryBodies]
+        );
+
+        let back = diff_profiles(ExeKind::OpenHd2, &new, &old);
+        assert!(back.hot.is_empty(), "the ini file's value is not known");
+        assert!(back.restart_required.contains(&ProfileField::Compass));
+
+        if cfg!(windows) {
+            let official = diff_profiles(ExeKind::SabreSquadron, &old, &new);
+            assert!(official.hot.is_empty() && !official.needs_restart());
+            assert_eq!(official.manager_only.len(), 3);
+        }
+    }
+
+    #[test]
     fn passwords_set_or_changed_are_hot_but_removal_needs_a_restart() {
         let mut old = profile();
         let mut new = profile();
         new.password = Some(Password::new("join").unwrap());
         new.admin_pass = Some(Password::new("boss").unwrap());
-        let diff = diff_profiles(&old, &new);
+        let diff = diff_profiles(ExeKind::SabreSquadron, &old, &new);
         assert_eq!(lines(&diff), ["password \"join\"", "adminpass \"boss\""]);
 
         old.password = new.password.clone();
         old.admin_pass = Some(Password::new("old boss").unwrap());
         new.password = None;
-        let diff = diff_profiles(&old, &new);
+        let diff = diff_profiles(ExeKind::SabreSquadron, &old, &new);
         assert_eq!(lines(&diff), ["adminpass \"boss\""]);
         assert_eq!(diff.restart_required, [ProfileField::Password]);
     }

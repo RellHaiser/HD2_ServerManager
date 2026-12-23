@@ -38,6 +38,10 @@
     <div class="checks">
       {% for f in flags %}<label class="check"><input type="checkbox" name="{{ f.key }}" data-bool{% if f.checked %} checked{% endif %}> {{ f.label }}</label>{% endfor %}
     </div>
+    {% if let Some(f) = compass %}<div class="fields">
+      <label>{{ f.label }} <select name="{{ f.key }}">{% call m::choice_options(&f.choices) %}{% endcall %}</select>
+        <span class="hint">For soldiers who carry one: the map must allow item 9 in mpmaplist.txt. In cooperative games it also shows players and enemies.</span></label>
+    </div>{% endif %}
   </section>
 
   <div class="grid2">
@@ -50,6 +54,10 @@
       <div class="checks">
         <label class="check"><input type="checkbox" name="team_lives" data-bool{% if team_lives %} checked{% endif %}> Team lives: respawns shared by the team</label>
       </div>
+      {% if !coop_options.is_empty() %}<div class="fields">
+        {% for f in coop_options %}<label>{{ f.label }} <select name="{{ f.key }}">{% call m::choice_options(&f.choices) %}{% endcall %}</select></label>{% endfor %}
+      </div>
+      <p class="hint">OpenHD2's own. Changing these needs a restart.</p>{% endif %}
     </section>
     <section class="panel">
       <h2>Limits and voice</h2>
