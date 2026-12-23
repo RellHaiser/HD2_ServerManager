@@ -6,7 +6,8 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::Response;
-use hd2sm_core::model::{DesiredState, ServerId};
+use hd2sm_core::instance::BaseInstall;
+use hd2sm_core::model::{DesiredState, ExeKind, ServerId};
 use hd2sm_core::rbac::{On, Permission};
 use hd2sm_store::EventQuery;
 use hd2sm_supervisor::{ServerSnapshot, ServerState};
@@ -251,8 +252,20 @@ impl HostTiles {
 pub(crate) struct AddServer {
     /// Base installs to build from.
     bases: Vec<String>,
+    /// (value, file name) of the servers in them, when there is a choice.
+    exes: Vec<(&'static str, &'static str)>,
     /// A free port to suggest: ten above the highest in use.
     port: u16,
+}
+
+/// The servers a new one can run, when the base installs have more than one kind.
+fn exe_choice(bases: &[BaseInstall]) -> Vec<(&'static str, &'static str)> {
+    let found: Vec<_> = ExeKind::ALL
+        .into_iter()
+        .filter(|kind| bases.iter().any(|b| b.exes.iter().any(|e| e.kind == *kind)))
+        .map(|kind| (kind.as_str(), kind.exe_file_name()))
+        .collect();
+    if found.len() > 1 { found } else { Vec::new() }
 }
 
 pub(crate) struct EveryMaintenance {
@@ -304,8 +317,8 @@ pub(crate) async fn dashboard(State(admin): State<Arc<Admin>>, me: Viewer) -> Re
     };
     let add_server =
         if me.can(Permission::ServersCreate, On::Installation) && admin.builder().is_some() {
-            let bases = match admin.store().base_installs().await {
-                Ok(bases) => bases.into_iter().map(|b| b.name).collect(),
+            let bases: Vec<BaseInstall> = match admin.store().base_installs().await {
+                Ok(bases) => bases,
                 Err(error) => return error_page(Some(&me), error.into()),
             };
             let highest = admin
@@ -317,7 +330,8 @@ pub(crate) async fn dashboard(State(admin): State<Arc<Admin>>, me: Viewer) -> Re
                 .map(|s| s.settings.port.get())
                 .max();
             Some(AddServer {
-                bases,
+                exes: exe_choice(&bases),
+                bases: bases.into_iter().map(|b| b.name).collect(),
                 port: highest.map_or(11001, |p| p.saturating_add(10).min(65532)),
             })
         } else {

@@ -162,7 +162,7 @@ fn a_server_runs_on_without_hd2sm_and_is_taken_over() {
     };
     assert!(host.adopt(&later).unwrap().is_none(), "another start time");
     let elsewhere = ProcessRecord {
-        exe_path: game.dir.path().join("elsewhere").join("HD2DS_Port"),
+        exe_path: game.dir.path().join("elsewhere").join("OpenHD2DS"),
         ..record.clone()
     };
     assert!(host.adopt(&elsewhere).unwrap().is_none(), "another exe");
@@ -207,8 +207,8 @@ fn a_missing_server_is_not_found() {
 
 #[test]
 fn names_cut_by_the_system_still_match() {
-    let exe = Path::new("/srv/game/HD2DS_Port");
-    assert!(name_matches("HD2DS_Port", exe));
+    let exe = Path::new("/srv/game/OpenHD2DS");
+    assert!(name_matches("OpenHD2DS", exe));
     assert!(!name_matches("HD2DS", exe));
     assert!(!name_matches("", exe));
     let long = Path::new("/srv/game/a_very_long_server_name");

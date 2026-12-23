@@ -32,6 +32,9 @@
       <label>Game port <input name="port" type="number" min="1024" max="65532" value="{{ add.port }}" required>
         <span class="hint">and the next three</span></label>
       <label>Base install <select name="base">{% for b in add.bases %}<option>{{ b }}</option>{% endfor %}</select></label>
+      {% if !add.exes.is_empty() %}
+      <label>Server program <select name="exe">{% for e in add.exes %}<option value="{{ e.0 }}">{{ e.1 }}</option>{% endfor %}</select></label>
+      {% endif %}
     </div>
     <div><button class="primary">Add the server</button></div>
   </form>

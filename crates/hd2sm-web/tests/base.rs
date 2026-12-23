@@ -18,7 +18,7 @@ async fn base_installs_are_listed_for_installation_admins() {
             PathBuf::from("D:/HD2/Vanilla"),
             vec![ExeFound {
                 kind: ExeKind::SabreSquadron,
-                file: "HD2DS_SabreSquadron.exe".into(),
+                file: ExeKind::SabreSquadron.exe_file_name().into(),
                 sha256: "ab".repeat(32),
                 build: None,
             }],
@@ -48,7 +48,7 @@ async fn base_installs_are_listed_for_installation_admins() {
     assert!(html.contains(if cfg!(windows) {
         "build not recognised"
     } else {
-        "the port&#39;s server"
+        "the OpenHD2 server"
     }));
 
     let server_admin = rig

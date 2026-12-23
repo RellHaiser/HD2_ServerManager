@@ -5,18 +5,21 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::State;
 use axum::response::Response;
+use hd2sm_core::model::ExeKind;
 use hd2sm_core::rbac::{On, Permission};
 
 use super::format::{bytes, when};
 use super::{PageMeta, Viewer, error_page, render};
 use crate::admin::Admin;
 
-/// A server without a known build: off Windows it is the port's, which needs none.
-const UNKNOWN_BUILD: &str = if cfg!(windows) {
-    "build not recognised"
-} else {
-    "the port's server"
-};
+/// What a server without a known build is: OpenHD2's needs none.
+fn unknown_build(kind: ExeKind) -> &'static str {
+    if kind.is_openhd2() {
+        "the OpenHD2 server"
+    } else {
+        "build not recognised"
+    }
+}
 
 pub(crate) struct BaseRow {
     pub name: String,
@@ -61,7 +64,7 @@ pub(crate) async fn base_installs(State(admin): State<Arc<Admin>>, me: Viewer) -
                         (
                             e.file,
                             e.build
-                                .map_or(UNKNOWN_BUILD.to_owned(), |b| format!("build {b}")),
+                                .map_or(unknown_build(e.kind).to_owned(), |b| format!("build {b}")),
                         )
                     })
                     .collect(),

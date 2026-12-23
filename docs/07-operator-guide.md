@@ -34,6 +34,12 @@ PowerShell window in hd2sm's folder.
 - **The game's dedicated server**, `HD2DS_SabreSquadron.exe`, the Sabre Squadron build. hd2sm recognises
   the 2004 build; others run, but without reading players' addresses. Install the game the usual way:
   the server reads the CD key from the registry at start.
+  [OpenHD2](https://github.com/RellHaiser/OpenHD2_game)'s server, `OpenHD2DS.exe`, runs too. Give
+  it a base install of its own, a copy of the game folder with OpenHD2's server files copied in: its
+  `LS3DRF.dll` and `rw_data.dll` have the names of the originals. Choose it when adding the server (Server
+  program on the admin site, `--exe openhd2` with `hd2sm server add`), then run `hd2sm setup` again:
+  DirectPlay has a setting for each program's name, and `OpenHD2DS.exe` gets both the 32-bit and the
+  64-bit programs' one, as OpenHD2 comes as either.
 - **DirectPlay**, a Windows feature under Legacy Components. `hd2sm setup` turns it on.
 - **A Windows account that stays signed in.** The game servers crash in session 0, where Windows services
   run. hd2sm and its servers therefore run in a desktop session: an account that signs in by itself when
@@ -433,7 +439,7 @@ in `/etc/hosts`, and:
   (reading their rules needs root); firewalld and ipfw are named but not read;
 - **the base installs**: that hd2sm's account can read them (instances are built from them as that
   account), and whether instances get hard links to their files or copies (below);
-- **each server**: its instance, game folder, `HD2DS_Port`, map list, profile and ports.
+- **each server**: its instance, game folder, `OpenHD2DS`, map list, profile and ports.
 
 **Links or copies.** An instance links only a base file that nobody may write: a link to a writable
 file would let a server change the base install, and every other instance, through it. Writable files
@@ -458,13 +464,15 @@ base install's instances get. Symbolic links lead to the base install's folder: 
 From the command line it only reads the database (it never makes, updates or writes it, so it is safe to
 run as root); the admin site's Doctor page has the same checks. `hd2sm autostart` is for Windows only.
 
-**The game servers.** Only the port's server runs here, and only for Sabre Squadron (`--exe sabre`, the
+**The game servers.** Only OpenHD2's server runs here, and only for Sabre Squadron (`--exe sabre`, the
 default):
-- **A base install** is a game folder with the port's server package copied in: `HD2DS_Port`,
+- **A base install** is a game folder with OpenHD2's server package copied in: `OpenHD2DS`,
   `libls3drf.so` and `librw_data.so`, beside the game's `.dta` archives (real files, not symbolic links),
-  `Maps`, `Missions` and `mpmaplist.txt`. `hd2sm base add` knows it by `HD2DS_Port`, and passes over
+  `Maps`, `Missions` and `mpmaplist.txt`. `hd2sm base add` knows it by `OpenHD2DS`, and passes over
   the Windows servers (`HD2DS_SabreSquadron.exe`, `HD2DS.exe`), which do not run here; instances are
-  built from it with links (above).
+  built from it with links (above). The server was called `HD2DS_Port` before: copy the new package into
+  such a base install, then `hd2sm base rescan <name>` and `hd2sm instance build <server>` for each of its
+  servers.
 - **Started** in its game folder with hd2sm's start script, plus `-rpc 127.0.0.1:<game port>
   -rpctokenfile hd2sm_rpc_token.txt`: hd2sm manages it over the port's management protocol, on TCP
   `<game port>` and on this computer only (status, players, chat, kicks, next map, settings, quit). A new

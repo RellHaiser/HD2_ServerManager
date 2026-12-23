@@ -16,7 +16,9 @@ use hd2sm_core::host::LAN_PORT;
 use hd2sm_core::instance::{INSTANCE_GAME_DIR, MANIFEST_FILE};
 use hd2sm_core::maplist::parse_mpmaplist;
 use hd2sm_core::model::{ExeKind, ServerId};
-use hd2sm_core::setup::{DIRECTPLAY_IPV4, DIRECTPLAY_KEY, State, Step, directplay_value};
+use hd2sm_core::setup::{
+    DIRECTPLAY_IPV4, State, Step, directplay_keys, directplay_title, directplay_value,
+};
 use hd2sm_core::text::decode_cp1252;
 use hd2sm_store::{ServerRecord, Store};
 use hd2sm_web::tls;
@@ -88,7 +90,10 @@ impl HostDoctor {
         exes.sort_by_key(|e| e.exe_file_name());
         exes.dedup();
         for exe in exes {
-            checks.push(directplay_setting(exe));
+            let file = exe.exe_file_name();
+            for key in directplay_keys(file) {
+                checks.push(directplay_setting(file, key));
+            }
         }
         checks.push(match probes::hklm_value_exists(GAME_KEY, "key") {
             Ok(true) => Check::new(
@@ -480,17 +485,17 @@ impl HostDoctor {
                 ),
             )
             .fix(format!(
-                "hd2sm server remove {area}, then add it again (it then runs the port's {})",
+                "hd2sm server remove {area}, then add it again (it then runs OpenHD2's {})",
                 ExeKind::SabreSquadron.exe_file_name()
             )),
-            // Off Windows only the port's server runs, managed over its management protocol: no build
-            // profile is needed for its players.
-            Ok(Ok(_)) if !cfg!(windows) => Check::new(
+            // OpenHD2's server, the only one off Windows, is managed over its management protocol: no
+            // build profile is needed for its players.
+            Ok(Ok(_)) if server.settings.exe.is_openhd2() => Check::new(
                 area,
                 "Server build",
                 Status::Ok,
                 format!(
-                    "{}: the port's server, managed over its management protocol",
+                    "{}: the OpenHD2 server, managed over its management protocol",
                     server.settings.exe.exe_file_name()
                 ),
             ),
@@ -518,6 +523,19 @@ impl HostDoctor {
                 )
                 .fix("add an exe profile for this build (paths.exe_profiles)"),
             },
+            Ok(Err(_)) if dir.join("HD2DS_Port").is_file() => Check::new(
+                area,
+                "Server build",
+                Status::Problem,
+                format!(
+                    "{} is missing: it has HD2DS_Port, the old name of OpenHD2's server",
+                    exe.display()
+                ),
+            )
+            .fix(format!(
+                "copy OpenHD2's server package into the base install, then hd2sm base rescan <name> and \
+                 hd2sm instance build {area}"
+            )),
             Ok(Err(error)) => Check::new(
                 area,
                 "Server build",
@@ -733,11 +751,10 @@ fn session_check() -> Check {
     }
 }
 
-fn directplay_setting(exe: ExeKind) -> Check {
-    let file = exe.exe_file_name();
+fn directplay_setting(file: &str, key: &str) -> Check {
     let name = directplay_value(file);
-    let label = format!("DirectPlay IPv4 setting for {file}");
-    match probes::hklm_dword(DIRECTPLAY_KEY, name) {
+    let label = directplay_title(file, key);
+    match probes::hklm_dword(key, name) {
         Ok(Some(DIRECTPLAY_IPV4)) => Check::new("host", &label, Status::Ok, "set (2)"),
         Ok(Some(other)) => Check::new(
             "host",
@@ -746,7 +763,7 @@ fn directplay_setting(exe: ExeKind) -> Check {
             format!("set to {other}, not 2"),
         )
         .fix(format!(
-            "{SETUP_FIX}, or set HKLM\\{DIRECTPLAY_KEY}\\{name} to the DWORD 2"
+            "{SETUP_FIX}, or set HKLM\\{key}\\{name} to the DWORD 2"
         )),
         Ok(None) => Check::new(
             "host",
@@ -755,7 +772,7 @@ fn directplay_setting(exe: ExeKind) -> Check {
             "missing: hosting may fail on machines with IPv6",
         )
         .fix(format!(
-            "{SETUP_FIX}, or add the DWORD {name} = 2 under HKLM\\{DIRECTPLAY_KEY}"
+            "{SETUP_FIX}, or add the DWORD {name} = 2 under HKLM\\{key}"
         )),
         Err(error) => Check::new("host", &label, Status::Unknown, error),
     }

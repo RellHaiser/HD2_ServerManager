@@ -9,8 +9,8 @@
 //!
 //! The folder holds the game's `.dta` archives as real files (not symbolic links), `mpmaplist.txt`, and
 //! the port's server under the name hd2sm starts ([`ExeKind::exe_file_name`]): on Windows its
-//! `HD2DS_Port.exe` as `HD2DS_SabreSquadron.exe`, with `LS3DRF.dll` and `rw_data.dll`; on Linux and
-//! FreeBSD `HD2DS_Port` as it is packaged, with `libls3drf.so` and `librw_data.so`. The test writes
+//! `OpenHD2DS.exe`, with `LS3DRF.dll` and `rw_data.dll`; on Linux and
+//! FreeBSD `OpenHD2DS` as it is packaged, with `libls3drf.so` and `librw_data.so`. The test writes
 //! hd2sm's start script and token file into it. The server is local (`domain local`), so nothing is
 //! announced to a master server.
 
@@ -122,7 +122,7 @@ fn spec(dir: &Path, game_port: GamePort, profile: Profile) -> ServerSpec {
         id: SERVER,
         name: "Port".into(),
         port: game_port,
-        exe: ExeKind::SabreSquadron,
+        exe: ExeKind::OpenHd2,
         game_dir: dir.to_path_buf(),
         profile,
         desired: DesiredState::Running,
@@ -156,9 +156,9 @@ async fn manages_the_port_over_the_management_protocol() {
         std::env::var_os("HD2SM_PORT_GAME_DIR").expect("HD2SM_PORT_GAME_DIR is not set"),
     );
     assert!(
-        dir.join(ExeKind::SabreSquadron.exe_file_name()).is_file(),
+        dir.join(ExeKind::OpenHd2.exe_file_name()).is_file(),
         "no {} in {}",
-        ExeKind::SabreSquadron.exe_file_name(),
+        ExeKind::OpenHd2.exe_file_name(),
         dir.display()
     );
     let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

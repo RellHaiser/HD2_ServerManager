@@ -214,8 +214,11 @@ pub enum BaseCommand {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ExeArg {
-    /// Sabre Squadron's server: HD2DS_SabreSquadron.exe (on Linux and FreeBSD the port's HD2DS_Port)
+    /// Sabre Squadron's server: HD2DS_SabreSquadron.exe (on Linux and FreeBSD OpenHD2's OpenHD2DS)
     Sabre,
+    /// OpenHD2's server: OpenHD2DS.exe (Windows only: elsewhere it is what `sabre` runs)
+    #[cfg(windows)]
+    Openhd2,
     /// HD2DS.exe (Windows only)
     #[cfg(windows)]
     Hd2,
@@ -243,8 +246,9 @@ pub enum ServerCommand {
         /// The game folder holding the server exe.
         #[arg(long)]
         game_dir: Option<PathBuf>,
-        #[arg(long, value_enum, default_value = "sabre")]
-        exe: ExeArg,
+        /// Which server it runs [default: sabre, or with --base the first the base install has].
+        #[arg(long, value_enum)]
+        exe: Option<ExeArg>,
     },
     List,
     /// Set the server to run (the running hd2sm starts it within seconds).
@@ -451,7 +455,7 @@ mod tests {
             cli.command,
             Command::Server(ServerCommand::Add {
                 port: 11001,
-                exe: ExeArg::Sabre,
+                exe: None,
                 ..
             })
         ));

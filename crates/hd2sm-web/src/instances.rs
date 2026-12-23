@@ -549,7 +549,7 @@ mod tests {
         }
         for path in [
             "Maps.dta",
-            "maps/HD2DS_Port",
+            "maps/OpenHD2DS",
             "mpmaplist.txt",
             "sounds.something",
         ] {

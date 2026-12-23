@@ -3,7 +3,7 @@
 //!
 //! | Method & path | Permission |
 //! |---|---|
-//! | `POST /admin/api/servers` `{slug, name, port, base}` → 201 `{slug, notes, job}` (stopped, its instance being built) | `servers.create` |
+//! | `POST /admin/api/servers` `{slug, name, port, base, exe?}` → 201 `{slug, notes, job}` (stopped, its instance being built) | `servers.create` |
 //! | `PATCH /admin/api/servers/{slug}` `{port}` (with `name` and `appeal_hint`, see `config`): only while it is stopped | `server.config` |
 //! | `DELETE /admin/api/servers/{slug}?confirm=<slug>`: a stopped server, with its instance folder | `servers.delete` + sudo |
 
@@ -12,6 +12,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use hd2sm_core::model::ExeKind;
 use hd2sm_core::rbac::{On, Permission};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,6 +41,9 @@ pub struct CreateBody {
     port: u16,
     /// The base install it is built from.
     base: String,
+    /// Which of the base's servers it runs (default: see [`ServerRequest::exe`]).
+    #[serde(default)]
+    exe: Option<ExeKind>,
 }
 
 pub async fn create(
@@ -59,6 +63,7 @@ pub async fn create(
         name: body.name,
         port: body.port,
         base: body.base.trim().to_owned(),
+        exe: body.exe,
     };
     let (record, notes) = lifecycle::create_server(admin.store(), &builder, request, admin.now())
         .await
@@ -71,6 +76,7 @@ pub async fn create(
                 .with(json!({
                     "name": s.name,
                     "port": s.port.get(),
+                    "exe": s.exe,
                     "game_dir": s.game_dir,
                     "notes": notes,
                 })),
