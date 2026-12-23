@@ -24,7 +24,43 @@ Besides the reading:
 - `hd2sm-win` now denies `unsafe` outside its `win` module, and `hd2smw.exe` forbids it.
 
 **The external review** before the admin site is exposed to the internet (§12.2) stays the owner's
-decision. This review does not replace it.
+decision. This review does not replace it, and neither do the outside tests below.
+
+## Outside tests (2026-12-23)
+
+Two tests against a running hd2sm 0.4.0, on Windows Server 2022 behind Caddy with HTTPS, the public and admin
+sites on one host name. Every finding was then checked against the code. The fixes are in the versions after
+0.4.0.
+
+- **ZAP** (Zed Attack Proxy), run by the owner from another computer, not signed in: no high alerts, one medium (a false positive) and one low.
+- **Abacus.AI's pentest**, about 35 minutes by automated agents signed in as an installation admin: two low
+  findings. The full text of the second was not available to the owner.
+
+| # | Source | Severity | Finding | Result |
+|---|---|---|---|---|
+| E1 | ZAP | low (ZAP: informational) | The admin site's forms were sent only by htmx. With its script blocked or not loaded yet, the browser submitted them itself by GET, so a password went into the URL and the browser's history, and into a proxy's log if it keeps one. | **Fixed.** Every form with a password or a two-step code has `method="post"`. A test checks the templates. |
+| E2 | Abacus.AI | low | A taken name was answered with SQLite's own message, which names tables and columns. | **Fixed.** Each unique value has its own plain message. Tested. |
+| E3 | Abacus.AI | low | A missing security header: from what could be read, HSTS. hd2sm sends none on the public site, nor by default on the admin site with `tls = "off"`. The proxy's own header had a comma where a semicolon belongs, so browsers ignored it. | **Proxy setting.** The operator guide (section 5) now has a tested example. |
+| E4 | ZAP | info | `Cache-Control` was sent twice: the proxy added `no-store` to every answer, next to hd2sm's own value. | **Proxy setting.** The operator guide says to leave this header to hd2sm. |
+
+**Not problems:**
+- "Absence of Anti-CSRF Tokens" (ZAP, medium): the public action forms carry a signed token that expires
+  after 10 minutes, in a field ZAP does not know (`token`). Posts from other sites are refused as well.
+- "Timestamp Disclosure" (ZAP, low): the time that token was issued.
+- "Profile IDOR: exploitable" (a label on Abacus.AI's live map): its write-up is E2. Every profile route
+  checks that the profile belongs to the server in the address, which a test covers.
+
+**Tried by Abacus.AI without a finding:** console command injection, paths in mod uploads and downloads,
+branding images and instances, XXE in map lists, SQL injection in bans and players, script injection in
+logs and branding, the sudo step, set-password links, the visitors' action tokens, `doctor` and the
+metrics, and the watchdog settings.
+
+**Not covered:**
+- What a user with few rights can reach: the only account used was an installation admin.
+- Two-step sign-in, which was switched off for the test.
+- The game servers' own ports, and so D2 below.
+- Behind the sign-in, by ZAP. Over half of the answers it got were 4xx, so it may also have missed part of
+  the public site.
 
 ## Fixed
 
@@ -70,7 +106,7 @@ decision. This review does not replace it.
 | A12 | info | Internal errors return their text (which can contain a path) to the client. | Almost every route needs a signed-in user; the text helps admins without host access. |
 | A13 | info | If the admin and public sites share a host name, the admin cookie is also sent to the public port. | Changes still need the CSRF token and an `Origin` matching host and port. Use a separate host name for the admin site. |
 | B5 | low | Each download request runs a few uncached database queries before the download limit. | The general per-address limit (120 a minute) applies first; installs have a handful of servers and mods. |
-| B9 | info | The public form check trusts `Host` and `X-Forwarded-Host`; no HSTS when the public site has TLS; the public certificate is not reloaded while running. | Cross-site forms are still refused (`Sec-Fetch-Site`). A configured public origin, HSTS and reloading can come with the operator guide's TLS section. |
+| B9 | info | The public form check trusts `Host` and `X-Forwarded-Host`; no HSTS when the public site has TLS (E3 above: a proxy can add it); the public certificate is not reloaded while running. | Cross-site forms are still refused (`Sec-Fetch-Site`). A configured public origin, HSTS and reloading can come with the operator guide's TLS section. |
 | B10 | info | Next map makes its live status query (up to 1.5 s) while holding the self-service lock, before the cheap checks. | Bounded by the query timeout; self-service is per visitor and rate limited. |
 | C3 | low | The setup token and `backup --out` files rely on their folder's permissions; DPAPI (machine scope) does not protect secrets from other local accounts. | `setup --apply` protects the data folder and `doctor` checks it. Keep backups written elsewhere private. DPAPI protects copies taken off the machine. |
 | C6 | low | A user with `mods.manage` can fill the disk: uploads and versions have per-item caps but no total. | `mods.manage` is an installation permission for trusted admins. |
