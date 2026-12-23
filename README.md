@@ -53,24 +53,23 @@ the release notes.
 
 ## Status
 
-Version 0.1, before its first release: all six phases are built, and the acceptance run from the release zip
-has passed. The [plan](docs/02-plan.md) records each step and what was tried.
+Version 0.4: all six phases are built, and the acceptance run from the release zip has passed. The [plan](docs/02-plan.md) records each step and what was tried.
 - **Tried on a real server with a game client:** the core (running and watching servers, the console,
   bans, instances and mods, the public site's buttons, the welcome message, restart when empty).
 - **Tried from the release zip with a stand-in server:** upgrades with takeover, servers created and
   deleted on the admin site, restart all, maintenance, backups and restore, `hd2sm setup --apply`, and the
   start-at-logon task.
 - **Tried from the internet:** both sites on Windows Server 2022 behind Caddy, in the outside tests below.
-- **Not tried yet:** the task starting at a real sign-in, and the release workflow. The
+- **Not tried yet:** the task starting at a real sign-in. The
   [operator guide's last section](docs/07-operator-guide.md#16-what-has-been-tried-on-a-real-server) has
   the details.
 
 A [security review](docs/08-security-review.md) was done before the first release. The largest open
 item: the game servers run under hd2sm's own account.
 
-On 2026-12-23 hd2sm was also tested from outside, with a ZAP scan and a short automated pentest by
-Abacus.AI. The real problems they found were all low risk: two in hd2sm, now fixed, and two in the proxy's
-settings, now covered in the operator guide. The
+On 2026-12-23 version 0.4.0 was also tested from outside, with a ZAP scan and a short automated pentest by
+Abacus.AI. The real problems they found were all low risk: two in hd2sm, fixed in the versions after 0.4.0,
+and two in the proxy's settings, now covered in the operator guide. The
 [results](docs/08-security-review.md#outside-tests-2026-12-23) also list what was not tested. Keep the admin
 site off the open internet until it has had a full outside review.
 
