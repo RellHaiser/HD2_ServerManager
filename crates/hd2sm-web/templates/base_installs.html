@@ -13,7 +13,7 @@
       <td class="mono">{{ b.path }}</td>
       <td class="num">{{ b.files }}</td>
       <td class="num">{{ b.size }}</td>
-      <td>{% for e in b.exes %}<div>{{ e.0 }} <span class="detail">{{ e.1 }}</span></div>{% endfor %}</td>
+      <td>{% for e in b.exes %}<div>{{ e.0 }} <span class="detail">{{ e.1 }}</span></div>{% else %}<span class="muted">none hd2sm can run here</span>{% endfor %}</td>
       <td>{% if b.protected %}yes{% else %}<span class="muted">no</span>{% endif %}</td>
       <td>{{ b.scanned }}</td>
     </tr>

@@ -71,6 +71,16 @@ fn desired_text(desired: DesiredState) -> &'static str {
     }
 }
 
+fn exe_kind(exe: ExeArg) -> ExeKind {
+    match exe {
+        ExeArg::Sabre => ExeKind::SabreSquadron,
+        #[cfg(windows)]
+        ExeArg::Openhd2 => ExeKind::OpenHd2,
+        #[cfg(windows)]
+        ExeArg::Hd2 => ExeKind::Hd2,
+    }
+}
+
 async fn server(settings: &Settings, store: &Store, command: ServerCommand) -> anyhow::Result<()> {
     match command {
         ServerCommand::Add {
@@ -78,6 +88,7 @@ async fn server(settings: &Settings, store: &Store, command: ServerCommand) -> a
             name,
             port,
             base: Some(base),
+            exe,
             ..
         } => {
             let builder = hd2sm_web::instances::Builder::new(
@@ -89,6 +100,7 @@ async fn server(settings: &Settings, store: &Store, command: ServerCommand) -> a
                 name,
                 port,
                 base,
+                exe: exe.map(exe_kind),
             };
             let (record, notes) =
                 hd2sm_web::lifecycle::create_server(store, &builder, request, Timestamp::now())
@@ -122,11 +134,7 @@ async fn server(settings: &Settings, store: &Store, command: ServerCommand) -> a
             let port = GamePort::new(port).map_err(|e| anyhow!("{e}"))?;
             let game_dir = game_dir.ok_or_else(|| anyhow!("give --base or --game-dir"))?;
             let mut new = NewServer::new(&slug, &name, port, game_dir);
-            new.exe = match exe {
-                ExeArg::Sabre => ExeKind::SabreSquadron,
-                #[cfg(windows)]
-                ExeArg::Hd2 => ExeKind::Hd2,
-            };
+            new.exe = exe.map_or_else(ExeKind::default, exe_kind);
             let record = store.create_server(new).await?;
             println!(
                 "added {slug} (id {}), stopped. Next: hd2sm profile set {slug} <file.toml>, then \
