@@ -126,7 +126,7 @@
   <p class="hint">Deletes its profiles, events, server bans, public page and maintenance settings, and its instance folder. It must be stopped. A backup brings the records back, not the folder.</p>
   {% if !sudo_active %}
   <p>Deleting a server needs your password{% if sudo_needs_code %} and a code{% endif %} again; it then works for 10 minutes.</p>
-  <form class="inline" hx-post="/admin/api/sudo" hx-swap="none" data-then="reload">
+  <form class="inline" method="post" hx-post="/admin/api/sudo" hx-swap="none" data-then="reload">
     <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
     {% if sudo_needs_code %}<label>Code <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required></label>{% endif %}
     <button>Confirm</button>

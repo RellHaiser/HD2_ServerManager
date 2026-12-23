@@ -4,7 +4,7 @@
 <h1>{% if id.is_some() %}{{ name }}{% else %}New profile{% endif %}{% if active %} <span class="state running">active</span>{% endif %}</h1>
 {% call m::server_tabs(slug, "profiles", tabs) %}{% endcall %}
 {% for issue in issues %}<div class="notice warn">{{ issue.field }}: {{ issue.message }}</div>{% endfor %}
-<form class="stack"
+<form class="stack" method="post"
   {% if let Some(id) = id %}hx-put="/admin/api/servers/{{ slug }}/profiles/{{ id }}" data-then="effect reload"{% else %}hx-post="/admin/api/servers/{{ slug }}/profiles" data-then="effect go:/admin/servers/{{ slug }}/profiles/{id}"{% endif %}
   hx-swap="none">
   <section class="panel">

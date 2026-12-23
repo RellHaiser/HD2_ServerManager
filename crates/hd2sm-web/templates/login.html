@@ -4,7 +4,7 @@
   <h1>hd2sm</h1>
   {% if let Some(notice) = notice %}<div class="notice ok">{{ notice }}</div>{% endif %}
   <div class="panel">
-    <form class="stack" hx-post="/admin/api/login" hx-swap="none" data-then="login">
+    <form class="stack" method="post" hx-post="/admin/api/login" hx-swap="none" data-then="login">
       <label>Username <input name="username" autocomplete="username" required autofocus></label>
       <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
       <button class="primary">Sign in</button>

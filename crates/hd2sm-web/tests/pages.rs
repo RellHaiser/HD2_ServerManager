@@ -660,3 +660,30 @@ async fn the_server_page_lists_the_maps_it_had_trouble_on() {
         "the last time it had run a minute"
     );
 }
+
+/// When htmx has not loaded, the browser submits a form itself, by GET unless the form says otherwise:
+/// the password would end up in the URL, the browser's history and a proxy's log.
+#[test]
+fn secret_forms_never_submit_by_get() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "html") {
+            continue;
+        }
+        let html = std::fs::read_to_string(&path).unwrap();
+        for form in html.split("<form").skip(1) {
+            let form = form.split("</form>").next().unwrap_or_default();
+            if form.contains("type=\"password\"") || form.contains("one-time-code") {
+                assert!(
+                    form.contains(" method=\"post\""),
+                    "{}: a form with a password or code needs method=\"post\":\n<form{form}",
+                    path.display()
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 10, "only {checked} forms found");
+}
