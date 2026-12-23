@@ -674,7 +674,7 @@ mod tests {
     fn copies_keep_the_execute_bits() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("HD2DS_Port");
+        let source = dir.path().join("OpenHD2DS");
         fs::write(&source, b"\x7fELF").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).unwrap();
         let target = dir.path().join("copy");
@@ -712,16 +712,16 @@ mod tests {
         };
         let root = dir.path().join("base");
         fs::create_dir_all(root.join("maps")).unwrap();
-        fs::write(root.join("HD2DS_Port"), b"\x7fELF").unwrap();
+        fs::write(root.join("OpenHD2DS"), b"\x7fELF").unwrap();
         fs::write(root.join("maps").join("Alps3.dta"), b"abc").unwrap();
         fs::write(root.join("writable.txt"), b"w").unwrap();
         let files = scan(&root, |_| {}).unwrap().files;
-        for (name, mode) in [("HD2DS_Port", 0o555), ("maps/Alps3.dta", 0o444)] {
+        for (name, mode) in [("OpenHD2DS", 0o555), ("maps/Alps3.dta", 0o444)] {
             fs::set_permissions(join(&root, name), fs::Permissions::from_mode(mode)).unwrap();
         }
         let mut wanted = sources(&root, &files, "base");
         for source in &mut wanted {
-            source.own_file = source.file.path == "HD2DS_Port";
+            source.own_file = source.file.path == "OpenHD2DS";
         }
 
         let instance = other.path().join("alpha");
@@ -736,7 +736,7 @@ mod tests {
             "another volume: a symbolic link"
         );
         assert_eq!(
-            how("HD2DS_Port"),
+            how("OpenHD2DS"),
             (false, false),
             "the server is a file of its own"
         );
@@ -753,7 +753,7 @@ mod tests {
             fs::read_link(&link).unwrap(),
             std::path::absolute(join(&root, "maps/Alps3.dta")).unwrap()
         );
-        let server = fs::symlink_metadata(new.join("HD2DS_Port")).unwrap();
+        let server = fs::symlink_metadata(new.join("OpenHD2DS")).unwrap();
         assert!(server.is_file());
         assert_eq!(server.permissions().mode() & 0o111, 0o111, "still runnable");
 
@@ -768,15 +768,15 @@ mod tests {
                 .iter()
                 .map(|f| f.path.as_str())
                 .collect::<Vec<_>>(),
-            ["HD2DS_Port", "maps/Alps3.dta", "writable.txt"]
+            ["maps/Alps3.dta", "OpenHD2DS", "writable.txt"]
         );
-        assert_eq!(found.files[1].size, 3, "the linked file's own size");
+        assert_eq!(found.files[0].size, 3, "the linked file's own size");
 
         // Removing the instance takes the links away, not the base install's files.
         swap(&instance).unwrap();
         remove_tree(&instance.join(INSTANCE_GAME_DIR)).unwrap();
         assert_eq!(fs::read(join(&root, "maps/Alps3.dta")).unwrap(), b"abc");
-        for name in ["HD2DS_Port", "maps/Alps3.dta"] {
+        for name in ["OpenHD2DS", "maps/Alps3.dta"] {
             fs::set_permissions(join(&root, name), fs::Permissions::from_mode(0o644)).unwrap();
         }
     }

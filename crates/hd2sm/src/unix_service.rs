@@ -437,7 +437,7 @@ fn directions(
     ));
     say(String::new());
     say(format!(
-        "On {name} hd2sm runs the port's dedicated server ({}, in each server's game folder) and manages it \
+        "On {name} hd2sm runs OpenHD2's dedicated server ({}, in each server's game folder) and manages it \
          over its management protocol. Stored passwords are sealed with a key in the data folder ({}): \
          keep a copy of it with the backups.",
         ExeKind::SabreSquadron.exe_file_name(),
@@ -1263,7 +1263,7 @@ mod tests {
             text.contains("install -m 555 /var/db/hd2sm/setup/hd2sm /usr/local/etc/rc.d/hd2sm")
         );
         assert!(text.contains(&format!(
-            "hd2sm runs the port's dedicated server ({}",
+            "hd2sm runs OpenHD2's dedicated server ({}",
             ExeKind::SabreSquadron.exe_file_name()
         )));
         assert!(text.contains("(hd2sm.key)"));

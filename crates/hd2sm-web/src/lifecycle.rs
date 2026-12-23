@@ -10,9 +10,9 @@ use std::net::UdpSocket;
 use std::path::Path;
 
 use hd2sm_core::console::{MapName, SessionName};
-use hd2sm_core::instance::INSTANCE_GAME_DIR;
+use hd2sm_core::instance::{BaseInstall, INSTANCE_GAME_DIR};
 use hd2sm_core::maplist::parse_mpmaplist;
-use hd2sm_core::model::{GamePort, Profile, Style};
+use hd2sm_core::model::{ExeKind, GamePort, Profile, Style};
 use hd2sm_core::text::decode_cp1252;
 use hd2sm_store::{NewServer, ServerRecord, Store, StoreError};
 use jiff::Timestamp;
@@ -39,6 +39,31 @@ pub struct ServerRequest {
     pub port: u16,
     /// The base install it is built from.
     pub base: String,
+    /// Which of the base's servers it runs; by default Sabre Squadron's if it is there, else the first it
+    /// has.
+    pub exe: Option<ExeKind>,
+}
+
+/// Which of a base's servers a new server runs (see [`ServerRequest::exe`]).
+fn choose_exe(base: &BaseInstall, asked: Option<ExeKind>) -> Result<ExeKind, LifecycleError> {
+    let has = |kind: &ExeKind| base.exes.iter().any(|found| found.kind == *kind);
+    match asked {
+        Some(kind) if !has(&kind) => {
+            let files: Vec<&str> = base.exes.iter().map(|found| found.file.as_str()).collect();
+            Err(LifecycleError::Invalid(format!(
+                "{} has no {} (it has {})",
+                base.name,
+                kind.exe_file_name(),
+                if files.is_empty() {
+                    "no server hd2sm can run here".to_owned()
+                } else {
+                    files.join(", ")
+                }
+            )))
+        }
+        Some(kind) => Ok(kind),
+        None => Ok(ExeKind::ALL.into_iter().find(has).unwrap_or_default()),
+    }
 }
 
 /// The ports of the block that another program holds on this computer (UDP, as the server uses them).
@@ -116,15 +141,14 @@ pub async fn create_server(
         }
         Err(error) => return Err(error.into()),
     };
+    let exe = choose_exe(&base, request.exe)?;
     check_host_ports(port)?;
     let game_dir = builder.instance_dir(&request.slug).join(INSTANCE_GAME_DIR);
     let record = store
-        .create_server(NewServer::new(
-            &request.slug,
-            request.name.trim(),
-            port,
-            game_dir,
-        ))
+        .create_server(NewServer {
+            exe,
+            ..NewServer::new(&request.slug, request.name.trim(), port, game_dir)
+        })
         .await
         .map_err(|error| match error {
             StoreError::Conflict(text) => LifecycleError::Conflict(text),
@@ -192,6 +216,8 @@ pub async fn delete_server(
 
 #[cfg(test)]
 mod tests {
+    use hd2sm_core::instance::ExeFound;
+
     use super::*;
 
     #[test]
@@ -212,6 +238,40 @@ mod tests {
         let (profile, notes) = first_profile("Friday Ops", empty.path());
         assert_eq!(profile.rotation[0].as_str(), "Alps3");
         assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn a_new_server_runs_what_its_base_has() {
+        let base = |kinds: &[ExeKind]| BaseInstall {
+            id: 1,
+            name: "Vanilla".into(),
+            path: "base".into(),
+            exes: kinds
+                .iter()
+                .map(|kind| ExeFound {
+                    kind: *kind,
+                    file: kind.exe_file_name().into(),
+                    sha256: String::new(),
+                    build: None,
+                })
+                .collect(),
+            files: 0,
+            bytes: 0,
+            protected: false,
+            scanned_at: Timestamp::UNIX_EPOCH,
+            created_at: Timestamp::UNIX_EPOCH,
+        };
+        use ExeKind::{Hd2, OpenHd2, SabreSquadron};
+        let both = base(&[Hd2, OpenHd2, SabreSquadron]);
+        assert_eq!(choose_exe(&both, None).unwrap(), SabreSquadron);
+        assert_eq!(choose_exe(&both, Some(OpenHd2)).unwrap(), OpenHd2);
+        assert_eq!(choose_exe(&base(&[Hd2, OpenHd2]), None).unwrap(), OpenHd2);
+        assert_eq!(choose_exe(&base(&[]), None).unwrap(), SabreSquadron);
+        let error = choose_exe(&base(&[SabreSquadron]), Some(Hd2)).unwrap_err();
+        assert!(
+            error.to_string().contains("Vanilla has no HD2DS.exe"),
+            "{error}"
+        );
     }
 
     #[test]

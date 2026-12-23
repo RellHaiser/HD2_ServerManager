@@ -45,31 +45,56 @@ pub enum Actor {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExeKind {
+    /// Sabre Squadron's: the official server on Windows, OpenHD2's elsewhere.
     #[default]
     SabreSquadron,
+    /// OpenHD2's server beside the official ones, on Windows only: elsewhere it is [`Self::SabreSquadron`].
+    OpenHd2,
     Hd2,
 }
 
 impl ExeKind {
+    /// Its name in the database and the admin API.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SabreSquadron => "sabre_squadron",
+            Self::OpenHd2 => "open_hd2",
+            Self::Hd2 => "hd2",
+        }
+    }
+
+    /// Every kind, in the order to prefer them.
+    pub const ALL: [Self; 3] = [Self::SabreSquadron, Self::OpenHd2, Self::Hd2];
+
     /// The server's file name in a game folder: what hd2sm starts and what marks a base install.
     ///
-    /// On Windows the official servers' names (or the port's server copied in under one). They must stay
-    /// unchanged in instance folders: the DirectPlay registry fix is keyed by them. Elsewhere only the
-    /// port's server runs, and only for Sabre Squadron: `HD2DS_Port`, its name in the port's packages.
+    /// On Windows the official servers' names, or OpenHD2's. They must stay unchanged in instance folders:
+    /// the DirectPlay registry fix is keyed by them. Elsewhere only OpenHD2's server (the port) runs, and
+    /// only for Sabre Squadron: `OpenHD2DS`, its name in OpenHD2's packages.
     pub fn exe_file_name(self) -> &'static str {
         match self {
             #[cfg(windows)]
             Self::SabreSquadron => "HD2DS_SabreSquadron.exe",
             #[cfg(not(windows))]
-            Self::SabreSquadron => "HD2DS_Port",
+            Self::SabreSquadron => "OpenHD2DS",
+            #[cfg(windows)]
+            Self::OpenHd2 => "OpenHD2DS.exe",
+            #[cfg(not(windows))]
+            Self::OpenHd2 => "OpenHD2DS",
             Self::Hd2 => "HD2DS.exe",
         }
     }
 
-    /// Whether this computer can run it: off Windows only the port's server runs, so the official
+    /// Whether this computer can run it: off Windows only OpenHD2's server runs, so the official
     /// servers a game folder also holds are ordinary files there.
     pub const fn runs_here(self) -> bool {
         cfg!(windows) || matches!(self, Self::SabreSquadron)
+    }
+
+    /// Whether it is OpenHD2's server, which is managed over its management protocol: it needs no exe
+    /// profile.
+    pub const fn is_openhd2(self) -> bool {
+        matches!(self, Self::OpenHd2) || !cfg!(windows)
     }
 }
 

@@ -1157,7 +1157,8 @@ async fn whitelists_belong_to_their_server_and_reach_the_spec() {
     assert!(store.whitelist(alpha).await.unwrap().is_empty());
 }
 
-/// Older scans recorded `HD2DS.exe` off Windows too, where it cannot run.
+/// Older scans recorded `HD2DS.exe` off Windows too, where it cannot run, and `HD2DS_Port`, the name of
+/// OpenHD2's server before.
 #[tokio::test]
 async fn base_installs_only_list_the_servers_this_computer_runs() {
     use hd2sm_core::instance::ExeFound;
@@ -1174,7 +1175,14 @@ async fn base_installs_only_list_the_servers_this_computer_runs() {
         .add_base_install(
             "Vanilla".into(),
             PathBuf::from("/srv/hd2"),
-            vec![found(ExeKind::Hd2), found(ExeKind::SabreSquadron)],
+            vec![
+                found(ExeKind::Hd2),
+                ExeFound {
+                    file: "HD2DS_Port".into(),
+                    ..found(ExeKind::SabreSquadron)
+                },
+                found(ExeKind::SabreSquadron),
+            ],
             Vec::new(),
             false,
             t(0),
@@ -1182,6 +1190,7 @@ async fn base_installs_only_list_the_servers_this_computer_runs() {
         .await
         .unwrap();
     let kinds: Vec<ExeKind> = base.exes.iter().map(|exe| exe.kind).collect();
+    assert!(base.exes.iter().all(|exe| exe.file != "HD2DS_Port"));
     if cfg!(windows) {
         assert_eq!(kinds, [ExeKind::Hd2, ExeKind::SabreSquadron]);
     } else {
@@ -1202,7 +1211,7 @@ async fn base_installs_keep_their_manifest() {
     };
     let exe = ExeFound {
         kind: ExeKind::SabreSquadron,
-        file: "HD2DS_SabreSquadron.exe".into(),
+        file: ExeKind::SabreSquadron.exe_file_name().into(),
         sha256: "ab".repeat(32),
         build: Some("2004-10-18".into()),
     };
