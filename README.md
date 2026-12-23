@@ -53,7 +53,8 @@ the release notes.
 
 ## Status
 
-Version 0.4: all six phases are built, and the acceptance run from the release zip has passed. The [plan](docs/02-plan.md) records each step and what was tried.
+Version 0.4: all six phases are built, and the acceptance run from the release zip has passed. The
+[plan](docs/02-plan.md) records each step and what was tried.
 - **Tried on a real server with a game client:** the core (running and watching servers, the console,
   bans, instances and mods, the public site's buttons, the welcome message, restart when empty).
 - **Tried from the release zip with a stand-in server:** upgrades with takeover, servers created and
