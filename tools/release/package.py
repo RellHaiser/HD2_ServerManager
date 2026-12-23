@@ -91,12 +91,12 @@ PLATFORMS = {
     "freebsd-x64": Platform("x86_64-unknown-freebsd", ("hd2sm",), "FreeBSD 14 on x86-64"),
 }
 
-# What hd2sm does off Windows so far (docs/07-operator-guide.md, section 8): said in the release notes while
-# any Linux or FreeBSD archive is in them. Change it when that changes.
+# What hd2sm runs off Windows (docs/07-operator-guide.md, section 8): said in the release notes while any
+# Linux or FreeBSD archive is in them. Change it when that changes.
 UNIX_STATUS = (
-    "On Linux and FreeBSD hd2sm does not manage game servers yet: `hd2sm run` refuses to start there. "
-    "`hd2sm setup` and `hd2sm doctor` already prepare and check it as a system service "
-    "(OPERATOR-GUIDE.md, section 8)."
+    "On Linux and FreeBSD hd2sm runs as a system service and manages "
+    "[OpenHD2](https://github.com/RellHaiser/OpenHD2_game)'s dedicated server (`OpenHD2DS`, not included), "
+    "not the original Windows ones: see OPERATOR-GUIDE.md, section 8."
 )
 
 
