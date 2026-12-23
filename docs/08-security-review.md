@@ -28,8 +28,9 @@ decision. This review does not replace it, and neither do the outside tests belo
 
 ## Outside tests (2026-12-23)
 
-Two tests against a running hd2sm, on Windows Server 2022 behind Caddy with HTTPS, the public and admin
-sites on one host name. Every finding was then checked against the code.
+Two tests against a running hd2sm 0.4.0, on Windows Server 2022 behind Caddy with HTTPS, the public and admin
+sites on one host name. Every finding was then checked against the code. The fixes are in the versions after
+0.4.0.
 
 - **ZAP** (Zed Attack Proxy), run by the owner from another computer, not signed in: no high alerts, one medium (a false positive) and one low.
 - **Abacus.AI's pentest**, about 35 minutes by automated agents signed in as an installation admin: two low

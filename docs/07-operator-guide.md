@@ -638,8 +638,8 @@ In short:
 - **Use the computer for the game servers only.** Every account signed in on it can use hd2sm's control
   API on 127.0.0.1, which has no accounts of its own.
 - **Keep the admin site private.** Use loopback, a VPN, or `allow_ips`. Two outside tests on 2026-12-23
-  (a ZAP scan and a short automated pentest by Abacus.AI) found only low-risk problems, now fixed or
-  covered in section 5. They did not test what a user with few rights can reach, or two-step sign-in, so
+  (a ZAP scan and a short automated pentest by Abacus.AI, of version 0.4.0) found only low-risk problems,
+  fixed in later versions or covered in section 5. They did not test what a user with few rights can reach, or two-step sign-in, so
   they do not replace a full outside review.
 - **Unknown server builds still run.** Add their exe profile (`[paths] exe_profiles`) so hd2sm can read
   players' addresses for bans.
