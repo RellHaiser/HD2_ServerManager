@@ -7,7 +7,7 @@
 //! | Step | Already done when | The change |
 //! |---|---|---|
 //! | DirectPlay | Windows reports the feature on (`Win32_OptionalFeature`) | the DirectPlay Windows feature (DISM) |
-//! | DirectPlay IPv4 setting, per server exe | `HKLM\`[`DIRECTPLAY_KEY`]`\<exe name>` is the DWORD 2 | that value |
+//! | DirectPlay IPv4 setting, per server exe | `HKLM\`[`DIRECTPLAY_KEY`]`\<exe name>` is the DWORD 2; for OpenHD2's server, [`DIRECTPLAY_KEY_64`]'s too | that value |
 //! | GameSpy names | the `hosts` file gives each of [`GAMESPY_NAMES`] `[setup] gamespy_host` first | a marked block of entries at the end; other entries for those names are taken out (commented out, or the name removed from a shared line); a copy of the old file is kept. Without `gamespy_host` nothing is done: the address is never guessed. |
 //! | Firewall rule per server, and per listener open to other machines | an enabled inbound allow rule with that id, for exactly that program, protocol and ports, every network profile and address | the rule made (or remade) in group [`FIREWALL_GROUP`]; rules of that group nothing needs are removed |
 //! | Folder permissions: the data folder, and the instances and mod folders when outside it | the folder's DACL is protected and allows only SYSTEM, Administrators and the account hd2sm runs as | that DACL on the folder; every folder and every single-link file below it gets the same entries as inherited ones. Files with more than one link (base install and mod files in instances) keep theirs: a file's permissions are shared by all its links. |
@@ -25,6 +25,29 @@ use crate::doctor::gamespy_mappings;
 /// Where DirectPlay looks for its per-program address family (32-bit view).
 pub const DIRECTPLAY_KEY: &str =
     r"SOFTWARE\WOW6432Node\Microsoft\DirectPlay8\IPAddressFamilySettings";
+
+/// Where a 64-bit program's DirectPlay looks for it.
+pub const DIRECTPLAY_KEY_64: &str = r"SOFTWARE\Microsoft\DirectPlay8\IPAddressFamilySettings";
+
+/// The keys a server exe's DirectPlay value belongs under: the original servers are 32-bit, and
+/// OpenHD2's comes as either, so it gets both.
+pub fn directplay_keys(exe_file: &str) -> &'static [&'static str] {
+    if directplay_value(exe_file).eq_ignore_ascii_case("OpenHD2DS") {
+        &[DIRECTPLAY_KEY, DIRECTPLAY_KEY_64]
+    } else {
+        &[DIRECTPLAY_KEY]
+    }
+}
+
+/// What to call a server exe's DirectPlay setting under `key`.
+pub fn directplay_title(exe_file: &str, key: &str) -> String {
+    let bits = if key == DIRECTPLAY_KEY_64 {
+        " (64-bit)"
+    } else {
+        ""
+    };
+    format!("DirectPlay IPv4 setting for {exe_file}{bits}")
+}
 
 /// The [`DIRECTPLAY_KEY`] value the servers need: IPv4 only. Without it hosting can fail on machines with
 /// IPv6.
@@ -552,6 +575,7 @@ pub struct Wanted {
 pub enum Change {
     EnableDirectPlay,
     SetDirectPlayValue {
+        key: &'static str,
         value: String,
     },
     WriteHosts {
@@ -596,7 +620,8 @@ impl State {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
-    /// Stable across plans: `directplay`, `directplay-ipv4:<exe>`, `hosts`, `firewall:<rule>`, `folder:<path>`.
+    /// Stable across plans: `directplay`, `directplay-ipv4:<exe>`, `directplay-ipv4-64:<exe>`, `hosts`,
+    /// `firewall:<rule>`, `folder:<path>`.
     pub key: String,
     pub title: String,
     pub state: State,
@@ -606,7 +631,9 @@ pub struct Step {
 pub fn plan(host: &dyn SetupHost, wanted: &Wanted) -> Vec<Step> {
     let mut steps = vec![directplay_step(host)];
     for exe in &wanted.exes {
-        steps.push(directplay_value_step(host, exe));
+        for key in directplay_keys(exe) {
+            steps.push(directplay_value_step(host, exe, key));
+        }
     }
     steps.push(hosts_step(host, wanted));
     steps.extend(firewall_plan(host, wanted));
@@ -630,28 +657,31 @@ fn directplay_step(host: &dyn SetupHost) -> Step {
     }
 }
 
-fn directplay_value_step(host: &dyn SetupHost, exe: &str) -> Step {
+fn directplay_value_step(host: &dyn SetupHost, exe: &str, key: &'static str) -> Step {
     let value = directplay_value(exe);
     let change = Change::SetDirectPlayValue {
+        key,
         value: value.to_owned(),
     };
-    let state = match host.dword(DIRECTPLAY_KEY, value) {
+    let state = match host.dword(key, value) {
         Ok(Some(DIRECTPLAY_IPV4)) => State::Done(format!("set ({DIRECTPLAY_IPV4})")),
         Ok(Some(other)) => State::Needed {
-            what: format!(
-                "change HKLM\\{DIRECTPLAY_KEY}\\{value} from {other} to {DIRECTPLAY_IPV4}"
-            ),
+            what: format!("change HKLM\\{key}\\{value} from {other} to {DIRECTPLAY_IPV4}"),
             change,
         },
         Ok(None) => State::Needed {
-            what: format!("add the DWORD {value} = {DIRECTPLAY_IPV4} under HKLM\\{DIRECTPLAY_KEY}"),
+            what: format!("add the DWORD {value} = {DIRECTPLAY_IPV4} under HKLM\\{key}"),
             change,
         },
         Err(error) => State::Unknown(error),
     };
     Step {
-        key: format!("directplay-ipv4:{value}"),
-        title: format!("DirectPlay IPv4 setting for {exe}"),
+        key: if key == DIRECTPLAY_KEY_64 {
+            format!("directplay-ipv4-64:{value}")
+        } else {
+            format!("directplay-ipv4:{value}")
+        },
+        title: directplay_title(exe, key),
         state,
     }
 }
@@ -843,8 +873,8 @@ pub fn apply(host: &dyn SetupHost, wanted: &Wanted, steps: &[Step]) -> Vec<Outco
 fn make(host: &dyn SetupHost, wanted: &Wanted, change: &Change) -> Result<String, String> {
     match change {
         Change::EnableDirectPlay => host.enable_directplay(),
-        Change::SetDirectPlayValue { value } => host
-            .set_dword(DIRECTPLAY_KEY, value, DIRECTPLAY_IPV4)
+        Change::SetDirectPlayValue { key, value } => host
+            .set_dword(key, value, DIRECTPLAY_IPV4)
             .map(|()| "set".to_owned()),
         Change::WriteHosts { path, old, new } => {
             let now = host
@@ -897,6 +927,15 @@ mod tests {
         restart_needed: Cell<bool>,
     }
 
+    /// A value's name in [`Fake::dwords`]: the 32-bit view's as it is, the other's marked.
+    fn dword_name(key: &str, value: &str) -> String {
+        match key {
+            DIRECTPLAY_KEY => value.to_owned(),
+            DIRECTPLAY_KEY_64 => format!("64-bit {value}"),
+            _ => panic!("{key}"),
+        }
+    }
+
     impl Fake {
         fn fresh() -> Self {
             let fake = Self::default();
@@ -925,8 +964,7 @@ mod tests {
             self.directplay.get()
         }
         fn dword(&self, key: &str, value: &str) -> Result<Option<u32>, String> {
-            assert_eq!(key, DIRECTPLAY_KEY);
-            Ok(self.dwords.borrow().get(value).copied())
+            Ok(self.dwords.borrow().get(&dword_name(key, value)).copied())
         }
         fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
             self.files
@@ -981,8 +1019,9 @@ mod tests {
             Ok("turned on".to_owned())
         }
         fn set_dword(&self, key: &str, value: &str, data: u32) -> Result<(), String> {
-            assert_eq!(key, DIRECTPLAY_KEY);
-            self.dwords.borrow_mut().insert(value.to_owned(), data);
+            self.dwords
+                .borrow_mut()
+                .insert(dword_name(key, value), data);
             Ok(())
         }
         fn write(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -1436,6 +1475,39 @@ mod tests {
             ..wanted()
         };
         assert_eq!(plan(&host, &missing)[6].state.label(), "skipped");
+    }
+
+    #[test]
+    fn openhd2_gets_the_directplay_setting_of_32_and_64_bit_programs() {
+        let host = Fake::fresh();
+        host.dwords.borrow_mut().insert("OpenHD2DS".to_owned(), 2);
+        let mut wanted = wanted();
+        wanted.exes = vec!["OpenHD2DS.exe".to_owned()];
+        let settings = |host: &Fake| -> Vec<(String, String)> {
+            plan(host, &wanted)
+                .into_iter()
+                .filter(|step| step.key.starts_with("directplay-ipv4"))
+                .map(|step| (step.key.clone(), step.state.detail().to_owned()))
+                .collect()
+        };
+        let named = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            settings(&host),
+            [
+                named("directplay-ipv4:OpenHD2DS", "set (2)"),
+                named(
+                    "directplay-ipv4-64:OpenHD2DS",
+                    r"add the DWORD OpenHD2DS = 2 under HKLM\SOFTWARE\Microsoft\DirectPlay8\IPAddressFamilySettings"
+                ),
+            ]
+        );
+        let change = Change::SetDirectPlayValue {
+            key: DIRECTPLAY_KEY_64,
+            value: "OpenHD2DS".to_owned(),
+        };
+        make(&host, &wanted, &change).unwrap();
+        assert_eq!(settings(&host)[1].1, "set (2)");
+        assert_eq!(directplay_keys("HD2DS_SabreSquadron.exe"), [DIRECTPLAY_KEY]);
     }
 
     #[test]

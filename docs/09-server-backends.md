@@ -154,8 +154,9 @@ seen, and a stop by `server.quit`.
 
 What it showed and what to know:
 
-- **The exe's name.** hd2sm starts `HD2DS_SabreSquadron.exe` (or `HD2DS.exe`) in the game folder, so the
-  port's server has to be there under that name. Its hash is what makes it a native server.
+- **The exe's name.** hd2sm then started `HD2DS_SabreSquadron.exe` (or `HD2DS.exe`) only, so the port's
+  server had to be there under that name. Since the port became OpenHD2, `OpenHD2DS.exe` is a kind of its
+  own (`ExeKind::OpenHd2`). Either way its hash is what makes it a native server.
 - **Exit code.** The port's server ends with code 1 after `server.quit`, as the original does after
   `quit`; the stop was asked for, so hd2sm does not take it for a crash.
 - **Map loads.** The server answers from its game loop: nothing is answered while a map loads, as with
@@ -181,7 +182,7 @@ What it showed:
   LF there (`script::LINE_END`); Windows keeps CRLF. A `ServerConfigs` file with CRLF is misread the same
   way by the port's server on its own.
 - **Copies.** An instance file that is copied rather than linked (a writable base install, a mod, a volume
-  without links) is made with the source's mode bits, so `HD2DS_Port` and its libraries stay runnable.
+  without links) is made with the source's mode bits, so `OpenHD2DS` and its libraries stay runnable.
 - **The service's account.** Installed as `hd2sm setup` directed, from a release unpacked in `/root` (mode
   750 on FreeBSD), the rc.d service never started: its account could not enter `/root`, and `daemon -f`
   sent the error to `/dev/null`, so `daemon` restarted it every 10 s without a word. A database opened by
@@ -193,8 +194,9 @@ What it showed:
 ## UnixHost
 
 `crates/hd2sm-unix` (no `unsafe`: the standard library and `sysinfo`), what `hd2sm run` uses off Windows,
-where only the port's server runs. `ExeKind::exe_file_name` is `HD2DS_Port` there for Sabre Squadron, the
-name in the port's packages, so base installs, instances, doctor and launches all look for that file.
+where only the port's server runs. `ExeKind::exe_file_name` is `OpenHD2DS` there for Sabre Squadron, the
+name in OpenHD2's packages (`HD2DS_Port` before), so base installs, instances, doctor and launches all look
+for that file. On Windows `ExeKind::OpenHd2` is `OpenHD2DS.exe`, beside the official servers' kinds.
 
 - **Launch**: the exe (made absolute) in the game folder with the request's switches, in a process group
   of its own: Ctrl+C at hd2sm's terminal, or a service stop (systemd's `KillMode=process`, FreeBSD's

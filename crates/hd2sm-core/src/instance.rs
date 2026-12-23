@@ -325,7 +325,7 @@ pub fn check_base_name(name: &str) -> Result<(), String> {
 /// Which dedicated server a file name is, when it is one this computer can run (any case):
 /// [`ExeKind::exe_file_name`], [`ExeKind::runs_here`].
 pub fn exe_kind_of(file_name: &str) -> Option<ExeKind> {
-    [ExeKind::SabreSquadron, ExeKind::Hd2]
+    ExeKind::ALL
         .into_iter()
         .filter(|kind| kind.runs_here())
         .find(|kind| kind.exe_file_name().eq_ignore_ascii_case(file_name))
@@ -606,13 +606,19 @@ mod tests {
                 Some(ExeKind::SabreSquadron)
             );
             assert_eq!(exe_kind_of("hd2ds.exe"), Some(ExeKind::Hd2));
+            assert_eq!(exe_kind_of("OpenHD2DS.exe"), Some(ExeKind::OpenHd2));
+            assert_eq!(exe_kind_of("OpenHD2.exe"), None, "the game");
         }
         #[cfg(not(windows))]
         {
-            assert_eq!(exe_kind_of("hd2ds_port"), Some(ExeKind::SabreSquadron));
+            assert_eq!(exe_kind_of("OpenHD2DS"), Some(ExeKind::SabreSquadron));
+            assert_eq!(exe_kind_of("HD2DS_Port"), None, "its name before OpenHD2");
             assert_eq!(exe_kind_of("HD2DS_SabreSquadron.exe"), None);
             assert_eq!(exe_kind_of("HD2DS.exe"), None);
         }
         assert_eq!(exe_kind_of("hd2.exe"), None);
+        for kind in ExeKind::ALL {
+            assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
+        }
     }
 }

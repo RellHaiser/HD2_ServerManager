@@ -88,6 +88,7 @@ pub fn report(plan: &ImportPlan, file: &str) -> String {
             server.port.get().saturating_add(3),
             match server.exe {
                 ExeKind::SabreSquadron => "Sabre Squadron",
+                ExeKind::OpenHd2 => "OpenHD2",
                 ExeKind::Hd2 => "HD2DS",
             },
             server.game_dir.display(),

@@ -16,7 +16,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use hd2sm_core::instance::{BaseInstall, ExeFound, FileEntry, drift, exe_kind_of};
-use hd2sm_core::model::Actor;
+use hd2sm_core::model::{Actor, ExeKind};
 use hd2sm_store::{NewAudit, Store};
 use hd2sm_win::ExeProfiles;
 use hd2sm_win::exe_profile::parse_hex;
@@ -171,9 +171,10 @@ pub async fn run(settings: &Settings, store: &Store, command: BaseCommand) -> an
 
 /// What a base install without a server hd2sm can run here lacks.
 const NO_SERVER: &str = if cfg!(windows) {
-    "no HD2DS_SabreSquadron.exe or HD2DS.exe at its top level"
+    "no HD2DS_SabreSquadron.exe, OpenHD2DS.exe or HD2DS.exe at its top level"
 } else {
-    "no HD2DS_Port at its top level (copy the port's server package into it: the Windows servers do not run here)"
+    "no OpenHD2DS at its top level (copy OpenHD2's server package into it, then add it or `hd2sm base rescan` it: \
+     the Windows servers do not run here, and HD2DS_Port is the old name of OpenHD2's)"
 };
 
 /// One base install as text.
@@ -187,12 +188,14 @@ pub fn describe(base: &BaseInstall) -> String {
         if base.protected { ", protected" } else { "" },
         crate::commands::local(base.scanned_at)
     );
-    // An official build hd2sm has no profile for, or a server that speaks the management protocol (the
-    // port's, and off Windows the only one).
-    const UNKNOWN_BUILD: &str = if cfg!(windows) {
-        "build not recognised (player IPs need an exe profile, unless it is the port's server)"
-    } else {
-        "the port's server, managed over its management protocol"
+    // An official build hd2sm has no profile for, or a server that speaks the management protocol
+    // (OpenHD2's, perhaps under an official name).
+    let unknown_build = |kind: ExeKind| {
+        if kind.is_openhd2() {
+            "the OpenHD2 server, managed over its management protocol"
+        } else {
+            "build not recognised (player IPs need an exe profile, unless it is the OpenHD2 server)"
+        }
     };
     if base.exes.is_empty() {
         out.push_str(&format!("  {NO_SERVER}\n"));
@@ -203,7 +206,9 @@ pub fn describe(base: &BaseInstall) -> String {
             exe.file,
             exe.build
                 .as_deref()
-                .map_or(UNKNOWN_BUILD.to_owned(), |b| { format!("build {b}") })
+                .map_or(unknown_build(exe.kind).to_owned(), |b| {
+                    format!("build {b}")
+                })
         ));
     }
     out

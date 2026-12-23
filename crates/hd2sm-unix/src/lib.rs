@@ -2,7 +2,7 @@
 //! the standard library, `sysinfo` and `rustix` do the system calls.
 //!
 //! - `UnixHost` / `UnixProcess` / `UnixConsole` (Unix only) — [`hd2sm_core::host::DsHost`] for the port's
-//!   dedicated server (`HD2DS_Port`), which hd2sm manages over the management protocol: started in the
+//!   dedicated server (`OpenHD2DS`), which hd2sm manages over the management protocol: started in the
 //!   game folder in a process group of its own (so a Ctrl+C or a service stop that ends hd2sm leaves it
 //!   running), its standard input a pipe that takes console lines, its standard output and error the
 //!   game folder's [`CONSOLE_LOG`]; adopted by pid, start time and executable; sampled and ended through

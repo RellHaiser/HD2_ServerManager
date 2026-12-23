@@ -4,7 +4,9 @@
 
 use std::path::PathBuf;
 
-use hd2sm_core::instance::{BaseInstall, ExeFound, FileEntry, check_base_name, total_bytes};
+use hd2sm_core::instance::{
+    BaseInstall, ExeFound, FileEntry, check_base_name, exe_kind_of, total_bytes,
+};
 use jiff::Timestamp;
 use rusqlite::{Connection, Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -41,11 +43,11 @@ fn load(
             id: row.get(0)?,
             name: row.get(1)?,
             path: PathBuf::from(row.get::<_, String>(2)?),
-            // A scan from before off-Windows ones were left out may have recorded them.
+            // An older scan may have recorded ones that do not run here, or that were renamed since.
             exes: data
                 .exes
                 .into_iter()
-                .filter(|exe| exe.kind.runs_here())
+                .filter(|exe| exe_kind_of(&exe.file) == Some(exe.kind))
                 .collect(),
             files: data.files,
             bytes: data.bytes,
