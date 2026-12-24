@@ -15,7 +15,7 @@
 use thiserror::Error;
 
 use crate::console::{ConsoleCmd, ConsoleLine};
-use crate::model::{GamePort, Profile};
+use crate::model::{ExeKind, GamePort, Profile};
 use crate::rules::NumericSetting;
 
 /// File name of the start script, written into the instance's game folder.
@@ -61,7 +61,12 @@ impl StartScript {
     }
 }
 
-pub fn build_start_script(port: GamePort, profile: &Profile) -> Result<StartScript, ScriptError> {
+/// `exe`: the server it is for. Only OpenHD2's gets the settings the official servers do not have.
+pub fn build_start_script(
+    port: GamePort,
+    exe: ExeKind,
+    profile: &Profile,
+) -> Result<StartScript, ScriptError> {
     use ConsoleCmd as C;
     use NumericSetting as N;
 
@@ -109,9 +114,16 @@ pub fn build_start_script(port: GamePort, profile: &Profile) -> Result<StartScri
         C::Set(N::AllowCrosshair, flag(profile.allow_crosshair)),
         C::Set(N::SpawnOnStart, 0),
         C::Set(N::TeamLives, flag(profile.team_lives)),
-        C::Dedicated,
-        C::Host,
     ]);
+    if exe.is_openhd2() {
+        commands.extend(
+            profile
+                .openhd2_settings()
+                .into_iter()
+                .filter_map(|(_, setting, option)| Some(C::Set(setting, option.console_value()?))),
+        );
+    }
+    commands.extend([C::Dedicated, C::Host]);
 
     Ok(StartScript {
         lines: commands.iter().map(ConsoleCmd::to_line).collect(),
@@ -122,7 +134,7 @@ pub fn build_start_script(port: GamePort, profile: &Profile) -> Result<StartScri
 mod tests {
     use super::*;
     use crate::console::{MapName, Password, SessionName, parse_hosting_line};
-    use crate::model::{Difficulty, Domain, Style, VoiceCodec};
+    use crate::model::{Difficulty, Domain, HostOption, Style, VoiceCodec};
 
     fn profile() -> Profile {
         let mut p = Profile::new(
@@ -150,7 +162,8 @@ mod tests {
         let mut p = profile();
         p.password = Some(Password::new("join").unwrap());
         p.admin_pass = Some(Password::new("boss").unwrap());
-        let script = build_start_script(GamePort::new(11001).unwrap(), &p).unwrap();
+        let script =
+            build_start_script(GamePort::new(11001).unwrap(), ExeKind::SabreSquadron, &p).unwrap();
         assert_eq!(
             lines(&script),
             [
@@ -193,10 +206,36 @@ mod tests {
     }
 
     #[test]
+    fn openhd2s_settings_go_only_to_its_server_and_only_when_set() {
+        let mut p = profile();
+        p.compass = HostOption::On;
+        p.knife_takedowns = HostOption::Off;
+        p.coop_disguise = HostOption::On;
+        let port = GamePort::new(11001).unwrap();
+        let script = build_start_script(port, ExeKind::OpenHd2, &p).unwrap();
+        let l = lines(&script);
+        assert_eq!(
+            l[l.len() - 6..],
+            [
+                "teamlives 1",
+                "compass 1",
+                "knifetakedowns 0",
+                "coopdisguise 1",
+                "dedicated 1",
+                "server"
+            ]
+        );
+        // Off Windows every server that runs is OpenHD2's.
+        let script = build_start_script(port, ExeKind::Hd2, &p).unwrap();
+        assert_eq!(lines(&script).contains(&"compass 1"), !cfg!(windows));
+    }
+
+    #[test]
     fn local_servers_get_their_port_before_the_domain() {
         let mut p = profile();
         p.domain = Domain::Local;
-        let script = build_start_script(GamePort::new(12000).unwrap(), &p).unwrap();
+        let script =
+            build_start_script(GamePort::new(12000).unwrap(), ExeKind::SabreSquadron, &p).unwrap();
         let l = lines(&script);
         let port = l.iter().position(|s| *s == "port 12000").unwrap();
         let domain = l.iter().position(|s| *s == "domain local").unwrap();
@@ -207,7 +246,8 @@ mod tests {
     fn unlimited_coop_lives_are_written_as_minus_one() {
         let mut p = profile();
         p.coop_lives = -1;
-        let script = build_start_script(GamePort::new(11001).unwrap(), &p).unwrap();
+        let script =
+            build_start_script(GamePort::new(11001).unwrap(), ExeKind::SabreSquadron, &p).unwrap();
         assert!(
             lines(&script).contains(&"cooplives -1"),
             "as the official launcher"
@@ -218,7 +258,12 @@ mod tests {
 
     #[test]
     fn unset_passwords_are_not_written() {
-        let script = build_start_script(GamePort::new(11001).unwrap(), &profile()).unwrap();
+        let script = build_start_script(
+            GamePort::new(11001).unwrap(),
+            ExeKind::SabreSquadron,
+            &profile(),
+        )
+        .unwrap();
         assert!(
             !lines(&script)
                 .iter()
@@ -228,7 +273,12 @@ mod tests {
 
     #[test]
     fn every_line_is_one_command_and_the_file_is_well_formed() {
-        let script = build_start_script(GamePort::new(11001).unwrap(), &profile()).unwrap();
+        let script = build_start_script(
+            GamePort::new(11001).unwrap(),
+            ExeKind::SabreSquadron,
+            &profile(),
+        )
+        .unwrap();
         for line in script.lines() {
             // `server` ends hosting-time parsing, but it is the last line anyway.
             assert_eq!(
@@ -252,7 +302,7 @@ mod tests {
         let mut p = profile();
         p.rotation.clear();
         assert_eq!(
-            build_start_script(GamePort::new(11001).unwrap(), &p),
+            build_start_script(GamePort::new(11001).unwrap(), ExeKind::SabreSquadron, &p),
             Err(ScriptError::EmptyRotation)
         );
     }

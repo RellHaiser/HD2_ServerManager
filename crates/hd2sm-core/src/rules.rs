@@ -36,6 +36,11 @@ pub enum NumericSetting {
     MaxPing,
     MaxFreq,
     MaxInactivity,
+    // OpenHD2's own.
+    Compass,
+    KnifeTakedowns,
+    CarryBodies,
+    CoopDisguise,
 }
 
 /// What the game does with a value.
@@ -76,6 +81,10 @@ impl NumericSetting {
             Self::MaxPing => Keyword::MAX_PING,
             Self::MaxFreq => Keyword::MAX_FREQ,
             Self::MaxInactivity => Keyword::MAX_INACTIVITY,
+            Self::Compass => Keyword::COMPASS,
+            Self::KnifeTakedowns => Keyword::KNIFE_TAKEDOWNS,
+            Self::CarryBodies => Keyword::CARRY_BODIES,
+            Self::CoopDisguise => Keyword::COOP_DISGUISE,
         }
     }
 

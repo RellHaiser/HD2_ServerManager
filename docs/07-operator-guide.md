@@ -278,6 +278,26 @@ recognises; another build keeps checking keys, with a note on the Events tab. Ch
 effect at the server's next restart. Leave it off if you run your own CD-key validation master and want keys
 checked.
 
+**OpenHD2's own settings.** A server that runs OpenHD2's program (`OpenHD2DS`) has four settings the official
+servers lack, in the profile editor:
+
+| Setting | In a profile file | Command | Applies to |
+|---|---|---|---|
+| Compass | `compass` | `compass` | every style |
+| Knife takedowns | `knife_takedowns` | `knifetakedowns` | cooperative |
+| Carry bodies | `carry_bodies` | `carrybodies` | cooperative |
+| Uniform disguise and stealth meter | `coop_disguise` | `coopdisguise` | cooperative |
+
+Each is `on`, `off` or `server`. `server` is the default: hd2sm sends nothing, and the `[Game]` settings in
+the server's ini file decide. Turning the compass on or off reaches a running server at once; the other
+three, and going back to `server`, take effect at its next restart. Typed in the console without a value,
+each command shows what the server uses. Only soldiers who carry a compass see it, so the map has to allow
+it: item 9 in the map's `ALLOWEDITEMS` in `mpmaplist.txt`.
+
+On Windows the server's program has to be **OpenHD2** (`--exe openhd2`). OpenHD2's server installed under
+the official server's file name does not get these settings. An OpenHD2 version without these commands
+ignores them.
+
 **Mods.**
 - **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`
   and similar) is refused from the web; add such mods at the host, where the files are listed:

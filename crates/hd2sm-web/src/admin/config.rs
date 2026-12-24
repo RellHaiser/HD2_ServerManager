@@ -30,7 +30,7 @@ use hd2sm_core::config::{AnnounceMode, Announcements, CpuRunaway, CrashLoopLimit
 use hd2sm_core::console::SessionName;
 use hd2sm_core::diff::diff_profiles;
 use hd2sm_core::maplist::{MapCatalog, parse_mpmaplist};
-use hd2sm_core::model::{Profile, ProfileField, ProfileId, Style};
+use hd2sm_core::model::{ExeKind, Profile, ProfileField, ProfileId, Style};
 use hd2sm_core::rbac::Permission;
 use hd2sm_core::rules::{Issue, Severity, check_profile};
 use hd2sm_core::schedule::{RestartSchedule, ScheduleRule, Weekdays};
@@ -239,7 +239,7 @@ async fn effect(admin: &Admin, server: &ServerRecord, old: &Profile, new: &Profi
             note: "The server is not running: it uses this at its next start.".into(),
         };
     }
-    let diff = diff_profiles(old, new);
+    let diff = diff_profiles(server.settings.exe, old, new);
     let mut live: Vec<String> = Vec::new();
     for (field, _) in &diff.hot {
         let name = field_name(*field);
@@ -270,8 +270,8 @@ async fn effect(admin: &Admin, server: &ServerRecord, old: &Profile, new: &Profi
 }
 
 /// Every field that differs, by name (for the audit log; no values, so no passwords).
-fn changed_fields(old: &Profile, new: &Profile) -> Vec<String> {
-    let diff = diff_profiles(old, new);
+fn changed_fields(exe: ExeKind, old: &Profile, new: &Profile) -> Vec<String> {
+    let diff = diff_profiles(exe, old, new);
     let mut fields: Vec<String> = diff
         .hot
         .iter()
@@ -369,7 +369,7 @@ pub async fn update_profile(
                 .on(target(&server))
                 .with(json!({
                     "profile": record.profile.name,
-                    "changed": changed_fields(&old.profile, &record.profile),
+                    "changed": changed_fields(server.settings.exe, &old.profile, &record.profile),
                 })),
         )
         .await;

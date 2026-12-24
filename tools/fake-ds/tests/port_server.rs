@@ -175,7 +175,7 @@ async fn manages_the_port_over_the_management_protocol() {
         ],
     );
     profile.domain = Domain::Local;
-    let script = build_start_script(game_port, &profile).unwrap();
+    let script = build_start_script(game_port, ExeKind::OpenHd2, &profile).unwrap();
     std::fs::write(dir.join(START_SCRIPT_FILE), script.file_contents()).unwrap();
     let _ = std::fs::remove_file(dir.join(TOKEN_FILE));
 
