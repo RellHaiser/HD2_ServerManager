@@ -226,7 +226,7 @@ mod tests {
         let old = profile();
         let mut new = profile();
         new.compass = HostOption::On;
-        new.knife_takedowns = HostOption::On;
+        new.knife_takedowns = HostOption::Off;
         new.carry_bodies = HostOption::Off;
         let diff = diff_profiles(ExeKind::OpenHd2, &old, &new);
         assert_eq!(lines(&diff), ["compass 1"]);

@@ -421,7 +421,8 @@ pub struct Profile {
     /// OpenHD2's server has and is sent.
     #[serde(default)]
     pub compass: HostOption,
-    /// Knife takedowns in cooperative games.
+    /// Knife takedowns in cooperative games. On in a new profile, as in OpenHD2 itself; a profile saved
+    /// before the setting existed leaves it to the server.
     #[serde(default)]
     pub knife_takedowns: HostOption,
     /// Carrying bodies in cooperative games.
@@ -474,7 +475,7 @@ impl Profile {
             clan: None,
             skip_cdkey_check: false,
             compass: HostOption::Server,
-            knife_takedowns: HostOption::Server,
+            knife_takedowns: HostOption::On,
             carry_bodies: HostOption::Server,
             coop_disguise: HostOption::Server,
         }
@@ -640,15 +641,17 @@ mod tests {
         );
         let mut json = serde_json::to_value(&profile).unwrap();
         let fields = json.as_object_mut().unwrap();
-        for key in [
-            "compass",
-            "knife_takedowns",
-            "carry_bodies",
-            "coop_disguise",
+        for (key, default) in [
+            ("compass", "server"),
+            ("knife_takedowns", "on"),
+            ("carry_bodies", "server"),
+            ("coop_disguise", "server"),
         ] {
-            assert_eq!(fields.remove(key).unwrap(), "server");
+            assert_eq!(fields.remove(key).unwrap(), default, "{key}");
         }
         let old: Profile = serde_json::from_value(json).unwrap();
+        assert_ne!(old, profile, "only a new profile turns takedowns on");
+        profile.knife_takedowns = HostOption::Server;
         assert_eq!(old, profile);
         profile.compass = HostOption::On;
         assert_ne!(old, profile);

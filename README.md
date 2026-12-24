@@ -1,8 +1,45 @@
-# hd2sm — Hidden & Dangerous 2 server manager
+<div align="center">
 
-hd2sm runs and watches **Hidden & Dangerous 2 dedicated servers** on Windows, with a secure admin website
-and an optional public site for players. It replaces the older ServerManager (Pascal) and spectre (Rust)
+<img src="https://raw.githubusercontent.com/RellHaiser/OpenHD2_game/main/docs/images/logo.png" alt="OpenHD2" width="160">
+
+# hd2sm
+
+**A server manager for *Hidden & Dangerous 2: Sabre Squadron***
+
+Keeps dedicated servers running, with instances and mods, bans, a secure admin website and a public site for players.<br>
+Runs the original servers and those of [OpenHD2](https://github.com/RellHaiser/OpenHD2_game).
+
+[![CI](https://img.shields.io/github/actions/workflow/status/RellHaiser/OpenHD2_ServerManager/ci.yml?branch=main-cdkey&style=flat-square&logo=githubactions&logoColor=white&label=build%20and%20tests)](https://github.com/RellHaiser/OpenHD2_ServerManager/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/RellHaiser/OpenHD2_ServerManager?style=flat-square)](https://github.com/RellHaiser/OpenHD2_ServerManager/releases/latest)
+[![Last commit](https://img.shields.io/github/last-commit/RellHaiser/OpenHD2_ServerManager/main-cdkey?style=flat-square)](https://github.com/RellHaiser/OpenHD2_ServerManager/commits/main-cdkey)
+[![Issues](https://img.shields.io/github/issues/RellHaiser/OpenHD2_ServerManager?style=flat-square)](https://github.com/RellHaiser/OpenHD2_ServerManager/issues)
+[![Pull requests](https://img.shields.io/github/issues-pr/RellHaiser/OpenHD2_ServerManager?style=flat-square)](https://github.com/RellHaiser/OpenHD2_ServerManager/pulls)
+
+![Windows](https://img.shields.io/badge/Windows-x64-0078D6?style=flat-square)
+![Linux](https://img.shields.io/badge/Linux-x64%20%7C%20arm64-FCC624?style=flat-square&logo=linux&logoColor=black)
+![FreeBSD](https://img.shields.io/badge/FreeBSD-x64-AB2B28?style=flat-square&logo=freebsd&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-1.100%2B-B7410E?style=flat-square&logo=rust&logoColor=white)
+[![Licence](https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-3DA639?style=flat-square)](#license)
+[![OpenHD2](https://img.shields.io/badge/runs-OpenHD2-4B5320?style=flat-square&logo=github&logoColor=white)](https://github.com/RellHaiser/OpenHD2_game)
+![Needs the original game](https://img.shields.io/badge/needs-the%20original%20game-8B0000?style=flat-square)
+
+[Highlights](#highlights) · [Getting it](#getting-it) · [Status](#status) · [Documents](#documents) · [Development](#development) · [License](#license)
+
+</div>
+
+---
+
+> [!IMPORTANT]
+> hd2sm has no game files in it. You need your own copy of *Hidden & Dangerous 2: Sabre Squadron* and a dedicated server
+> for it: the original one on Windows, or OpenHD2's on Windows, Linux and FreeBSD.
+
+## About
+
+hd2sm runs and watches **Hidden & Dangerous 2 dedicated servers** on Windows, Linux and FreeBSD, with a secure admin
+website and an optional public site for players. It replaces the older ServerManager (Pascal) and spectre (Rust)
 tools; it is a new implementation, written in Rust.
+
+## Highlights
 
 - **Keeps servers up.** It starts each server with its settings and confirms it hosts. A watchdog restarts
   it after a crash, a hang, runaway CPU or a hung window, with backoff and a crash-loop limit. Restarts can
