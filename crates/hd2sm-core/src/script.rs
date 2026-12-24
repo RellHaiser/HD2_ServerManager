@@ -165,6 +165,7 @@ mod tests {
         // Off Windows this server is OpenHD2's too, which would get them.
         p.knife_takedowns = HostOption::Server;
         p.simulation_fixes = HostOption::Server;
+        p.climb_vehicles = HostOption::Server;
         let script =
             build_start_script(GamePort::new(11001).unwrap(), ExeKind::SabreSquadron, &p).unwrap();
         assert_eq!(
@@ -215,17 +216,19 @@ mod tests {
         p.knife_takedowns = HostOption::Off;
         p.coop_disguise = HostOption::On;
         p.simulation_fixes = HostOption::Off;
+        p.climb_vehicles = HostOption::Off;
         let port = GamePort::new(11001).unwrap();
         let script = build_start_script(port, ExeKind::OpenHd2, &p).unwrap();
         let l = lines(&script);
         assert_eq!(
-            l[l.len() - 7..],
+            l[l.len() - 8..],
             [
                 "teamlives 1",
                 "compass 1",
                 "knifetakedowns 0",
                 "coopdisguise 1",
                 "simulationfixes 0",
+                "climbvehicles 0",
                 "dedicated 1",
                 "server"
             ]
@@ -242,11 +245,12 @@ mod tests {
         let script = build_start_script(port, ExeKind::OpenHd2, &p).unwrap();
         let l = lines(&script);
         assert_eq!(
-            l[l.len() - 5..],
+            l[l.len() - 6..],
             [
                 "teamlives 1",
                 "knifetakedowns 1",
                 "simulationfixes 1",
+                "climbvehicles 1",
                 "dedicated 1",
                 "server"
             ]
@@ -255,6 +259,7 @@ mod tests {
             let script = build_start_script(port, ExeKind::SabreSquadron, &p).unwrap();
             assert!(!lines(&script).contains(&"knifetakedowns 1"));
             assert!(!lines(&script).contains(&"simulationfixes 1"));
+            assert!(!lines(&script).contains(&"climbvehicles 1"));
         }
     }
 

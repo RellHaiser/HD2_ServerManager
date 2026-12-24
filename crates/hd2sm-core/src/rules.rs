@@ -42,6 +42,7 @@ pub enum NumericSetting {
     CarryBodies,
     CoopDisguise,
     SimulationFixes,
+    ClimbVehicles,
 }
 
 /// What the game does with a value.
@@ -87,6 +88,7 @@ impl NumericSetting {
             Self::CarryBodies => Keyword::CARRY_BODIES,
             Self::CoopDisguise => Keyword::COOP_DISGUISE,
             Self::SimulationFixes => Keyword::SIMULATION_FIXES,
+            Self::ClimbVehicles => Keyword::CLIMB_VEHICLES,
         }
     }
 

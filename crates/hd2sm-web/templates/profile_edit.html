@@ -42,6 +42,10 @@
       <label>{{ f.label }} <select name="{{ f.key }}">{% call m::choice_options(&f.choices) %}{% endcall %}</select>
         <span class="hint">For soldiers who carry one: the map must allow item 9 in mpmaplist.txt. In cooperative games it also shows players and enemies.</span></label>
     </div>{% endif %}
+    {% if let Some(f) = climb_vehicles %}<div class="fields">
+      <label>{{ f.label }} <select name="{{ f.key }}">{% call m::choice_options(&f.choices) %}{% endcall %}</select>
+        <span class="hint">Players can climb onto vehicles, and from there may reach places the map keeps out of bounds. The players' games follow the server.</span></label>
+    </div>{% endif %}
     {% if let Some(f) = simulation_fixes %}<div class="fields">
       <label>{{ f.label }} <select name="{{ f.key }}">{% call m::choice_options(&f.choices) %}{% endcall %}</select>
         <span class="hint">OpenHD2's fixes to AI, vehicles, physics and timing. The players' games follow the server. Changing this needs a restart.</span></label>

@@ -163,9 +163,10 @@ struct ProfileEditPage {
     codecs: Vec<Choice>,
     numbers: Vec<NumberField>,
     coop_numbers: Vec<NumberField>,
-    /// OpenHD2's own settings, on a server that runs it: the compass, the simulation fixes, and those of a
-    /// cooperative game.
+    /// OpenHD2's own settings, on a server that runs it: the compass, climbing onto vehicles, the
+    /// simulation fixes, and those of a cooperative game.
     compass: Option<OptionField>,
+    climb_vehicles: Option<OptionField>,
     simulation_fixes: Option<OptionField>,
     coop_options: Vec<OptionField>,
     /// Shared respawns in a cooperative game (`teamlives`).
@@ -316,6 +317,8 @@ async fn edit_page(
             hint: "respawns, 0–99; -1: no limit",
         }],
         compass: openhd2.then(|| option("compass", "Compass", p.compass)),
+        climb_vehicles: openhd2
+            .then(|| option("climb_vehicles", "Climb onto vehicles", p.climb_vehicles)),
         simulation_fixes: openhd2
             .then(|| option("simulation_fixes", "Simulation fixes", p.simulation_fixes)),
         coop_options: if openhd2 {

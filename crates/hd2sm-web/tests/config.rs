@@ -164,6 +164,7 @@ async fn openhd2s_settings_are_edited_where_its_server_runs() {
     assert_eq!(profile["carry_bodies"], "off");
     assert_eq!(profile["knife_takedowns"], "on", "a new profile's default");
     assert_eq!(profile["simulation_fixes"], "on", "a new profile's default");
+    assert_eq!(profile["climb_vehicles"], "on", "a new profile's default");
     assert_eq!(profile["coop_disguise"], "server");
     let refused = rig
         .call("PUT", &path, Some(&me), Some(json!({ "compass": "maybe" })))
@@ -185,6 +186,7 @@ async fn openhd2s_settings_are_edited_where_its_server_runs() {
         "carry_bodies",
         "coop_disguise",
         "simulation_fixes",
+        "climb_vehicles",
     ] {
         assert_eq!(
             html.contains(&format!(r#"<select name="{key}">"#)),
