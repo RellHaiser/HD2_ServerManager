@@ -256,7 +256,7 @@ impl Difficulty {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HostOption {
-    /// Not sent: the `[Game]` setting in the server's ini file decides.
+    /// Not sent: the setting in the server's ini file decides.
     #[default]
     Server,
     On,
@@ -358,6 +358,7 @@ pub enum ProfileField {
     KnifeTakedowns,
     CarryBodies,
     CoopDisguise,
+    SimulationFixes,
 }
 
 /// A named set of game settings for one server (ServerManager's `<config>`, spectre's `ServerConfig`).
@@ -417,7 +418,7 @@ pub struct Profile {
     /// ship is rejected as "in use" for a second player. hd2sm-side; not sent to the server.
     #[serde(default)]
     pub skip_cdkey_check: bool,
-    /// The compass in every style, for soldiers who carry one. Like the next three, a setting only
+    /// The compass in every style, for soldiers who carry one. Like the next four, a setting only
     /// OpenHD2's server has and is sent.
     #[serde(default)]
     pub compass: HostOption,
@@ -431,6 +432,10 @@ pub struct Profile {
     /// Enemy uniforms as a disguise, and the stealth meter, in cooperative games.
     #[serde(default)]
     pub coop_disguise: HostOption,
+    /// The simulation fixes (AI, vehicles, physics, timing) in every style. OpenHD2's players follow the
+    /// server's. On in a new profile, as in OpenHD2 itself.
+    #[serde(default)]
+    pub simulation_fixes: HostOption,
 }
 
 impl Profile {
@@ -478,12 +483,13 @@ impl Profile {
             knife_takedowns: HostOption::On,
             carry_bodies: HostOption::Server,
             coop_disguise: HostOption::Server,
+            simulation_fixes: HostOption::On,
         }
     }
 
     /// The settings only OpenHD2's server has. The server takes the compass at any time, the others only
     /// before it hosts.
-    pub fn openhd2_settings(&self) -> [(ProfileField, NumericSetting, HostOption); 4] {
+    pub fn openhd2_settings(&self) -> [(ProfileField, NumericSetting, HostOption); 5] {
         use NumericSetting as N;
         use ProfileField as F;
         [
@@ -491,6 +497,11 @@ impl Profile {
             (F::KnifeTakedowns, N::KnifeTakedowns, self.knife_takedowns),
             (F::CarryBodies, N::CarryBodies, self.carry_bodies),
             (F::CoopDisguise, N::CoopDisguise, self.coop_disguise),
+            (
+                F::SimulationFixes,
+                N::SimulationFixes,
+                self.simulation_fixes,
+            ),
         ]
     }
 
@@ -646,12 +657,14 @@ mod tests {
             ("knife_takedowns", "on"),
             ("carry_bodies", "server"),
             ("coop_disguise", "server"),
+            ("simulation_fixes", "on"),
         ] {
             assert_eq!(fields.remove(key).unwrap(), default, "{key}");
         }
         let old: Profile = serde_json::from_value(json).unwrap();
-        assert_ne!(old, profile, "only a new profile turns takedowns on");
+        assert_ne!(old, profile, "only a new profile turns these on");
         profile.knife_takedowns = HostOption::Server;
+        profile.simulation_fixes = HostOption::Server;
         assert_eq!(old, profile);
         profile.compass = HostOption::On;
         assert_ne!(old, profile);

@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 use hd2sm_core::console::{MapName, SessionName};
 use hd2sm_core::host::ProcessRecord;
 use hd2sm_core::management::{TOKEN_FILE, error_code};
-use hd2sm_core::model::{DesiredState, Domain, ExeKind, GamePort, Profile, ServerId, Style};
+use hd2sm_core::model::{
+    DesiredState, Domain, ExeKind, GamePort, HostOption, Profile, ServerId, Style,
+};
 use hd2sm_core::script::{START_SCRIPT_FILE, build_start_script};
 use hd2sm_supervisor::{
     Announcements, AutoBackend, Command, Event, EventKind, LegacyBackend, NativeBackend,
@@ -89,6 +91,22 @@ fn request(port: u16, line: &str) -> serde_json::Value {
     stream.write_all(b"\n").unwrap();
     let mut answer = String::new();
     BufReader::new(stream).read_line(&mut answer).unwrap();
+    serde_json::from_str(&answer).unwrap()
+}
+
+/// The answer to `line` on a connection that has said `hello`.
+fn after_hello(port: u16, hello: &str, line: &str) -> serde_json::Value {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut answers = BufReader::new(stream.try_clone().unwrap());
+    let mut answer = String::new();
+    for line in [hello, line] {
+        stream.write_all(format!("{line}\n").as_bytes()).unwrap();
+        answer.clear();
+        answers.read_line(&mut answer).unwrap();
+    }
     serde_json::from_str(&answer).unwrap()
 }
 
@@ -175,6 +193,8 @@ async fn manages_the_port_over_the_management_protocol() {
         ],
     );
     profile.domain = Domain::Local;
+    // (Not the server's own default.)
+    profile.simulation_fixes = HostOption::Off;
     let script = build_start_script(game_port, ExeKind::OpenHd2, &profile).unwrap();
     std::fs::write(dir.join(START_SCRIPT_FILE), script.file_contents()).unwrap();
     let _ = std::fs::remove_file(dir.join(TOKEN_FILE));
@@ -213,6 +233,26 @@ async fn manages_the_port_over_the_management_protocol() {
     assert_eq!(welcomed["result"]["game_port"], port);
     let refused = request(port, &hello("ffffffffffffffffffffffffffffffff"));
     assert_eq!(refused["error"]["code"], error_code::UNAUTHORIZED);
+
+    // It took the start script's simulation fixes, and no others while it hosts.
+    let shown = || {
+        after_hello(
+            port,
+            &hello(token.trim()),
+            r#"{"jsonrpc":"2.0","id":2,"method":"console.exec","params":{"line":"simulationfixes"}}"#,
+        )
+    };
+    let fixes = shown();
+    println!("simulationfixes: {fixes}");
+    assert!(fixes.to_string().contains("simulationfixes  0"), "{fixes}");
+    let set = after_hello(
+        port,
+        &hello(token.trim()),
+        r#"{"jsonrpc":"2.0","id":3,"method":"settings.set","params":{"name":"simulationfixes","value":1}}"#,
+    );
+    println!("set while hosting: {set}");
+    assert_eq!(set["error"]["code"], -32012, "{set}");
+    assert!(shown().to_string().contains("simulationfixes  0"));
 
     // No one is on it, and that is read from `players.list` (an empty table, not an unknown one).
     let slots = until("the players", &mut watch, &snapshots, |s| s.slots.clone()).await;

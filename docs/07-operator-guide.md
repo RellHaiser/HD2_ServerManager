@@ -278,7 +278,7 @@ recognises; another build keeps checking keys, with a note on the Events tab. Ch
 effect at the server's next restart. Leave it off if you run your own CD-key validation master and want keys
 checked.
 
-**OpenHD2's own settings.** A server that runs OpenHD2's program (`OpenHD2DS`) has four settings the official
+**OpenHD2's own settings.** A server that runs OpenHD2's program (`OpenHD2DS`) has five settings the official
 servers lack, in the profile editor:
 
 | Setting | In a profile file | Command | Applies to | In a new profile |
@@ -287,32 +287,23 @@ servers lack, in the profile editor:
 | Knife takedowns | `knife_takedowns` | `knifetakedowns` | cooperative | `on` |
 | Carry bodies | `carry_bodies` | `carrybodies` | cooperative | `server` |
 | Uniform disguise and stealth meter | `coop_disguise` | `coopdisguise` | cooperative | `server` |
+| Simulation fixes | `simulation_fixes` | `simulationfixes` | every style | `on` |
 
-Each is `on`, `off` or `server`. With `server` hd2sm sends nothing, and the `[Game]` settings in the
-server's ini file (`HD2_Improved.ini`, beside its program) decide, or OpenHD2's own defaults where it has
-none. Profiles made before hd2sm turned knife takedowns on keep what they have. Turning the compass on or
-off reaches a running server at once; the other three, and going back to `server`, take effect at its next
+Each is `on`, `off` or `server`. With `server` hd2sm sends nothing, and the server's ini file
+(`HD2_Improved.ini`, beside its program) decides, or OpenHD2's own defaults where it has none. Profiles made
+before hd2sm turned knife takedowns and the simulation fixes on keep what they have. Turning the compass
+on or off reaches a running server at once; the others, and going back to `server`, take effect at its next
 restart. Typed in the console without a value, each command shows what the server uses. Only soldiers who
 carry a compass see it, so the map has to allow it: item 9 in the map's `ALLOWEDITEMS` in `mpmaplist.txt`.
 
+The **simulation fixes** change AI, vehicles, physics and timing, which the server and each player's game
+compute for themselves, so all of them need the same setting. OpenHD2 tells its players the server's, and
+their games follow it.
+
 On Windows the server's program has to be **OpenHD2** (`--exe openhd2`). OpenHD2's server installed under
-the official server's file name does not get these settings. An OpenHD2 version without these commands
-ignores them.
-
-**OpenHD2's simulation fixes** (AI, vehicles, physics and timing) are not a profile setting: no console
-command sets them, so the server's ini file or OpenHD2's own default decides. Newer OpenHD2 versions have
-them on by default, older ones off. The server and every player need the same, so turn them off on a server
-for players with the original game:
-
-```ini
-[Fixes]
-Simulation=0
-```
-
-Put that in a file named `HD2_Improved.ini` and add it as a mod: a zip with just that file will do. Choose
-the mod for the server and rebuild its instance. The file replaces one of that name from the base install, so
-copy over any settings it had. Do not edit the file in the instance's own folder, where it may be a link to
-the base install's. The server reads it when it starts.
+the official server's file name does not get these settings. An OpenHD2 version without one of these commands
+ignores it: `simulationfixes` came last, and before it only the ini file sets the fixes, on each machine for
+itself. The 1.12-compatible build has none of the five.
 
 **Mods.**
 - **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`
