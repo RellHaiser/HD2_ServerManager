@@ -113,6 +113,9 @@ pub(crate) async fn instance_server(
 /// Everything the Instance tab shows.
 pub(crate) async fn view(admin: &Admin, server: &ServerRecord) -> ApiResult<InstanceView> {
     let store = admin.store();
+    // Before what the job changes: read after it, a job that ends in between would show as done beside the
+    // folder it replaced.
+    let job = admin.jobs().get(server.id);
     let plan = store.instance_plan(server.id).await?;
     let built = store.instance(server.id).await?;
     let conflicts = match &built {
@@ -157,7 +160,7 @@ pub(crate) async fn view(admin: &Admin, server: &ServerRecord) -> ApiResult<Inst
             built_at: b.built_at,
             path: b.path.display().to_string(),
         }),
-        job: admin.jobs().get(server.id),
+        job,
         game_dir: server.settings.game_dir.display().to_string(),
         map_warnings: map_warnings(store, server, &server.settings.game_dir).await?,
         conflicts,
