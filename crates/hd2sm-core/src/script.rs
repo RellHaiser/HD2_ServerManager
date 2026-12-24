@@ -162,6 +162,8 @@ mod tests {
         let mut p = profile();
         p.password = Some(Password::new("join").unwrap());
         p.admin_pass = Some(Password::new("boss").unwrap());
+        // Off Windows this server is OpenHD2's too, which would get it.
+        p.knife_takedowns = HostOption::Server;
         let script =
             build_start_script(GamePort::new(11001).unwrap(), ExeKind::SabreSquadron, &p).unwrap();
         assert_eq!(
@@ -228,6 +230,22 @@ mod tests {
         // Off Windows every server that runs is OpenHD2's.
         let script = build_start_script(port, ExeKind::Hd2, &p).unwrap();
         assert_eq!(lines(&script).contains(&"compass 1"), !cfg!(windows));
+    }
+
+    #[test]
+    fn a_new_profile_turns_takedowns_on_for_openhd2s_server() {
+        let p = profile();
+        let port = GamePort::new(11001).unwrap();
+        let script = build_start_script(port, ExeKind::OpenHd2, &p).unwrap();
+        let l = lines(&script);
+        assert_eq!(
+            l[l.len() - 4..],
+            ["teamlives 1", "knifetakedowns 1", "dedicated 1", "server"]
+        );
+        if cfg!(windows) {
+            let script = build_start_script(port, ExeKind::SabreSquadron, &p).unwrap();
+            assert!(!lines(&script).contains(&"knifetakedowns 1"));
+        }
     }
 
     #[test]

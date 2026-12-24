@@ -162,7 +162,8 @@ async fn openhd2s_settings_are_edited_where_its_server_runs() {
     let profile = &saved.json["profile"];
     assert_eq!(profile["compass"], "on");
     assert_eq!(profile["carry_bodies"], "off");
-    assert_eq!(profile["knife_takedowns"], "server");
+    assert_eq!(profile["knife_takedowns"], "on", "a new profile's default");
+    assert_eq!(profile["coop_disguise"], "server");
     let refused = rig
         .call("PUT", &path, Some(&me), Some(json!({ "compass": "maybe" })))
         .await;

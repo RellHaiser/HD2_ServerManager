@@ -281,22 +281,38 @@ checked.
 **OpenHD2's own settings.** A server that runs OpenHD2's program (`OpenHD2DS`) has four settings the official
 servers lack, in the profile editor:
 
-| Setting | In a profile file | Command | Applies to |
-|---|---|---|---|
-| Compass | `compass` | `compass` | every style |
-| Knife takedowns | `knife_takedowns` | `knifetakedowns` | cooperative |
-| Carry bodies | `carry_bodies` | `carrybodies` | cooperative |
-| Uniform disguise and stealth meter | `coop_disguise` | `coopdisguise` | cooperative |
+| Setting | In a profile file | Command | Applies to | In a new profile |
+|---|---|---|---|---|
+| Compass | `compass` | `compass` | every style | `server` |
+| Knife takedowns | `knife_takedowns` | `knifetakedowns` | cooperative | `on` |
+| Carry bodies | `carry_bodies` | `carrybodies` | cooperative | `server` |
+| Uniform disguise and stealth meter | `coop_disguise` | `coopdisguise` | cooperative | `server` |
 
-Each is `on`, `off` or `server`. `server` is the default: hd2sm sends nothing, and the `[Game]` settings in
-the server's ini file decide. Turning the compass on or off reaches a running server at once; the other
-three, and going back to `server`, take effect at its next restart. Typed in the console without a value,
-each command shows what the server uses. Only soldiers who carry a compass see it, so the map has to allow
-it: item 9 in the map's `ALLOWEDITEMS` in `mpmaplist.txt`.
+Each is `on`, `off` or `server`. With `server` hd2sm sends nothing, and the `[Game]` settings in the
+server's ini file (`HD2_Improved.ini`, beside its program) decide, or OpenHD2's own defaults where it has
+none. Profiles made before hd2sm turned knife takedowns on keep what they have. Turning the compass on or
+off reaches a running server at once; the other three, and going back to `server`, take effect at its next
+restart. Typed in the console without a value, each command shows what the server uses. Only soldiers who
+carry a compass see it, so the map has to allow it: item 9 in the map's `ALLOWEDITEMS` in `mpmaplist.txt`.
 
 On Windows the server's program has to be **OpenHD2** (`--exe openhd2`). OpenHD2's server installed under
 the official server's file name does not get these settings. An OpenHD2 version without these commands
 ignores them.
+
+**OpenHD2's simulation fixes** (AI, vehicles, physics and timing) are not a profile setting: no console
+command sets them, so the server's ini file or OpenHD2's own default decides. Newer OpenHD2 versions have
+them on by default, older ones off. The server and every player need the same, so turn them off on a server
+for players with the original game:
+
+```ini
+[Fixes]
+Simulation=0
+```
+
+Put that in a file named `HD2_Improved.ini` and add it as a mod: a zip with just that file will do. Choose
+the mod for the server and rebuild its instance. The file replaces one of that name from the base install, so
+copy over any settings it had. Do not edit the file in the instance's own folder, where it may be a link to
+the base install's. The server reads it when it starts.
 
 **Mods.**
 - **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`
