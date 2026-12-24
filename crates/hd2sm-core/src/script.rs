@@ -162,8 +162,9 @@ mod tests {
         let mut p = profile();
         p.password = Some(Password::new("join").unwrap());
         p.admin_pass = Some(Password::new("boss").unwrap());
-        // Off Windows this server is OpenHD2's too, which would get it.
+        // Off Windows this server is OpenHD2's too, which would get them.
         p.knife_takedowns = HostOption::Server;
+        p.simulation_fixes = HostOption::Server;
         let script =
             build_start_script(GamePort::new(11001).unwrap(), ExeKind::SabreSquadron, &p).unwrap();
         assert_eq!(
@@ -213,16 +214,18 @@ mod tests {
         p.compass = HostOption::On;
         p.knife_takedowns = HostOption::Off;
         p.coop_disguise = HostOption::On;
+        p.simulation_fixes = HostOption::Off;
         let port = GamePort::new(11001).unwrap();
         let script = build_start_script(port, ExeKind::OpenHd2, &p).unwrap();
         let l = lines(&script);
         assert_eq!(
-            l[l.len() - 6..],
+            l[l.len() - 7..],
             [
                 "teamlives 1",
                 "compass 1",
                 "knifetakedowns 0",
                 "coopdisguise 1",
+                "simulationfixes 0",
                 "dedicated 1",
                 "server"
             ]
@@ -233,18 +236,25 @@ mod tests {
     }
 
     #[test]
-    fn a_new_profile_turns_takedowns_on_for_openhd2s_server() {
+    fn a_new_profile_turns_on_what_openhd2_does() {
         let p = profile();
         let port = GamePort::new(11001).unwrap();
         let script = build_start_script(port, ExeKind::OpenHd2, &p).unwrap();
         let l = lines(&script);
         assert_eq!(
-            l[l.len() - 4..],
-            ["teamlives 1", "knifetakedowns 1", "dedicated 1", "server"]
+            l[l.len() - 5..],
+            [
+                "teamlives 1",
+                "knifetakedowns 1",
+                "simulationfixes 1",
+                "dedicated 1",
+                "server"
+            ]
         );
         if cfg!(windows) {
             let script = build_start_script(port, ExeKind::SabreSquadron, &p).unwrap();
             assert!(!lines(&script).contains(&"knifetakedowns 1"));
+            assert!(!lines(&script).contains(&"simulationfixes 1"));
         }
     }
 

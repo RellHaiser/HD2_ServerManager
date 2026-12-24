@@ -228,11 +228,16 @@ mod tests {
         new.compass = HostOption::On;
         new.knife_takedowns = HostOption::Off;
         new.carry_bodies = HostOption::Off;
+        new.simulation_fixes = HostOption::Off;
         let diff = diff_profiles(ExeKind::OpenHd2, &old, &new);
         assert_eq!(lines(&diff), ["compass 1"]);
         assert_eq!(
             diff.restart_required,
-            [ProfileField::KnifeTakedowns, ProfileField::CarryBodies]
+            [
+                ProfileField::KnifeTakedowns,
+                ProfileField::CarryBodies,
+                ProfileField::SimulationFixes
+            ]
         );
 
         let back = diff_profiles(ExeKind::OpenHd2, &new, &old);
@@ -242,7 +247,7 @@ mod tests {
         if cfg!(windows) {
             let official = diff_profiles(ExeKind::SabreSquadron, &old, &new);
             assert!(official.hot.is_empty() && !official.needs_restart());
-            assert_eq!(official.manager_only.len(), 3);
+            assert_eq!(official.manager_only.len(), 4);
         }
     }
 

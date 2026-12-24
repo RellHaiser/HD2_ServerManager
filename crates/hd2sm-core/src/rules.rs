@@ -41,6 +41,7 @@ pub enum NumericSetting {
     KnifeTakedowns,
     CarryBodies,
     CoopDisguise,
+    SimulationFixes,
 }
 
 /// What the game does with a value.
@@ -85,6 +86,7 @@ impl NumericSetting {
             Self::KnifeTakedowns => Keyword::KNIFE_TAKEDOWNS,
             Self::CarryBodies => Keyword::CARRY_BODIES,
             Self::CoopDisguise => Keyword::COOP_DISGUISE,
+            Self::SimulationFixes => Keyword::SIMULATION_FIXES,
         }
     }
 
