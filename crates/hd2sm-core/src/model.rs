@@ -359,6 +359,7 @@ pub enum ProfileField {
     CarryBodies,
     CoopDisguise,
     SimulationFixes,
+    ClimbVehicles,
 }
 
 /// A named set of game settings for one server (ServerManager's `<config>`, spectre's `ServerConfig`).
@@ -418,7 +419,7 @@ pub struct Profile {
     /// ship is rejected as "in use" for a second player. hd2sm-side; not sent to the server.
     #[serde(default)]
     pub skip_cdkey_check: bool,
-    /// The compass in every style, for soldiers who carry one. Like the next four, a setting only
+    /// The compass in every style, for soldiers who carry one. Like the next five, a setting only
     /// OpenHD2's server has and is sent.
     #[serde(default)]
     pub compass: HostOption,
@@ -436,6 +437,10 @@ pub struct Profile {
     /// server's. On in a new profile, as in OpenHD2 itself.
     #[serde(default)]
     pub simulation_fixes: HostOption,
+    /// Players' soldiers climb onto vehicles, in every style. OpenHD2's players follow the server's. On in a
+    /// new profile, as in OpenHD2 itself.
+    #[serde(default)]
+    pub climb_vehicles: HostOption,
 }
 
 impl Profile {
@@ -484,12 +489,13 @@ impl Profile {
             carry_bodies: HostOption::Server,
             coop_disguise: HostOption::Server,
             simulation_fixes: HostOption::On,
+            climb_vehicles: HostOption::On,
         }
     }
 
-    /// The settings only OpenHD2's server has. The server takes the compass at any time, the others only
-    /// before it hosts.
-    pub fn openhd2_settings(&self) -> [(ProfileField, NumericSetting, HostOption); 5] {
+    /// The settings only OpenHD2's server has. The server takes the compass and climbing at any time, the
+    /// others only before it hosts.
+    pub fn openhd2_settings(&self) -> [(ProfileField, NumericSetting, HostOption); 6] {
         use NumericSetting as N;
         use ProfileField as F;
         [
@@ -502,6 +508,7 @@ impl Profile {
                 N::SimulationFixes,
                 self.simulation_fixes,
             ),
+            (F::ClimbVehicles, N::ClimbVehicles, self.climb_vehicles),
         ]
     }
 
@@ -658,6 +665,7 @@ mod tests {
             ("carry_bodies", "server"),
             ("coop_disguise", "server"),
             ("simulation_fixes", "on"),
+            ("climb_vehicles", "on"),
         ] {
             assert_eq!(fields.remove(key).unwrap(), default, "{key}");
         }
@@ -665,6 +673,7 @@ mod tests {
         assert_ne!(old, profile, "only a new profile turns these on");
         profile.knife_takedowns = HostOption::Server;
         profile.simulation_fixes = HostOption::Server;
+        profile.climb_vehicles = HostOption::Server;
         assert_eq!(old, profile);
         profile.compass = HostOption::On;
         assert_ne!(old, profile);

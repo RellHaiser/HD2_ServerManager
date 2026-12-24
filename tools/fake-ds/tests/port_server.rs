@@ -193,8 +193,9 @@ async fn manages_the_port_over_the_management_protocol() {
         ],
     );
     profile.domain = Domain::Local;
-    // (Not the server's own default.)
+    // (Not the server's own defaults.)
     profile.simulation_fixes = HostOption::Off;
+    profile.climb_vehicles = HostOption::Off;
     let script = build_start_script(game_port, ExeKind::OpenHd2, &profile).unwrap();
     std::fs::write(dir.join(START_SCRIPT_FILE), script.file_contents()).unwrap();
     let _ = std::fs::remove_file(dir.join(TOKEN_FILE));
@@ -235,24 +236,32 @@ async fn manages_the_port_over_the_management_protocol() {
     assert_eq!(refused["error"]["code"], error_code::UNAUTHORIZED);
 
     // It took the start script's simulation fixes, and no others while it hosts.
-    let shown = || {
-        after_hello(
-            port,
-            &hello(token.trim()),
-            r#"{"jsonrpc":"2.0","id":2,"method":"console.exec","params":{"line":"simulationfixes"}}"#,
-        )
+    let shown = |setting: &str| {
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"console.exec","params":{{"line":"{setting}"}}}}"#
+        );
+        let answer = after_hello(port, &hello(token.trim()), &line);
+        println!("{setting}: {answer}");
+        answer.to_string()
     };
-    let fixes = shown();
-    println!("simulationfixes: {fixes}");
-    assert!(fixes.to_string().contains("simulationfixes  0"), "{fixes}");
-    let set = after_hello(
-        port,
-        &hello(token.trim()),
-        r#"{"jsonrpc":"2.0","id":3,"method":"settings.set","params":{"name":"simulationfixes","value":1}}"#,
-    );
-    println!("set while hosting: {set}");
-    assert_eq!(set["error"]["code"], -32012, "{set}");
-    assert!(shown().to_string().contains("simulationfixes  0"));
+    let set = |setting: &str| {
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"settings.set","params":{{"name":"{setting}","value":1}}}}"#
+        );
+        let answer = after_hello(port, &hello(token.trim()), &line);
+        println!("{setting} set while hosting: {answer}");
+        answer
+    };
+    assert!(shown("simulationfixes").contains("simulationfixes  0"));
+    let refused = set("simulationfixes");
+    assert_eq!(refused["error"]["code"], -32012, "{refused}");
+    assert!(shown("simulationfixes").contains("simulationfixes  0"));
+
+    // Climbing onto vehicles it takes while it hosts, too.
+    assert!(shown("climbvehicles").contains("climbvehicles  0"));
+    let taken = set("climbvehicles");
+    assert!(taken["error"].is_null(), "{taken}");
+    assert!(shown("climbvehicles").contains("climbvehicles  1"));
 
     // No one is on it, and that is read from `players.list` (an empty table, not an unknown one).
     let slots = until("the players", &mut watch, &snapshots, |s| s.slots.clone()).await;
