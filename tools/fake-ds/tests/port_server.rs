@@ -196,6 +196,7 @@ async fn manages_the_port_over_the_management_protocol() {
     // (Not the server's own defaults.)
     profile.simulation_fixes = HostOption::Off;
     profile.climb_vehicles = HostOption::Off;
+    profile.check_tables = HostOption::Off;
     let script = build_start_script(game_port, ExeKind::OpenHd2, &profile).unwrap();
     std::fs::write(dir.join(START_SCRIPT_FILE), script.file_contents()).unwrap();
     let _ = std::fs::remove_file(dir.join(TOKEN_FILE));
@@ -257,11 +258,13 @@ async fn manages_the_port_over_the_management_protocol() {
     assert_eq!(refused["error"]["code"], -32012, "{refused}");
     assert!(shown("simulationfixes").contains("simulationfixes  0"));
 
-    // Climbing onto vehicles it takes while it hosts, too.
-    assert!(shown("climbvehicles").contains("climbvehicles  0"));
-    let taken = set("climbvehicles");
-    assert!(taken["error"].is_null(), "{taken}");
-    assert!(shown("climbvehicles").contains("climbvehicles  1"));
+    // Climbing onto vehicles and the check of the players' tables it takes while it hosts, too.
+    for setting in ["climbvehicles", "checktables"] {
+        assert!(shown(setting).contains(&format!("{setting}  0")));
+        let taken = set(setting);
+        assert!(taken["error"].is_null(), "{taken}");
+        assert!(shown(setting).contains(&format!("{setting}  1")));
+    }
 
     // No one is on it, and that is read from `players.list` (an empty table, not an unknown one).
     let slots = until("the players", &mut watch, &snapshots, |s| s.slots.clone()).await;

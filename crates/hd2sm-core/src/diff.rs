@@ -34,7 +34,10 @@ impl ProfileDiff {
 
 /// Whether OpenHD2's server takes the setting while it hosts. The others are fixed at its start.
 fn openhd2_hot(field: ProfileField) -> bool {
-    matches!(field, ProfileField::Compass | ProfileField::ClimbVehicles)
+    matches!(
+        field,
+        ProfileField::Compass | ProfileField::ClimbVehicles | ProfileField::CheckTables
+    )
 }
 
 /// Compares two versions of the profile a server is running. If a restart is required and the admin
@@ -222,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn of_openhd2s_settings_only_the_compass_and_climbing_are_hot() {
+    fn of_openhd2s_settings_only_the_compass_climbing_and_the_check_are_hot() {
         let old = profile();
         let mut new = profile();
         new.compass = HostOption::On;
@@ -230,8 +233,12 @@ mod tests {
         new.carry_bodies = HostOption::Off;
         new.simulation_fixes = HostOption::Off;
         new.climb_vehicles = HostOption::Off;
+        new.check_tables = HostOption::Off;
         let diff = diff_profiles(ExeKind::OpenHd2, &old, &new);
-        assert_eq!(lines(&diff), ["compass 1", "climbvehicles 0"]);
+        assert_eq!(
+            lines(&diff),
+            ["compass 1", "climbvehicles 0", "checktables 0"]
+        );
         assert_eq!(
             diff.restart_required,
             [
@@ -243,13 +250,13 @@ mod tests {
 
         let back = diff_profiles(ExeKind::OpenHd2, &new, &old);
         // The compass goes back to the ini file's value, which is not known.
-        assert_eq!(lines(&back), ["climbvehicles 1"]);
+        assert_eq!(lines(&back), ["climbvehicles 1", "checktables 1"]);
         assert!(back.restart_required.contains(&ProfileField::Compass));
 
         if cfg!(windows) {
             let official = diff_profiles(ExeKind::SabreSquadron, &old, &new);
             assert!(official.hot.is_empty() && !official.needs_restart());
-            assert_eq!(official.manager_only.len(), 5);
+            assert_eq!(official.manager_only.len(), 6);
         }
     }
 

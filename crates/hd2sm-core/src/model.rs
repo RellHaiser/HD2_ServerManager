@@ -360,6 +360,7 @@ pub enum ProfileField {
     CoopDisguise,
     SimulationFixes,
     ClimbVehicles,
+    CheckTables,
 }
 
 /// A named set of game settings for one server (ServerManager's `<config>`, spectre's `ServerConfig`).
@@ -419,7 +420,7 @@ pub struct Profile {
     /// ship is rejected as "in use" for a second player. hd2sm-side; not sent to the server.
     #[serde(default)]
     pub skip_cdkey_check: bool,
-    /// The compass in every style, for soldiers who carry one. Like the next five, a setting only
+    /// The compass in every style, for soldiers who carry one. Like the next six, a setting only
     /// OpenHD2's server has and is sent.
     #[serde(default)]
     pub compass: HostOption,
@@ -441,6 +442,10 @@ pub struct Profile {
     /// new profile, as in OpenHD2 itself.
     #[serde(default)]
     pub climb_vehicles: HostOption,
+    /// Only players whose items, materials and tyres are the server's get in, in every style. On in a new
+    /// profile, as in OpenHD2 itself.
+    #[serde(default)]
+    pub check_tables: HostOption,
 }
 
 impl Profile {
@@ -490,12 +495,13 @@ impl Profile {
             coop_disguise: HostOption::Server,
             simulation_fixes: HostOption::On,
             climb_vehicles: HostOption::On,
+            check_tables: HostOption::On,
         }
     }
 
-    /// The settings only OpenHD2's server has. The server takes the compass and climbing at any time, the
-    /// others only before it hosts.
-    pub fn openhd2_settings(&self) -> [(ProfileField, NumericSetting, HostOption); 6] {
+    /// The settings only OpenHD2's server has. The server takes the compass, climbing and the
+    /// tables' check at any time, the others only before it hosts.
+    pub fn openhd2_settings(&self) -> [(ProfileField, NumericSetting, HostOption); 7] {
         use NumericSetting as N;
         use ProfileField as F;
         [
@@ -509,6 +515,7 @@ impl Profile {
                 self.simulation_fixes,
             ),
             (F::ClimbVehicles, N::ClimbVehicles, self.climb_vehicles),
+            (F::CheckTables, N::CheckTables, self.check_tables),
         ]
     }
 
@@ -666,6 +673,7 @@ mod tests {
             ("coop_disguise", "server"),
             ("simulation_fixes", "on"),
             ("climb_vehicles", "on"),
+            ("check_tables", "on"),
         ] {
             assert_eq!(fields.remove(key).unwrap(), default, "{key}");
         }
@@ -674,6 +682,7 @@ mod tests {
         profile.knife_takedowns = HostOption::Server;
         profile.simulation_fixes = HostOption::Server;
         profile.climb_vehicles = HostOption::Server;
+        profile.check_tables = HostOption::Server;
         assert_eq!(old, profile);
         profile.compass = HostOption::On;
         assert_ne!(old, profile);

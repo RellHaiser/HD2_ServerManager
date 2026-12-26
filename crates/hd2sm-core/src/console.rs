@@ -45,9 +45,9 @@ pub const MAX_TYPED_LINE_LEN: usize = 49;
 pub const ASAY_MAX_LEN: usize = 43;
 
 /// The processor's keyword table, in its order. The table index is the keyword's id, except the empty
-/// keyword at index 14, whose id is 0 (so `""` acts as `maxclients`). The last six are OpenHD2's own: an
+/// keyword at index 14, whose id is 0 (so `""` acts as `maxclients`). The last seven are OpenHD2's own: an
 /// official server does not know them.
-const KEYWORDS: [&str; 72] = [
+const KEYWORDS: [&str; 73] = [
     "maxclients",
     "pointlimit",
     "roundlimit",
@@ -120,6 +120,7 @@ const KEYWORDS: [&str; 72] = [
     "coopdisguise",
     "simulationfixes",
     "climbvehicles",
+    "checktables",
 ];
 const EMPTY_KEYWORD_INDEX: usize = 14;
 
@@ -178,13 +179,15 @@ impl Keyword {
     pub const ASAY: Self = Self(54);
     pub const MAX_INACTIVITY: Self = Self(55);
     pub const LIST_OBJECTIVES: Self = Self(56);
-    // OpenHD2's own. On a hosting server all but the compass and climbing only show their value.
+    // OpenHD2's own. On a hosting server all but the compass, climbing and the tables' check only show
+    // their value.
     pub const COMPASS: Self = Self(66);
     pub const KNIFE_TAKEDOWNS: Self = Self(67);
     pub const CARRY_BODIES: Self = Self(68);
     pub const COOP_DISGUISE: Self = Self(69);
     pub const SIMULATION_FIXES: Self = Self(70);
     pub const CLIMB_VEHICLES: Self = Self(71);
+    pub const CHECK_TABLES: Self = Self(72);
 
     /// Ids up to here are session rules stored as plain numbers.
     const LAST_RULE: u8 = 21;
@@ -206,7 +209,7 @@ impl Keyword {
             } else {
                 index
             };
-            Self(u8::try_from(id).expect("the table has 72 entries"))
+            Self(u8::try_from(id).expect("the table has 73 entries"))
         })
     }
 
@@ -238,7 +241,8 @@ impl Keyword {
             | Self::CARRY_BODIES
             | Self::COOP_DISGUISE
             | Self::SIMULATION_FIXES
-            | Self::CLIMB_VEHICLES => true,
+            | Self::CLIMB_VEHICLES
+            | Self::CHECK_TABLES => true,
             _ => false,
         }
     }
@@ -396,7 +400,8 @@ fn hosting_args(keyword: Keyword) -> Args {
         | Keyword::CARRY_BODIES
         | Keyword::COOP_DISGUISE
         | Keyword::SIMULATION_FIXES
-        | Keyword::CLIMB_VEHICLES => Args::One { keywords: false },
+        | Keyword::CLIMB_VEHICLES
+        | Keyword::CHECK_TABLES => Args::One { keywords: false },
         Keyword::STYLE | Keyword::DOMAIN | Keyword::VOICE_CHAT => Args::One { keywords: true },
         Keyword::EXEC => Args::RestOfLine {
             skip_separators: true,
@@ -938,7 +943,7 @@ mod tests {
 
     #[test]
     fn keyword_ids_match_the_processor() {
-        assert_eq!(KEYWORDS.len(), 72);
+        assert_eq!(KEYWORDS.len(), 73);
         // Ids from the source port's E_Keyword enum.
         assert_eq!(Keyword::lookup("mapname"), Some(Keyword(0x16)));
         assert_eq!(Keyword::lookup("domain"), Some(Keyword(0x1D)));
@@ -952,6 +957,7 @@ mod tests {
         assert_eq!(Keyword::lookup("coopdisguise"), Some(Keyword(0x45)));
         assert_eq!(Keyword::lookup("simulationfixes"), Some(Keyword(0x46)));
         assert_eq!(Keyword::lookup("climbvehicles"), Some(Keyword(0x47)));
+        assert_eq!(Keyword::lookup("checktables"), Some(Keyword(0x48)));
         assert_eq!(Keyword::lookup("KickPlayer"), Some(Keyword::KICK_PLAYER));
         assert_eq!(Keyword::lookup(""), Some(Keyword::MAX_CLIENTS));
         assert_eq!(Keyword::lookup("ban"), None);
@@ -1060,6 +1066,7 @@ mod tests {
         assert!(vet_admin_line("knifetakedowns", allowed).is_ok());
         assert!(vet_admin_line("simulationfixes", allowed).is_ok());
         assert!(vet_admin_line("climbvehicles 0", allowed).is_ok());
+        assert!(vet_admin_line("checktables 0", allowed).is_ok());
         assert_eq!(vet_admin_line("  ", allowed), Err(VetError::Empty));
         assert_eq!(
             vet_admin_line("kickplayer 1 quit", allowed),
