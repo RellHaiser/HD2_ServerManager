@@ -46,6 +46,10 @@
       <label>{{ f.label }} <select name="{{ f.key }}">{% call m::choice_options(&f.choices) %}{% endcall %}</select>
         <span class="hint">Players can climb onto vehicles, and from there may reach places the map keeps out of bounds. The players' games follow the server.</span></label>
     </div>{% endif %}
+    {% if let Some(f) = check_tables %}<div class="fields">
+      <label>{{ f.label }} <select name="{{ f.key }}">{% call m::choice_options(&f.choices) %}{% endcall %}</select>
+        <span class="hint">Only players whose items, materials and tyres are the server's get in: with its mods, and no others that change them. They are told what differs.</span></label>
+    </div>{% endif %}
     {% if let Some(f) = simulation_fixes %}<div class="fields">
       <label>{{ f.label }} <select name="{{ f.key }}">{% call m::choice_options(&f.choices) %}{% endcall %}</select>
         <span class="hint">OpenHD2's fixes to AI, vehicles, physics and timing. The players' games follow the server. Changing this needs a restart.</span></label>

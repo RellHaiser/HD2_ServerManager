@@ -278,7 +278,7 @@ recognises; another build keeps checking keys, with a note on the Events tab. Ch
 effect at the server's next restart. Leave it off if you run your own CD-key validation master and want keys
 checked.
 
-**OpenHD2's own settings.** A server that runs OpenHD2's program (`OpenHD2DS`) has six settings the official
+**OpenHD2's own settings.** A server that runs OpenHD2's program (`OpenHD2DS`) has seven settings the official
 servers lack, in the profile editor:
 
 | Setting | In a profile file | Command | Applies to | In a new profile |
@@ -289,14 +289,15 @@ servers lack, in the profile editor:
 | Uniform disguise and stealth meter | `coop_disguise` | `coopdisguise` | cooperative | `server` |
 | Simulation fixes | `simulation_fixes` | `simulationfixes` | every style | `on` |
 | Climb onto vehicles | `climb_vehicles` | `climbvehicles` | every style | `on` |
+| Matching mods only | `check_tables` | `checktables` | every style | `on` |
 
 Each is `on`, `off` or `server`. With `server` hd2sm sends nothing, and the server's ini file
 (`HD2_Improved.ini`, beside its program) decides, or OpenHD2's own defaults where it has none. Profiles made
-before hd2sm turned knife takedowns, the simulation fixes and climbing onto vehicles on keep what they have.
-Turning the compass or climbing on or off reaches a running server at once; the others, and going back to
-`server`, take effect at its next restart. Typed in the console without a value, each command shows what the
-server uses. Only soldiers who carry a compass see it, so the map has to allow it: item 9 in the map's
-`ALLOWEDITEMS` in `mpmaplist.txt`.
+before hd2sm turned knife takedowns, the simulation fixes, climbing onto vehicles and matching mods on keep
+what they have. Turning the compass, climbing or matching mods on or off reaches a running server at once; the
+others, and going back to `server`, take effect at its next restart. Typed in the console without a value,
+each command shows what the server uses. Only soldiers who carry a compass see it, so the map has to allow
+it: item 9 in the map's `ALLOWEDITEMS` in `mpmaplist.txt`.
 
 The **simulation fixes** change AI, vehicles, physics and timing, which the server and each player's game
 compute for themselves, so all of them need the same setting. OpenHD2 tells its players the server's, and
@@ -306,11 +307,17 @@ their games follow it.
 places a map keeps out of bounds. If that happens on a map, turn it off for the server; the players' games
 follow, also in the middle of a map.
 
+**Matching mods only** refuses players whose items, materials or tyres are not the server's, because each
+player's game computes shots and driving with its own. Such a player is told what differs, and the server's
+console names the player. A mod that changes one of these has to be on the server and on every player's
+computer. Turn it off to let everybody in. It is no protection against cheating.
+
 On Windows the server's program has to be **OpenHD2** (`--exe openhd2`). OpenHD2's server installed under
 the official server's file name does not get these settings. An OpenHD2 version without one of these commands
 ignores it. Before `simulationfixes` only the ini file sets the fixes, on each machine for itself; before
-`climbvehicles`, which came last, no one can climb onto vehicles. The 1.12-compatible build has none of the
-six commands: there each player's own game decides about climbing.
+`climbvehicles` no one can climb onto vehicles; before `checktables`, which came last, no one's tables are
+checked. The 1.12-compatible build has none of the seven commands: there each player's own game decides about
+climbing, and no tables are checked.
 
 **Mods.**
 - **Adding:** upload a mod's server files as a zip on the Mods page. Executable content (`.exe`, `.dll`

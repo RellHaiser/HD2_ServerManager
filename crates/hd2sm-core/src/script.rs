@@ -166,6 +166,7 @@ mod tests {
         p.knife_takedowns = HostOption::Server;
         p.simulation_fixes = HostOption::Server;
         p.climb_vehicles = HostOption::Server;
+        p.check_tables = HostOption::Server;
         let script =
             build_start_script(GamePort::new(11001).unwrap(), ExeKind::SabreSquadron, &p).unwrap();
         assert_eq!(
@@ -217,11 +218,12 @@ mod tests {
         p.coop_disguise = HostOption::On;
         p.simulation_fixes = HostOption::Off;
         p.climb_vehicles = HostOption::Off;
+        p.check_tables = HostOption::Off;
         let port = GamePort::new(11001).unwrap();
         let script = build_start_script(port, ExeKind::OpenHd2, &p).unwrap();
         let l = lines(&script);
         assert_eq!(
-            l[l.len() - 8..],
+            l[l.len() - 9..],
             [
                 "teamlives 1",
                 "compass 1",
@@ -229,6 +231,7 @@ mod tests {
                 "coopdisguise 1",
                 "simulationfixes 0",
                 "climbvehicles 0",
+                "checktables 0",
                 "dedicated 1",
                 "server"
             ]
@@ -245,12 +248,13 @@ mod tests {
         let script = build_start_script(port, ExeKind::OpenHd2, &p).unwrap();
         let l = lines(&script);
         assert_eq!(
-            l[l.len() - 6..],
+            l[l.len() - 7..],
             [
                 "teamlives 1",
                 "knifetakedowns 1",
                 "simulationfixes 1",
                 "climbvehicles 1",
+                "checktables 1",
                 "dedicated 1",
                 "server"
             ]
@@ -260,6 +264,7 @@ mod tests {
             assert!(!lines(&script).contains(&"knifetakedowns 1"));
             assert!(!lines(&script).contains(&"simulationfixes 1"));
             assert!(!lines(&script).contains(&"climbvehicles 1"));
+            assert!(!lines(&script).contains(&"checktables 1"));
         }
     }
 
